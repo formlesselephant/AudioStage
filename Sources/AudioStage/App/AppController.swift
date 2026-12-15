@@ -90,6 +90,9 @@ final class AppController {
                 onToggleWideEnvelopment: { [weak self] in
                     self?.toggleWideEnvelopment()
                 },
+                onToggleCenterFocus: { [weak self] in
+                    self?.toggleCenterFocus()
+                },
                 onSelectMusicBRIR: { [weak self] filename in
                     self?.selectMusicBRIR(filename: filename)
                 },
@@ -205,6 +208,7 @@ final class AppController {
         pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
 
         let processes = CoreAudioHelpers.getAllAudioProcesses()
@@ -288,6 +292,18 @@ final class AppController {
         guard preferences.spatialMode.usesSurroundHRTF else { return }
         preferences.isWideEnvelopmentEnabled.toggle()
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        refreshUI()
+    }
+
+    private func toggleCenterFocus() {
+        guard let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
+              preset.format.hasCenterChannel,
+              preferences.spatialMode != .off
+        else {
+            return
+        }
+        preferences.isCenterFocusEnabled.toggle()
+        pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         refreshUI()
     }
 
@@ -1831,6 +1847,7 @@ final class AppController {
         model.isBypassed = pipeline.isBypassed
         model.spatialMode = preferences.spatialMode
         model.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        model.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         model.isAtmos714Active = (preferences.sourceMode == .atmos714)
         model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
         model.isAtmos714Available = virtualReceiver.isVirtualReceiverAvailable
@@ -1843,6 +1860,7 @@ final class AppController {
         model.atmosBRIRRoomTail = preferences.atmosBRIRRoomTail
         model.isBRIRAutoLevelEnabled = preferences.isBRIRAutoLevelEnabled
         model.musicBRIRSupportsSurround = musicPreset?.format.hasSurroundChannels ?? true
+        model.musicBRIRSupportsCenter = musicPreset?.format.hasCenterChannel ?? false
         model.sourceMode = preferences.sourceMode
         model.isExcludeCallsEnabled = preferences.isExcludeCallsEnabled
         model.selectableApps = AudioSourceCatalog.selectableApps(

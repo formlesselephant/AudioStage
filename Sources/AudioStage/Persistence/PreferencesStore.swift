@@ -140,6 +140,7 @@ final class PreferencesStore {
     private let pluginWindowPinnedKey = "AudioStage.pluginWindowPinned"
     private let spatialModeKey = "AudioStage.spatialMode"
     private let wideEnvelopmentKey = "AudioStage.wideEnvelopmentEnabled"
+    private let centerFocusKey = "AudioStage.centerFocusEnabled"
     private let musicBRIRFilenameKey = "AudioStage.musicBRIRFilename"
     private let atmosBRIRFilenameKey = "AudioStage.atmosBRIRFilename"
     private let legacyBRIRRoomTailKey = "AudioStage.brirRoomTail"
@@ -288,6 +289,19 @@ final class PreferencesStore {
         }
         set {
             defaults.set(newValue, forKey: wideEnvelopmentKey)
+        }
+    }
+
+    /// Anchors >200 Hz Mid vocal core to the BRIR's real 0-degree Center speaker (`FL/FR + C` coherent-loudness trimmed, default `true`).
+    var isCenterFocusEnabled: Bool {
+        get {
+            if defaults.object(forKey: centerFocusKey) == nil {
+                return true
+            }
+            return defaults.bool(forKey: centerFocusKey)
+        }
+        set {
+            defaults.set(newValue, forKey: centerFocusKey)
         }
     }
 

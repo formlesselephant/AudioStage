@@ -43,6 +43,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let bypassedFlag = Atomic<Bool>(false)
     private let spatialModeRaw = Atomic<UInt8>(SpatialMode.off.rawIndex)
     private let wideEnvelopmentFlag = Atomic<Bool>(false)
+    private let centerFocusFlag = Atomic<Bool>(true)
 
     /// Lock-free master fade-out control for clickless switches & DMA-drained hardware teardown.
     private let masterMuteFlag = Atomic<Bool>(false)
@@ -239,6 +240,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     var isWideEnvelopmentEnabled: Bool {
         get { wideEnvelopmentFlag.load(ordering: .relaxed) }
         set { wideEnvelopmentFlag.store(newValue, ordering: .relaxed) }
+    }
+
+    var isCenterFocusEnabled: Bool {
+        get { centerFocusFlag.load(ordering: .relaxed) }
+        set { centerFocusFlag.store(newValue, ordering: .relaxed) }
     }
 
     var isActive: Bool {
@@ -958,6 +964,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             let activeBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(activeOpaque).takeUnretainedValue()
             let incomingBits = incomingMusicBRIRPtr.load(ordering: .acquiring)
             let wide = wideEnvelopmentFlag.load(ordering: .relaxed)
+            let centerFocus = centerFocusFlag.load(ordering: .relaxed)
 
             if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
                 if incomingBits != 0, let incomingOpaque = UnsafeRawPointer(bitPattern: incomingBits) {
@@ -969,6 +976,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             frames: frames,
                             modeRaw: modeRaw,
                             wideEnvelopment: wide,
+                            centerFocus: centerFocus,
                             destLeft: destLeft,
                             destRight: destRight
                         )
@@ -980,6 +988,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             frames: frames,
                             modeRaw: modeRaw,
                             wideEnvelopment: wide,
+                            centerFocus: centerFocus,
                             destLeft: destLeft,
                             destRight: destRight
                         )
@@ -989,6 +998,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             frames: frames,
                             modeRaw: modeRaw,
                             wideEnvelopment: wide,
+                            centerFocus: centerFocus,
                             destLeft: xfadeLeft,
                             destRight: xfadeRight
                         )
@@ -1014,6 +1024,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         frames: frames,
                         modeRaw: modeRaw,
                         wideEnvelopment: wide,
+                        centerFocus: centerFocus,
                         destLeft: destLeft,
                         destRight: destRight
                     )

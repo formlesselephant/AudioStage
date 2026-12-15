@@ -72,6 +72,7 @@ struct MenuBarViewModel {
     var isBypassed: Bool = false
     var spatialMode: SpatialMode = .off
     var isWideEnvelopmentEnabled: Bool = false
+    var isCenterFocusEnabled: Bool = true
     var isAtmos714Active: Bool = false
     var isLiveMultichannelActive: Bool = false
     var isAtmos714Available: Bool = false
@@ -84,6 +85,7 @@ struct MenuBarViewModel {
     var atmosBRIRRoomTail: BRIRRoomTail = .full
     var isBRIRAutoLevelEnabled: Bool = true
     var musicBRIRSupportsSurround: Bool = true
+    var musicBRIRSupportsCenter: Bool = false
     var sourceMode: AudioSourceMode = .allSystemAudio
     var isExcludeCallsEnabled: Bool = true
     var selectableApps: [SelectableAppInfo] = []
@@ -167,6 +169,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onToggleBypass: () -> Void = {}
         var onSelectSpatialMode: (SpatialMode) -> Void = { _ in }
         var onToggleWideEnvelopment: () -> Void = {}
+        var onToggleCenterFocus: () -> Void = {}
         var onSelectMusicBRIR: (String?) -> Void = { _ in }
         var onSelectAtmosBRIR: (String?) -> Void = { _ in }
         var onSelectMusicBRIRRoomTail: (BRIRRoomTail) -> Void = { _ in }
@@ -564,12 +567,25 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         musicTailParent.isEnabled = musicTailEnabled
         musicTailParent.submenu = musicTailSubmenu
 
+        let centerFocusItem = NSMenuItem(
+            title: "Center Focus",
+            action: #selector(handleToggleCenterFocus),
+            keyEquivalent: ""
+        )
+        centerFocusItem.target = self
+        let centerFocusAvailable = (model.musicBRIRFilename != nil)
+            && model.musicBRIRSupportsCenter
+            && (model.spatialMode != .off)
+        centerFocusItem.isEnabled = centerFocusAvailable
+        centerFocusItem.state = (centerFocusAvailable && model.isCenterFocusEnabled) ? .on : .off
+
         if model.isAtmos714Active {
             let stereoHeader = model.isLiveMultichannelActive ? "Stereo" : "Stereo · Active"
             stageSubmenu.addItem(NSMenuItem.sectionHeader(title: stereoHeader))
             stageSubmenu.addItem(layoutParent)
             stageSubmenu.addItem(musicEngineParent)
             stageSubmenu.addItem(musicTailParent)
+            stageSubmenu.addItem(centerFocusItem)
 
             stageSubmenu.addItem(.separator())
 
@@ -620,6 +636,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             stageSubmenu.addItem(layoutParent)
             stageSubmenu.addItem(musicEngineParent)
             stageSubmenu.addItem(musicTailParent)
+            stageSubmenu.addItem(centerFocusItem)
         }
 
         stageSubmenu.addItem(.separator())
@@ -733,6 +750,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleWideEnvelopment() {
         actions.onToggleWideEnvelopment()
+    }
+
+    @objc private func handleToggleCenterFocus() {
+        actions.onToggleCenterFocus()
     }
 
     @objc private func handleSelectBuiltInMusicBRIR() {

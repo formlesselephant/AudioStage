@@ -150,7 +150,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var fifoOutAvailable: Int = 0
     private var fifoSpeakerMask: [Bool]
 
-    // Clean Constant-Power Stereo -> BRIR Surround Steering DSP (zero Schroeder all-pass / long artificial reverb!)
+    // Clean Constant-Power Stereo -> BRIR Surround & Center Focus Steering DSP (zero Schroeder all-pass / long artificial reverb!)
     private var bassCrossL = BRIROnePoleLP()
     private var bassCrossR = BRIROnePoleLP()
     private var sideDelayL = BRIRShortDelay(capacity: maxRearDelayCap)
@@ -160,6 +160,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var gainSmoothCoeff: Float = 0.0017
     private var currentSideGain: Float = 0.0
     private var currentRearGain: Float = 0.0
+    private var currentFrontMidGain: Float = 1.0
+    private var currentCenterGain: Float = 0.0
 
     // 120 Hz 2nd-order Butterworth LPF + direct-peak time alignment for discrete Atmos LFE channel
     private var lfeDelay = BRIRShortDelay(capacity: maxLFEDelayCap)
@@ -308,6 +310,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         rearDelayR.reset()
         currentSideGain = 0.0
         currentRearGain = 0.0
+        currentFrontMidGain = 1.0
+        currentCenterGain = 0.0
         lfeDelay.reset()
         lfeZ1 = 0.0
         lfeZ2 = 0.0
@@ -316,15 +320,18 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     // MARK: - Real-Time Stereo / Music Unified Virtual Room Render
 
     /// Renders Stereo/Music audio through the loaded BRIR virtual room (0 allocations, 0 locks):
-    /// - `modeRaw == 1` (`Nearfield`): feeds untouched `[L, R]` directly into BRIR Front `L, R` (only 2 active FFTs).
-    /// - `modeRaw == 2` (`Surround 4.0`): locks `< 200 Hz` + `Mid` in Front `L, R`, constant-power steers high-band `Side` to `Rls, Rrs`.
-    /// - `modeRaw == 3` (`Surround 6.0`): locks `< 200 Hz` + `Mid` in Front `L, R`, constant-power steers high-band `Side` to `Ls, Rs, Rls, Rrs`.
+    /// - `modeRaw == 1` (`Nearfield`): feeds `[L, R]` into BRIR Front `L, R` (2 active FFTs, or 3 with `centerFocus`).
+    /// - `modeRaw == 2` (`Surround 4.0`): locks `< 200 Hz` in Front `L, R`, constant-power steers high-band `Side` to `Rls, Rrs`.
+    /// - `modeRaw == 3` (`Surround 6.0`): locks `< 200 Hz` in Front `L, R`, constant-power steers high-band `Side` to `Ls, Rs, Rls, Rrs`.
+    /// - `centerFocus == true` (when `format.hasCenterChannel`): splits `> 200 Hz` `Mid` (`4:3` `FL/FR : C` ratio with coherent loudness trim)
+    ///   to the BRIR's real `0°` Center speaker `C` while keeping bass 100% locked in `FL, FR`.
     func renderStereo(
         inLeft: UnsafePointer<Float>,
         inRight: UnsafePointer<Float>,
         frames: Int,
         modeRaw: UInt8,
         wideEnvelopment: Bool,
+        centerFocus: Bool = false,
         destLeft: UnsafeMutablePointer<Float>,
         destRight: UnsafeMutablePointer<Float>
     ) {
@@ -332,6 +339,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         guard count > 0 else { return }
 
         let allowSurround = format.hasSurroundChannels
+        let allowCenter = format.hasCenterChannel && activeSpeakers[2]
         let targetSideGain: Float
         let targetRearGain: Float
 
@@ -348,16 +356,29 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             targetRearGain = wideEnvelopment ? 0.65 : 0.50
         }
 
-        let needSurroundSteering = allowSurround && (
-            targetSideGain > 0.0 || targetRearGain > 0.0 ||
-            currentSideGain > 1e-5 || currentRearGain > 1e-5
+        // Validated `03` tuning: gC / gFrontMid = 0.60 / 0.80 scaled by ~0.898 coherent loudness trim (-0.93 dB on Mid sum)
+        // so switching Center Focus ON vs OFF preserves identical loudness within ±0.3 dB across all BRIRs.
+        let useCenter = allowCenter && centerFocus && modeRaw >= 1
+        let targetFrontMidGain: Float = useCenter ? 0.718 : 1.0
+        let targetCenterGain: Float = useCenter ? 0.539 : 0.0
+
+        let needSteeringOrCenter = (
+            allowSurround && (
+                targetSideGain > 0.0 || targetRearGain > 0.0 ||
+                currentSideGain > 1e-5 || currentRearGain > 1e-5
+            )
+        ) || (
+            allowCenter && (
+                targetCenterGain > 0.0 || currentCenterGain > 1e-5 ||
+                abs(currentFrontMidGain - 1.0) > 1e-5
+            )
         )
 
         var activeMask: UInt16 = 0b0000_0000_011 // FL (bit 0) and FR (bit 1)
 
-        if !needSurroundSteering {
+        if !needSteeringOrCenter {
             // Pure 2.0 Nearfield monitoring (2 active FFTs only).
-            // Keep the lightweight 200 Hz crossover IIR warm so Nearfield -> Surround has zero first-frame step.
+            // Keep the lightweight 200 Hz crossover IIR warm so Nearfield / Center Focus / Surround has zero first-frame step.
             for frame in 0..<count {
                 _ = bassCrossL.process(inLeft[frame])
                 _ = bassCrossR.process(inRight[frame])
@@ -368,18 +389,26 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             let gCoeff = gainSmoothCoeff
             var sGain = currentSideGain
             var rGain = currentRearGain
+            var fmGain = currentFrontMidGain
+            var cGain = currentCenterGain
             let flBuf = speakerBufs[0]
             let frBuf = speakerBufs[1]
+            let cBuf = speakerBufs[2]
             let lsBuf = speakerBufs[3]
             let rsBuf = speakerBufs[4]
             let rlsBuf = speakerBufs[5]
             let rrsBuf = speakerBufs[6]
+            let invSqrt2Scale: Float = 1.41421356
 
             for frame in 0..<count {
                 sGain += gCoeff * (targetSideGain - sGain)
                 rGain += gCoeff * (targetRearGain - rGain)
+                fmGain += gCoeff * (targetFrontMidGain - fmGain)
+                cGain += gCoeff * (targetCenterGain - cGain)
                 if abs(sGain) < 1e-5 && targetSideGain == 0.0 { sGain = 0.0 }
                 if abs(rGain) < 1e-5 && targetRearGain == 0.0 { rGain = 0.0 }
+                if abs(cGain) < 1e-5 && targetCenterGain == 0.0 { cGain = 0.0 }
+                if abs(fmGain - 1.0) < 1e-5 && targetFrontMidGain == 1.0 { fmGain = 1.0 }
 
                 let l = inLeft[frame]
                 let r = inRight[frame]
@@ -391,18 +420,14 @@ final class MIMOConvolverEngine: @unchecked Sendable {
                 let highL = l - lowL
                 let highR = r - lowR
 
-                // Mid (> 200 Hz centered vocals/snare) stays 100% in Front FL/FR.
-                // Side (> 200 Hz stereo width/ambience) is constant-power split across Front + Surround.
                 let mid = 0.5 * (highL + highR)
                 let side = 0.5 * (highL - highR)
                 let frontSideGain = sqrtf(max(0.0, 1.0 - sGain * sGain - rGain * rGain))
 
-                flBuf[frame] = lowL + mid + side * frontSideGain
-                frBuf[frame] = lowR + mid - side * frontSideGain
+                flBuf[frame] = lowL + mid * fmGain + side * frontSideGain
+                frBuf[frame] = lowR + mid * fmGain - side * frontSideGain
+                cBuf[frame] = mid * invSqrt2Scale * cGain
 
-                // Standard 7.1 surround speakers in the BRIR's own room acoustics (zero Schroeder all-pass smear!).
-                // Micro-offsets (< 4.5 ms, inside transient fusion window) prevent coherent comb-summing with FL/FR
-                // while keeping drum transients razor-sharp and loudness 0.0 dB constant across modes.
                 lsBuf[frame] = sideDelayL.process(side) * sGain
                 rsBuf[frame] = sideDelayR.process(-side) * sGain
 
@@ -412,7 +437,12 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
             currentSideGain = sGain
             currentRearGain = rGain
+            currentFrontMidGain = fmGain
+            currentCenterGain = cGain
 
+            if targetCenterGain > 0.0 || cGain > 0.0 {
+                activeMask |= (1 << 2)
+            }
             if targetSideGain > 0.0 || sGain > 0.0 {
                 activeMask |= (1 << 3) | (1 << 4)
             }

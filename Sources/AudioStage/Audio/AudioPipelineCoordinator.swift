@@ -57,6 +57,11 @@ final class AudioPipelineCoordinator {
         set { renderEngine.isWideEnvelopmentEnabled = newValue }
     }
 
+    var isCenterFocusEnabled: Bool {
+        get { renderEngine.isCenterFocusEnabled }
+        set { renderEngine.isCenterFocusEnabled = newValue }
+    }
+
     var isAtmosTrackHintActive: Bool {
         get { renderEngine.isAtmosTrackHintActive }
         set { renderEngine.isAtmosTrackHintActive = newValue }

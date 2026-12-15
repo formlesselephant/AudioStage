@@ -16,6 +16,7 @@
 - **原生零延迟 MIMO BRIR 卷积引擎（`Stage ▸`）**：
   - 基于 Apple Accelerate `vDSP_DFT_zrop` 实现均匀分块重叠保留（UPOLS）实时卷积。
   - 支持 `4ch`（2.0）、`7ch / 14ch`（HeSuVi 7.1）、`22ch`（Atmos 7.1.4）的 `.wav / .aiff / .caf` BRIR 文件，高精度 `AVAudioConverter` 重采样并自动对齐前置直达声与 LFE 峰值延迟。
+  - **`Center Focus`（支持中置的立体声 BRIR 默认开启）**：保持 `< 200 Hz` 低频 100% 锁在前置 `FL / FR`，将 `> 200 Hz` 人声核心等响度（`±0.3 dB`）锚定至 BRIR 真实 `0°` 中置声道，消除传统双音箱 `1–2.5 kHz` 虚拟中置梳状滤波凹陷。
   - **Stereo** 与 **Atmos 7.1.4** 各自拥有独立的 `Engine` 与 5 档 `Room Tail`（`Dry · 32 ms`、`Tight · 80 ms`、`Control · 140 ms`、`Studio · 220 ms`、`Full · 300 ms`）。
   - 零外部文件也可开箱即用：内置 **BS2B + Apple `AUSpatialMixer`（`HRTFHQ`）** 立体声声场引擎与 **12 声道混合 HRTF** 全景声引擎。
 - **全链路零爆破声（Click-Free）切换**：
@@ -63,7 +64,7 @@ flowchart LR
 ### 一、安装 AudioStage
 
 #### 方式 1：直接下载预编译版本（推荐）
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.4.0-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.4.1-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 由于开源版本采用本地自签名（未经过 Apple 公证），首次打开前需在终端执行一次解除隔离命令：
    ```bash
@@ -100,7 +101,7 @@ open /Applications/AudioStage.app
 
 ### 三、导入精选 BRIR 房间预设（可选）
 
-`v3.4.0` Release 附带了 5 个已调校完成的 BRIR 房间文件（`AudioStage-BRIR-Presets-v3.4.0.zip`）：
+`v3.4.1` Release 附带了 5 个已调校完成的 BRIR 房间文件（`AudioStage-BRIR-Presets-v3.4.1.zip`）：
 
 | 预设文件 | 声道数 | 时长 | 推荐使用场景 |
 |---|---|---|---|
@@ -111,7 +112,7 @@ open /Applications/AudioStage.app
 | `Atmos - BBC Reference Studio.wav` | 22ch (7.1.4) | 300 ms | 含完整天空声道的参考审片室（建议 `Studio` / `Full`） |
 
 **导入步骤：**
-1. 在 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载并解压 `AudioStage-BRIR-Presets-v3.4.0.zip`。
+1. 在 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载并解压 `AudioStage-BRIR-Presets-v3.4.1.zip`。
 2. 点击菜单栏 **AudioStage** 图标 → `Stage ▸ Open BRIR Folder`（自动打开 `~/Library/Application Support/AudioStage/BRIRs/`）。
 3. 将 5 个 `.wav` 文件拖入该目录，重新打开菜单即可在 `Stage ▸ Engine` 中直接选用。
 
