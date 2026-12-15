@@ -65,8 +65,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let discreteAtmosActiveFlag = Atomic<Bool>(false)
     private let atmosTrackHintFlag = Atomic<Bool>(false)
     private let liveMultichannelFlag = Atomic<Bool>(false)
-    /// Lock-free inverse gain compensating BlackHole 16ch's internal 32-bit float dB volume scaling.
-    private let virtualInputGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
     /// Lock-free user-adjustable Atmos 7.1.4 loudness gain (-3..+8 dB), smoothed over 25 ms.
     private let atmosGainBits = Atomic<UInt32>(AtmosGainPreset.plus2.linearGain.bitPattern)
     private var discrete71Engine: Discrete71HRTFEngine?
@@ -136,8 +134,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var nearfieldProgress: Float = 0.0
     private var multichannelProgress: Float = 0.0
     private var multichannelHoldRemaining: Int = 0
-    private var currentVirtualInputGain: Float = 1.0
-    private var virtualGainSmoothCoeff: Float = 0.0042
     private var currentAtmosGain: Float = AtmosGainPreset.plus2.linearGain
     private var atmosGainSmoothCoeff: Float = 0.00083
     private var masterProgress: Float = 0.0
@@ -263,12 +259,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// multichannel audio (`Ch 2..11` active or Atmos track hint), `false` when auto-routed to Stereo Music chain.
     var isLiveMultichannelDetected: Bool {
         liveMultichannelFlag.load(ordering: .acquiring)
-    }
-
-    /// Lock-free setter for BlackHole 16ch inverse gain compensation (1.0 when inactive or unattenuated).
-    func setVirtualInputGain(_ gain: Float) {
-        let clamped = (gain.isFinite && gain >= 0.0) ? min(gain, 2000.0) : 1.0
-        virtualInputGainBits.store(clamped.bitPattern, ordering: .releasing)
     }
 
     /// Lock-free setter for user-adjustable Atmos 7.1.4 loudness gain (e.g. -3 dB .. +8 dB).
@@ -399,8 +389,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         multichannelHoldRemaining = 0
         musicBRIRCrossfadeProgress = 0.0
         atmosBRIRCrossfadeProgress = 0.0
-        virtualGainSmoothCoeff = 1.0 - Float(exp(-1.0 / (0.005 * sr)))
-        currentVirtualInputGain = Float(bitPattern: virtualInputGainBits.load(ordering: .acquiring))
         atmosGainSmoothCoeff = 1.0 - Float(exp(-1.0 / (0.025 * sr)))
         currentAtmosGain = Float(bitPattern: atmosGainBits.load(ordering: .acquiring))
         liveMultichannelFlag.store(initialMC, ordering: .releasing)
@@ -1328,17 +1316,14 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     /// Reads 12 discrete Atmos 7.1.4 channels (L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr)
-    /// from BlackHole 16ch input, applies lock-free 32-bit float inverse volume compensation (restoring 0 dBFS),
-    /// and returns `true` if ANY multichannel channel (`Ch 2..11`) exceeds `-96 dBFS`.
+    /// directly at native 0 dBFS from the 16-channel Process Tap, and returns `true` if ANY
+    /// multichannel channel (`Ch 2..11`) exceeds `-96 dBFS`.
     @inline(__always)
     private func readDiscrete12Input(from buffers: UnsafeMutableAudioBufferListPointer, frameCount: Int) -> Bool {
         let thresh = Self.multichannelDetectThreshold
-        let targetGain = Float(bitPattern: virtualInputGainBits.load(ordering: .acquiring))
-        let gCoeff = virtualGainSmoothCoeff
-        var gComp = currentVirtualInputGain
         var peakMC: Float = 0.0
 
-        // Case 1: Interleaved >=8-channel buffer (BlackHole 16ch default: 16ch interleaved Float32).
+        // Case 1: Interleaved >=8-channel buffer (16ch Process Tap / BlackHole standard interleaved Float32).
         for index in 0..<buffers.count {
             let buf = buffers[index]
             if buf.mNumberChannels >= 8, let data = buf.mData {
@@ -1347,22 +1332,18 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 let src = data.assumingMemoryBound(to: Float.self)
                 var base = 0
                 for frame in 0..<frameCount {
-                    if gComp != targetGain {
-                        gComp += gCoeff * (targetGain - gComp)
-                        if abs(targetGain - gComp) < 1e-4 { gComp = targetGain }
-                    }
-                    let c0 = src[base + 0] * gComp
-                    let c1 = src[base + 1] * gComp
-                    let c2 = src[base + 2] * gComp
-                    let c3 = src[base + 3] * gComp
-                    let c4 = src[base + 4] * gComp
-                    let c5 = src[base + 5] * gComp
-                    let c6 = src[base + 6] * gComp
-                    let c7 = src[base + 7] * gComp
-                    let c8: Float = hasHeights ? (src[base + 8] * gComp) : 0.0
-                    let c9: Float = hasHeights ? (src[base + 9] * gComp) : 0.0
-                    let c10: Float = hasHeights ? (src[base + 10] * gComp) : 0.0
-                    let c11: Float = hasHeights ? (src[base + 11] * gComp) : 0.0
+                    let c0 = src[base + 0]
+                    let c1 = src[base + 1]
+                    let c2 = src[base + 2]
+                    let c3 = src[base + 3]
+                    let c4 = src[base + 4]
+                    let c5 = src[base + 5]
+                    let c6 = src[base + 6]
+                    let c7 = src[base + 7]
+                    let c8: Float = hasHeights ? src[base + 8] : 0.0
+                    let c9: Float = hasHeights ? src[base + 9] : 0.0
+                    let c10: Float = hasHeights ? src[base + 10] : 0.0
+                    let c11: Float = hasHeights ? src[base + 11] : 0.0
 
                     discreteCh0[frame] = c0
                     discreteCh1[frame] = c1
@@ -1387,7 +1368,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     if frameMC > peakMC { peakMC = frameMC }
                     base += channels
                 }
-                currentVirtualInputGain = gComp
                 return peakMC > thresh
             }
         }
@@ -1410,22 +1390,18 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                let p11 = buffers[startIdx + 11].mData?.assumingMemoryBound(to: Float.self)
             {
                 for frame in 0..<frameCount {
-                    if gComp != targetGain {
-                        gComp += gCoeff * (targetGain - gComp)
-                        if abs(targetGain - gComp) < 1e-4 { gComp = targetGain }
-                    }
-                    let c0 = p0[frame] * gComp
-                    let c1 = p1[frame] * gComp
-                    let c2 = p2[frame] * gComp
-                    let c3 = p3[frame] * gComp
-                    let c4 = p4[frame] * gComp
-                    let c5 = p5[frame] * gComp
-                    let c6 = p6[frame] * gComp
-                    let c7 = p7[frame] * gComp
-                    let c8 = p8[frame] * gComp
-                    let c9 = p9[frame] * gComp
-                    let c10 = p10[frame] * gComp
-                    let c11 = p11[frame] * gComp
+                    let c0 = p0[frame]
+                    let c1 = p1[frame]
+                    let c2 = p2[frame]
+                    let c3 = p3[frame]
+                    let c4 = p4[frame]
+                    let c5 = p5[frame]
+                    let c6 = p6[frame]
+                    let c7 = p7[frame]
+                    let c8 = p8[frame]
+                    let c9 = p9[frame]
+                    let c10 = p10[frame]
+                    let c11 = p11[frame]
                     discreteCh0[frame] = c0
                     discreteCh1[frame] = c1
                     discreteCh2[frame] = c2
@@ -1448,7 +1424,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     )
                     if frameMC > peakMC { peakMC = frameMC }
                 }
-                currentVirtualInputGain = gComp
                 return peakMC > thresh
             }
         }

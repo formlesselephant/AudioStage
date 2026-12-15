@@ -4,6 +4,9 @@ import Foundation
 enum TapTarget: Sendable, Equatable {
     case allSystem(excludedProcessIDs: [AudioObjectID])
     case selectedProcesses(includedProcessIDs: [AudioObjectID])
+    /// Captures discrete 16-channel stream 0 destined for a virtual multichannel receiver (e.g. BlackHole 16ch)
+    /// via Core Audio Process Tap — zero microphone input sub-device and zero orange mic pill.
+    case multichannelDevice(deviceUID: String, sampleRate: Double)
 }
 
 @MainActor
@@ -36,6 +39,13 @@ final class ProcessTapManager {
             description = CATapDescription(stereoGlobalTapButExcludeProcesses: safeExcluded.sorted())
         case .selectedProcesses(let includedProcessIDs):
             description = CATapDescription(stereoMixdownOfProcesses: includedProcessIDs)
+        case .multichannelDevice(let deviceUID, _):
+            var excluded: [NSNumber] = []
+            if let selfObj = CoreAudioHelpers.getProcessObjectID(forPID: ProcessInfo.processInfo.processIdentifier) {
+                excluded.append(NSNumber(value: selfObj))
+            }
+            description = CATapDescription(__excludingProcesses: excluded, andDeviceUID: deviceUID, withStream: 0)
+            description.isMixdown = false
         }
 
         description.name = "AudioStage Tap"

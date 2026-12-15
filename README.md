@@ -12,7 +12,7 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
 
 - **Dual-Mode Audio Routing (`Source ▸`)**:
   - **Stereo Capture** (`All System Audio` / `Selected Apps`) — zero virtual drivers via native Core Audio Process Tap, with optional `Exclude Calls` for conferencing apps.
-  - **Discrete Multichannel (`Atmos 7.1.4`)** — true 12-channel (`L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`) discrete capture via `BlackHole 16ch`. Automatically detects Stereo vs. Multichannel tracks in real time (`0 ms` attack, `1.5 s` AutoMix tail hold, `40 ms` S-curve crossfade) so mixed Apple Music playlists switch seamlessly between Stereo and Atmos.
+  - **Discrete Multichannel (`Atmos 7.1.4`)** — true 12-channel (`L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`) discrete capture via a 16-channel Core Audio Process Tap on `BlackHole 16ch` (**zero microphone input permission, zero orange mic indicator**). Automatically detects Stereo vs. Multichannel tracks in real time (`0 ms` attack, `1.5 s` AutoMix tail hold, `40 ms` S-curve crossfade) so mixed Apple Music playlists switch seamlessly between Stereo and Atmos.
 - **Native Zero-Latency MIMO BRIR Convolver (`Stage ▸`)**:
   - Powered by Apple Accelerate `vDSP_DFT_zrop` uniform partitioned overlap-save (UPOLS) convolution.
   - Supports `4ch` (2.0), `7ch` / `14ch` (HeSuVi 7.1), and `22ch` (Atmos 7.1.4) `.wav`, `.aiff`, and `.caf` BRIR files with high-precision `AVAudioConverter` resampling and automatic Front-to-LFE direct-peak time alignment.
@@ -24,7 +24,7 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
   - Zero-stop mute-swap when switching between `Built-in` and Custom BRIR or swapping Audio Units.
   - `35 ms` S-curve fade-out + `30 ms` pure-zero hardware DMA drain before tearing down aggregate devices.
 - **Zero-Double-Attenuation Volume Mirroring & Ear-Safe Design**:
-  - In `Atmos 7.1.4` mode, macOS keyboard volume/mute keys mirror live onto your physical DAC while `RealtimeRenderEngine` applies exact 32-bit float inverse compensation—never raising physical headphone volume to 100%.
+  - In `Atmos 7.1.4` mode, the 16-channel Process Tap captures pre-attenuation 0 dBFS audio directly while macOS keyboard volume/mute keys on `BlackHole 16ch` mirror live onto your physical DAC—never raising physical headphone volume to 100%.
 - **Decoupled Audio Unit Slot (`Plugin ▸`)**:
   - Run `None` (0 plugin overhead) or any installed macOS `aufx` Audio Unit (e.g. **AIAIAI: TMA-2 EQ Machine**, **Apple: AUNBandEQ**) with `fullState` persistence and a pinnable floating UI (`⌘E`).
 - **Smart Sample Rate, Loudness & Standby (`Settings ▸`)**:
@@ -64,7 +64,7 @@ flowchart LR
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.4.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.5.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Because this open-source build is ad-hoc signed, remove the macOS quarantine flag once:
    ```bash
@@ -101,7 +101,7 @@ To unlock native 12-channel discrete **Dolby Atmos 7.1.4** decoding from Apple M
 
 ### 3. Install Curated BRIR Presets (Optional)
 
-Release `v3.4.1` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage-BRIR-Presets-v3.4.1.zip`):
+Release `v3.5.0` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage-BRIR-Presets-v3.5.0.zip`):
 
 | Preset File | Channels | Duration | Recommended Use |
 |---|---|---|---|
@@ -112,7 +112,7 @@ Release `v3.4.1` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage
 | `Atmos - BBC Reference Studio.wav` | 22ch (7.1.4) | 300 ms | Reference studio room with full height channels for Atmos 7.1.4 (`Studio` / `Full`) |
 
 **How to install:**
-1. Download and unzip `AudioStage-BRIR-Presets-v3.4.1.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download and unzip `AudioStage-BRIR-Presets-v3.5.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Click the **AudioStage** menu bar icon → `Stage ▸ Open BRIR Folder` (opens `~/Library/Application Support/AudioStage/BRIRs/`).
 3. Copy the `.wav` files into that folder—they appear immediately under `Stage ▸ Engine`.
 
@@ -122,9 +122,8 @@ Release `v3.4.1` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage
 
 1. Plug in your headphones or DAC and launch **AudioStage**.
 2. Click the **AudioStage** menu bar icon and check **`Enable`** (every output device defaults to Passthrough until explicitly enabled).
-3. **Audio Capture Permission**: On first activation in Stereo Capture mode, approve macOS **System Audio Recording Only**.
-4. **Microphone Permission (for `Atmos 7.1.4`)**: When you select `Source ▸ Atmos 7.1.4`, macOS will prompt for Microphone access. Approve it so AudioStage can read the 12-channel stream from `BlackHole 16ch` (AudioStage never records or transmits real microphone audio).
-5. **Quick Controls**:
+3. **Audio Capture Permission**: On first activation, approve macOS **System Audio Recording Only** (used for both Stereo Capture and `Atmos 7.1.4`—no microphone permission is required).
+4. **Quick Controls**:
    - `Option + Left-Click` or `Right-Click` on the menu bar icon: instant **Bypass** A/B toggle.
    - Shortcuts: `⌘B` Bypass, `⌘E` Open Plugin UI, `⌘R` Reconnect, `⌘Q` Quit.
    - Status dot colors: **Green** (Stereo Active), **Teal** (Atmos Active), **Orange** (Bypassed), **Blue** (Standby), **Gray** (Passthrough / Waiting), **Red** (Error / Permission Required).

@@ -12,7 +12,7 @@
 
 - **双模式音频源路由（`Source ▸`）**：
   - **立体声捕获（`All System Audio` / `Selected Apps`）**：基于原生 Core Audio Process Tap 零驱动拦截全系统或指定应用音频，支持 `Exclude Calls` 自动排除通话/会议软件。
-  - **原生多声道（`Atmos 7.1.4`）**：通过 `BlackHole 16ch` 接收真正的 12 声道离散音频（`L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`）。内置实时立体声/多声道自动识别（`0 ms` 瞬时触发、`1.5 s` AutoMix 尾音保持、`40 ms` S-Curve 交叉淡化），Apple Music 混播立体声与杜比全景声歌单时全程无感自动切换。
+  - **原生多声道（`Atmos 7.1.4`）**：通过指向 `BlackHole 16ch` 的 16 声道 Core Audio Process Tap 接收真正的 12 声道离散音频（`L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`），**无需麦克风权限、菜单栏零橙色麦克风指示灯**。内置实时立体声/多声道自动识别（`0 ms` 瞬时触发、`1.5 s` AutoMix 尾音保持、`40 ms` S-Curve 交叉淡化），Apple Music 混播立体声与杜比全景声歌单时全程无感自动切换。
 - **原生零延迟 MIMO BRIR 卷积引擎（`Stage ▸`）**：
   - 基于 Apple Accelerate `vDSP_DFT_zrop` 实现均匀分块重叠保留（UPOLS）实时卷积。
   - 支持 `4ch`（2.0）、`7ch / 14ch`（HeSuVi 7.1）、`22ch`（Atmos 7.1.4）的 `.wav / .aiff / .caf` BRIR 文件，高精度 `AVAudioConverter` 重采样并自动对齐前置直达声与 LFE 峰值延迟。
@@ -23,8 +23,8 @@
   - 切换 BRIR 房间、调整 `Room Tail` 或开关 `BRIR Auto Level` 时采用 **45 ms 零停机真交叉淡化**（无静音断层、不中断硬件 DAC）。
   - `Built-in` 与 Custom BRIR 互切、切换 AU 插件采用**零停机静音窗原子切换**。
   - 重建聚合设备前强制执行 `35 ms` 淡出 + `30 ms` 纯零 DMA 排空。
-- **零双重衰减音量镜像与护耳机制**：
-  - `Atmos 7.1.4` 模式下键盘音量键/静音键实时镜像到物理 DAC，同时内部对 BlackHole 32-bit 浮点衰减做精确逆补偿；绝不将物理耳机音量拉满到 100%，异常退出也绝对安全。
+- **无损直通音量镜像与护耳机制**：
+  - `Atmos 7.1.4` 模式下 Process Tap 在驱动衰减前直接截获原幅 0 dBFS 浮点信号，同时键盘音量键/静音键实时镜像到物理 DAC；绝不将物理耳机音量拉满到 100%，异常退出也绝对安全。
 - **解耦 Audio Unit 插槽（`Plugin ▸`）**：
   - 支持 `None`（零插件开销）或任意已安装的 `aufx` 插件（如 **AIAIAI: TMA-2 EQ Machine**、**Apple: AUNBandEQ**），自动持久化参数状态并提供可置顶独立窗口（`⌘E`）。
 - **智能采样率、响度平衡与休眠（`Settings ▸`）**：
@@ -64,7 +64,7 @@ flowchart LR
 ### 一、安装 AudioStage
 
 #### 方式 1：直接下载预编译版本（推荐）
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.4.1-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.5.0-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 由于开源版本采用本地自签名（未经过 Apple 公证），首次打开前需在终端执行一次解除隔离命令：
    ```bash
@@ -101,7 +101,7 @@ open /Applications/AudioStage.app
 
 ### 三、导入精选 BRIR 房间预设（可选）
 
-`v3.4.1` Release 附带了 5 个已调校完成的 BRIR 房间文件（`AudioStage-BRIR-Presets-v3.4.1.zip`）：
+`v3.5.0` Release 附带了 5 个已调校完成的 BRIR 房间文件（`AudioStage-BRIR-Presets-v3.5.0.zip`）：
 
 | 预设文件 | 声道数 | 时长 | 推荐使用场景 |
 |---|---|---|---|
@@ -112,7 +112,7 @@ open /Applications/AudioStage.app
 | `Atmos - BBC Reference Studio.wav` | 22ch (7.1.4) | 300 ms | 含完整天空声道的参考审片室（建议 `Studio` / `Full`） |
 
 **导入步骤：**
-1. 在 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载并解压 `AudioStage-BRIR-Presets-v3.4.1.zip`。
+1. 在 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载并解压 `AudioStage-BRIR-Presets-v3.5.0.zip`。
 2. 点击菜单栏 **AudioStage** 图标 → `Stage ▸ Open BRIR Folder`（自动打开 `~/Library/Application Support/AudioStage/BRIRs/`）。
 3. 将 5 个 `.wav` 文件拖入该目录，重新打开菜单即可在 `Stage ▸ Engine` 中直接选用。
 
@@ -122,9 +122,8 @@ open /Applications/AudioStage.app
 
 1. 插上耳机或连接 DAC，启动 **AudioStage**。
 2. 点击菜单栏图标，勾选 **`Enable`** 启用当前输出设备（所有设备默认直通，仅标记过的设备会被记忆并接管）。
-3. **系统音频捕获权限**：首次启用立体声捕获时，系统会弹出 **仅系统音频录制** 权限请求，点击允许即可。
-4. **麦克风权限（仅 `Atmos 7.1.4` 模式）**：切换到 `Source ▸ Atmos 7.1.4` 时，系统会请求麦克风权限；这是 macOS TCC 允许读取 `BlackHole 16ch` 12 声道输入所必需的权限（AudioStage 不会录制或传输任何真实麦克风音频）。
-5. **快捷操作与指示灯**：
+3. **系统音频捕获权限**：首次启用时系统会弹出 **仅系统音频录制** 权限请求，点击允许即可（立体声与 `Atmos 7.1.4` 共用该权限，无需任何麦克风权限）。
+4. **快捷操作与指示灯**：
    - `Option + 左键` 或 `右键` 点击菜单栏图标：一键快速切换 **Bypass** 做 A/B 对比。
    - 快捷键：`⌘B` Bypass、`⌘E` 打开插件窗口、`⌘R` 重新连接、`⌘Q` 退出。
    - 状态圆点颜色：**绿色**（立体声运行中）、**青色**（Atmos 活跃）、**橙色**（Bypass 直通对比）、**蓝色**（自动休眠）、**灰色**（直通/等待音频）、**红色**（错误/缺少权限）。

@@ -1,6 +1,5 @@
 import AppKit
 import AudioToolbox
-import AVFoundation
 import CoreAudio
 import UniformTypeIdentifiers
 
@@ -30,14 +29,12 @@ final class AppController {
     private var musicBRIRSwapTask: Task<Void, Never>?
     private var atmosBRIRSwapTask: Task<Void, Never>?
     private var brirBatchSwapTask: Task<Void, Never>?
-    private var microphonePermissionTask: Task<Void, Never>?
     private var sampleRateSwitchTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var standbyTimerTask: Task<Void, Never>?
     private var isSwitchingSampleRate = false
     private var isSystemSleeping = false
     private var isStandbyActive = false
-    private var isMicrophonePermissionDenied = false
     private var virtualRoutingCooldownUntil: Date = .distantPast
 
     private var currentTrackFormat: AppleMusicTrackFormat?
@@ -47,10 +44,6 @@ final class AppController {
     func start() {
         // Recover cleanly if macOS default output was left on BlackHole 16ch from an unexpected reboot/crash.
         virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch(preferredUIDs: preferences.enabledDeviceUIDs)
-
-        virtualReceiver.onVirtualGainCompensationChanged = { [weak self] gain in
-            self?.pipeline.renderEngine.setVirtualInputGain(gain)
-        }
 
         brirLibrary.ensureDirectoryExists()
         availableBRIRPresets = brirLibrary.scanPresets()
@@ -152,9 +145,6 @@ final class AppController {
                 },
                 onOpenPrivacySettings: { [weak self] in
                     self?.openAudioCapturePrivacySettings()
-                },
-                onOpenMicrophoneSettings: { [weak self] in
-                    self?.openMicrophonePrivacySettings()
                 },
                 onReconnect: { [weak self] in
                     self?.handleManualReconnect()
@@ -266,12 +256,6 @@ final class AppController {
 
     private func openAudioCapturePrivacySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    private func openMicrophonePrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -697,48 +681,13 @@ final class AppController {
             && pipeline.isAtmos714Active
             && virtualReceiver.isEngaged
             && !isStandbyActive
-            && !isMicrophonePermissionDenied
         guard !alreadyRunningAtmos else { return }
         preferences.sourceMode = .atmos714
         cancelStandbyTimer()
         isStandbyActive = false
         updateStreamObserverState()
         applyAtmosPolicy(allowSmoothReconnect: false)
-
-        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        switch micStatus {
-        case .authorized:
-            isMicrophonePermissionDenied = false
-            scheduleSmoothSourceTransition(restoreVirtualFirst: false)
-
-        case .notDetermined:
-            isMicrophonePermissionDenied = false
-            requestMicrophonePermissionAndActivateAtmos714()
-
-        case .denied, .restricted:
-            isMicrophonePermissionDenied = true
-            scheduleSmoothSourceTransition(restoreVirtualFirst: true)
-
-        @unknown default:
-            isMicrophonePermissionDenied = false
-            scheduleSmoothSourceTransition(restoreVirtualFirst: false)
-        }
-    }
-
-    private func requestMicrophonePermissionAndActivateAtmos714() {
-        microphonePermissionTask?.cancel()
-        microphonePermissionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            let granted = await AVCaptureDevice.requestAccess(for: .audio)
-            guard !Task.isCancelled, self.preferences.sourceMode == .atmos714 else { return }
-            self.isMicrophonePermissionDenied = !granted
-            if granted {
-                self.scheduleSmoothSourceTransition(restoreVirtualFirst: false)
-            } else {
-                self.refreshUI()
-            }
-        }
+        scheduleSmoothSourceTransition(restoreVirtualFirst: false)
     }
 
     private func toggleExcludeCalls() {
@@ -1565,17 +1514,6 @@ final class AppController {
             return .running(.selectedProcesses(includedProcessIDs: included))
 
         case .atmos714:
-            let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-            if micStatus == .denied || micStatus == .restricted {
-                isMicrophonePermissionDenied = true
-                return .paused
-            }
-            if micStatus == .notDetermined {
-                isMicrophonePermissionDenied = false
-                requestMicrophonePermissionAndActivateAtmos714()
-                return .paused
-            }
-            isMicrophonePermissionDenied = false
             guard let realDevice, let virtualDevice = virtualReceiver.findVirtualReceiverDevice() else {
                 return .waitingForAudio
             }
@@ -1816,8 +1754,6 @@ final class AppController {
         atmosBRIRSwapTask = nil
         brirBatchSwapTask?.cancel()
         brirBatchSwapTask = nil
-        microphonePermissionTask?.cancel()
-        microphonePermissionTask = nil
         sampleRateSwitchTask?.cancel()
         sampleRateSwitchTask = nil
         reconnectTask?.cancel()
@@ -1880,7 +1816,6 @@ final class AppController {
         model.selectedPluginName = pluginManager.selectedDescriptor?.menuTitle
         model.canOpenPluginWindow = (pluginManager.selectedDescriptor != nil)
         model.showPrivacySettingsAction = false
-        model.showMicrophoneSettingsAction = false
 
         switch pipeline.state {
         case .idle:
@@ -1904,11 +1839,7 @@ final class AppController {
         case .paused(let device):
             model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
             model.canToggleBypass = false
-            if isEnabledForDevice && preferences.sourceMode == .atmos714 && isMicrophonePermissionDenied {
-                model.visualState = .error
-                model.statusSummary = "Microphone Permission Required"
-                model.showMicrophoneSettingsAction = true
-            } else if isEnabledForDevice && isAtmosFullPassthroughActive {
+            if isEnabledForDevice && isAtmosFullPassthroughActive {
                 model.visualState = .atmosPassthrough
                 model.statusSummary = "Atmos Passthrough"
             } else {

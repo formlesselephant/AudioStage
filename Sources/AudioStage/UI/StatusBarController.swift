@@ -102,7 +102,6 @@ struct MenuBarViewModel {
     var canOpenPluginWindow: Bool = false
     var canReconnect: Bool = false
     var showPrivacySettingsAction: Bool = false
-    var showMicrophoneSettingsAction: Bool = false
 }
 
 @MainActor
@@ -190,7 +189,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onSelectNonePlugin: () -> Void = {}
         var onSelectPluginIndex: (Int) -> Void = { _ in }
         var onOpenPrivacySettings: () -> Void = {}
-        var onOpenMicrophoneSettings: () -> Void = {}
         var onReconnect: () -> Void = {}
         var onQuit: () -> Void = {}
     }
@@ -204,7 +202,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 268, height: 46))
 
     private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
-    private let microphoneSettingsItem = NSMenuItem(title: "Open Microphone Settings", action: #selector(handleOpenMicrophoneSettings), keyEquivalent: "")
     private let deviceTakeoverItem = NSMenuItem(title: "Enable", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
     private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
 
@@ -259,7 +256,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         )
 
         privacySettingsItem.isHidden = !newModel.showPrivacySettingsAction
-        microphoneSettingsItem.isHidden = !newModel.showMicrophoneSettingsAction
 
         deviceTakeoverItem.isEnabled = newModel.canToggleDeviceTakeover
         deviceTakeoverItem.state = newModel.isEnabledForDevice ? .on : .off
@@ -372,7 +368,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         for item in [
             privacySettingsItem,
-            microphoneSettingsItem,
             deviceTakeoverItem,
             bypassItem,
             openPluginItem,
@@ -387,7 +382,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         privacySettingsItem.isHidden = true
-        microphoneSettingsItem.isHidden = true
 
         sourceSubmenuParentItem.submenu = sourceSubmenu
         stageSubmenuParentItem.submenu = stageSubmenu
@@ -424,7 +418,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Scheme A: 8 clean top-level items grouped strictly by mental model
         menu.addItem(headerItem)
         menu.addItem(privacySettingsItem)
-        menu.addItem(microphoneSettingsItem)
         menu.addItem(.separator())
         menu.addItem(deviceTakeoverItem)
         menu.addItem(bypassItem)
@@ -845,10 +838,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleOpenPrivacySettings() {
         actions.onOpenPrivacySettings()
-    }
-
-    @objc private func handleOpenMicrophoneSettings() {
-        actions.onOpenMicrophoneSettings()
     }
 
     @objc private func handleReconnect() {

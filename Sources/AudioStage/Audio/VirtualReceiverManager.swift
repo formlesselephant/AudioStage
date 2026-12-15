@@ -13,13 +13,9 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 /// - Automatically detects `BlackHole 16ch` (or any >=12ch BlackHole virtual driver).
 /// - Programmatically writes the explicit 16-channel Apple `Atmos 7.1.4` layout so Apple Music / Infuse
 ///   output uncompressed discrete 5.1 / 7.1 / 7.1.4 PCM without touching Audio MIDI Setup.
-/// - Eliminates double volume attenuation completely:
-///     * When the physical output DAC has hardware volume control, macOS keyboard volume keys adjust
-///       `BlackHole 16ch`, whose slider is mirrored live onto the physical DAC while `RealtimeRenderEngine`
-///       cancels BlackHole's internal 32-bit float dB scaling (`pow(10, -bhDB / 20)`) bit-exact to 0.000 dB!
-///     * Never raises the physical DAC to 100% -> 100% ear-safe even on unexpected termination!
-///     * When the physical output DAC has NO hardware volume control (fixed line-out), compensation stays 1.0
-///       so BlackHole itself acts as clean 32-bit float software volume control.
+/// - Works together with 16-channel Core Audio Process Tap (`TapTarget.multichannelDevice`), which intercepts
+///   discrete audio pre-attenuation at full 0 dBFS via System Audio Recording permission only (no microphone input!).
+/// - Mirrors macOS keyboard volume/mute changes on `BlackHole 16ch` live onto the physical DAC (100% ear-safe).
 /// - Strictly restores macOS Default Output back to the real physical output on disengage/quit/sleep.
 @MainActor
 final class VirtualReceiverManager {
@@ -30,10 +26,6 @@ final class VirtualReceiverManager {
     private var volumeListenerBlock: AudioObjectPropertyListenerBlock?
     private var muteListenerBlock: AudioObjectPropertyListenerBlock?
     private var physicalHasVolumeControl: Bool = false
-
-    /// Called whenever BlackHole's internal 32-bit float attenuation changes so `RealtimeRenderEngine`
-    /// can restore full 0 dBFS digital level cleanly before the physical DAC's hardware volume stage.
-    var onVirtualGainCompensationChanged: ((Float) -> Void)?
 
     private(set) var isEngaged: Bool = false
     private(set) var savedPhysicalOutputUID: String?
@@ -189,10 +181,6 @@ final class VirtualReceiverManager {
         savedPhysicalOutputID = physicalOutput.id
         lastEngagedPhysicalOutputUID = physicalOutput.uid
         engagedVirtualDevice = virtualDevice
-
-        // Publish exact inverse gain compensation immediately before AudioDeviceStart.
-        let compensation = computeCurrentGainCompensation(virtualID: virtualDevice.id)
-        onVirtualGainCompensationChanged?(compensation)
     }
 
     /// Phase 2 (RIGHT AFTER `AudioDeviceStart` on the Aggregate Device):
@@ -227,7 +215,6 @@ final class VirtualReceiverManager {
     /// Strictly restores macOS Default Output Device back to the real physical output device.
     func restoreRealOutputIfEngaged(preferredUIDs: Set<String> = []) {
         removeVolumeListeners()
-        onVirtualGainCompensationChanged?(1.0)
 
         guard isEngaged else { return }
 
@@ -259,7 +246,6 @@ final class VirtualReceiverManager {
     /// explicitly switched macOS Default Output to another real physical device in Control Center).
     func disengageWithoutRestoringDefault() {
         removeVolumeListeners()
-        onVirtualGainCompensationChanged?(1.0)
 
         isEngaged = false
         physicalHasVolumeControl = false
@@ -268,24 +254,7 @@ final class VirtualReceiverManager {
         engagedVirtualDevice = nil
     }
 
-    // MARK: - Live Volume & Mute Mirroring (Zero Double-Attenuation)
-
-    private func computeCurrentGainCompensation(virtualID: AudioDeviceID) -> Float {
-        guard physicalHasVolumeControl else {
-            return 1.0
-        }
-        let muted = CoreAudioHelpers.getOutputMute(virtualID) ?? false
-        let scalar = CoreAudioHelpers.getOutputVolumeScalar(virtualID) ?? 1.0
-        if muted || scalar <= 0.001 {
-            return 0.0
-        }
-        guard let db = CoreAudioHelpers.getOutputVolumeDecibels(virtualID), db.isFinite else {
-            return 1.0
-        }
-        // BlackHole applies `db` (typically -64..0 dB) in 32-bit float; invert cleanly to restore 0 dBFS.
-        let clampedDB = max(-64.0, min(0.0, db))
-        return powf(10.0, -clampedDB / 20.0)
-    }
+    // MARK: - Live Volume & Mute Mirroring
 
     private func handleVirtualVolumeOrMuteChanged() {
         guard isEngaged, monitoredVirtualID != kAudioObjectUnknown else { return }
@@ -298,9 +267,6 @@ final class VirtualReceiverManager {
             CoreAudioHelpers.setOutputVolumeScalar(scalar, on: savedPhysicalOutputID)
             CoreAudioHelpers.setOutputMute(muted, on: savedPhysicalOutputID)
         }
-
-        let compensation = computeCurrentGainCompensation(virtualID: bhID)
-        onVirtualGainCompensationChanged?(compensation)
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {

@@ -482,12 +482,22 @@ final class AudioPipelineCoordinator {
 
         case .runningAtmos714(let physicalOutput, let virtualDevice):
             do {
-                tapManager.destroyTap()
                 currentOutputDevice = physicalOutput
 
-                let aggregateID = try aggregateManager.createVirtualReceiverAggregateDevice(
-                    physicalOutputUID: physicalOutput.uid,
-                    virtualInputUID: virtualDevice.uid
+                let atmosTarget = TapTarget.multichannelDevice(
+                    deviceUID: virtualDevice.uid,
+                    sampleRate: physicalOutput.sampleRate
+                )
+                let tapUID: String
+                if preserveTapIfPossible, let reused = tapManager.reusableTap(for: atmosTarget) {
+                    tapUID = reused.tapUID
+                } else {
+                    tapUID = try tapManager.createTap(for: atmosTarget).tapUID
+                }
+
+                let aggregateID = try aggregateManager.createAggregateDevice(
+                    outputDeviceUID: physicalOutput.uid,
+                    tapUID: tapUID
                 )
                 activeAggregateID = aggregateID
 
