@@ -1,0 +1,16 @@
+# Swift Package Manager & build outputs
+.build/
+.swiftpm/
+build/
+*.zip
+*.dmg
+
+# Xcode / macOS metadata
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+.DS_Store
+._*
+
+# Local planning notes
+PLAN.md
