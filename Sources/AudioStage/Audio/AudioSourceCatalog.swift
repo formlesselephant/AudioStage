@@ -188,6 +188,8 @@ enum AudioSourceCatalog {
             return true
         case .selectedApps:
             return selectedBundleIDs.contains(appleMusicBundleID)
+        case .atmos714:
+            return true
         }
     }
 
@@ -223,6 +225,15 @@ enum AudioSourceCatalog {
                     processMatchesApp(processBundleID: proc.bundleID, appBundleID: $0)
                 }
                 guard matched else { continue }
+                anyTarget = true
+                if proc.bundleID == appleMusicBundleID {
+                    musicActive = true
+                } else {
+                    otherActive = true
+                }
+
+            case .atmos714:
+                if nonArbitratingSystemBundleIDs.contains(proc.bundleID) { continue }
                 anyTarget = true
                 if proc.bundleID == appleMusicBundleID {
                     musicActive = true

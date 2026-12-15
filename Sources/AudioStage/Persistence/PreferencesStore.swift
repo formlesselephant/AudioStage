@@ -66,6 +66,64 @@ enum AtmosMode: String, Sendable, CaseIterable {
 enum AudioSourceMode: String, Sendable, Equatable {
     case allSystemAudio
     case selectedApps
+    case atmos714
+}
+
+enum AtmosGainPreset: String, Sendable, CaseIterable {
+    case minus3
+    case zero
+    case plus2
+    case plus4
+    case plus6
+    case plus8
+
+    var rawIndex: Int {
+        switch self {
+        case .minus3: return 0
+        case .zero: return 1
+        case .plus2: return 2
+        case .plus4: return 3
+        case .plus6: return 4
+        case .plus8: return 5
+        }
+    }
+
+    init(rawIndex: Int) {
+        switch rawIndex {
+        case 0: self = .minus3
+        case 1: self = .zero
+        case 3: self = .plus4
+        case 4: self = .plus6
+        case 5: self = .plus8
+        default: self = .plus2
+        }
+    }
+
+    var decibels: Float {
+        switch self {
+        case .minus3: return -3.0
+        case .zero: return 0.0
+        case .plus2: return 2.0
+        case .plus4: return 4.0
+        case .plus6: return 6.0
+        case .plus8: return 8.0
+        }
+    }
+
+    var linearGain: Float {
+        powf(10.0, decibels / 20.0)
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .minus3: return "-3 dB"
+        case .zero: return "0 dB"
+        case .plus2: return "+2 dB"
+        case .plus4: return "+4 dB"
+        case .plus6: return "+6 dB"
+        case .plus8: return "+8 dB"
+        }
+    }
 }
 
 @MainActor
@@ -82,6 +140,13 @@ final class PreferencesStore {
     private let pluginWindowPinnedKey = "AudioStage.pluginWindowPinned"
     private let spatialModeKey = "AudioStage.spatialMode"
     private let wideEnvelopmentKey = "AudioStage.wideEnvelopmentEnabled"
+    private let musicBRIRFilenameKey = "AudioStage.musicBRIRFilename"
+    private let atmosBRIRFilenameKey = "AudioStage.atmosBRIRFilename"
+    private let legacyBRIRRoomTailKey = "AudioStage.brirRoomTail"
+    private let musicBRIRRoomTailKey = "AudioStage.musicBRIRRoomTail"
+    private let atmosBRIRRoomTailKey = "AudioStage.atmosBRIRRoomTail"
+    private let brirAutoLevelKey = "AudioStage.brirAutoLevelEnabled"
+    private let atmosGainKey = "AudioStage.atmosGain"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -114,10 +179,13 @@ final class PreferencesStore {
 
     var sourceMode: AudioSourceMode {
         get {
-            if let raw = defaults.string(forKey: sourceModeKey),
-               let parsed = AudioSourceMode(rawValue: raw)
-            {
-                return parsed
+            if let raw = defaults.string(forKey: sourceModeKey) {
+                if raw == "cinema71" {
+                    return .atmos714
+                }
+                if let parsed = AudioSourceMode(rawValue: raw) {
+                    return parsed
+                }
             }
             return .allSystemAudio
         }
@@ -220,6 +288,111 @@ final class PreferencesStore {
         }
         set {
             defaults.set(newValue, forKey: wideEnvelopmentKey)
+        }
+    }
+
+    /// Independent BRIR preset memory for Stereo / Music modes (`All System Audio` / `Selected Apps`).
+    /// `nil` means Built-in BS2B + Apple HRTFHQ engine.
+    var musicBRIRFilename: String? {
+        get {
+            let val = defaults.string(forKey: musicBRIRFilenameKey)
+            return (val?.isEmpty == false) ? val : nil
+        }
+        set {
+            if let newValue, !newValue.isEmpty {
+                defaults.set(newValue, forKey: musicBRIRFilenameKey)
+            } else {
+                defaults.removeObject(forKey: musicBRIRFilenameKey)
+            }
+        }
+    }
+
+    /// Independent BRIR preset memory for `Atmos 7.1.4` virtual receiver mode.
+    /// `nil` means Built-in 12-channel Hybrid HRTF engine.
+    var atmosBRIRFilename: String? {
+        get {
+            let val = defaults.string(forKey: atmosBRIRFilenameKey)
+            return (val?.isEmpty == false) ? val : nil
+        }
+        set {
+            if let newValue, !newValue.isEmpty {
+                defaults.set(newValue, forKey: atmosBRIRFilenameKey)
+            } else {
+                defaults.removeObject(forKey: atmosBRIRFilenameKey)
+            }
+        }
+    }
+
+    /// Independent Room Tail tier for Stereo / Music BRIR engine (default `Control · 140 ms`).
+    var musicBRIRRoomTail: BRIRRoomTail {
+        get {
+            if let raw = defaults.string(forKey: musicBRIRRoomTailKey),
+               let parsed = BRIRRoomTail(rawValue: raw)
+            {
+                return parsed
+            }
+            if let legacy = defaults.string(forKey: legacyBRIRRoomTailKey),
+               let parsed = BRIRRoomTail(rawValue: legacy)
+            {
+                return parsed
+            }
+            return .control
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: musicBRIRRoomTailKey)
+        }
+    }
+
+    /// Independent Room Tail tier for Atmos 7.1.4 BRIR engine (default `Full · 300 ms`).
+    var atmosBRIRRoomTail: BRIRRoomTail {
+        get {
+            if let raw = defaults.string(forKey: atmosBRIRRoomTailKey),
+               let parsed = BRIRRoomTail(rawValue: raw)
+            {
+                return parsed
+            }
+            return .full
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: atmosBRIRRoomTailKey)
+        }
+    }
+
+    var isBRIRAutoLevelEnabled: Bool {
+        get {
+            if defaults.object(forKey: brirAutoLevelKey) == nil {
+                return true
+            }
+            return defaults.bool(forKey: brirAutoLevelKey)
+        }
+        set {
+            defaults.set(newValue, forKey: brirAutoLevelKey)
+        }
+    }
+
+    var atmosGain: AtmosGainPreset {
+        get {
+            if let raw = defaults.string(forKey: atmosGainKey),
+               let parsed = AtmosGainPreset(rawValue: raw)
+            {
+                return parsed
+            }
+            return .plus2
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: atmosGainKey)
+        }
+    }
+
+    func activeBRIRFilename(for sourceMode: AudioSourceMode) -> String? {
+        sourceMode == .atmos714 ? atmosBRIRFilename : musicBRIRFilename
+    }
+
+    func setActiveBRIRFilename(_ filename: String?, for sourceMode: AudioSourceMode) {
+        if sourceMode == .atmos714 {
+            atmosBRIRFilename = filename
+        } else {
+            musicBRIRFilename = filename
         }
     }
 }

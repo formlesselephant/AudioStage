@@ -19,7 +19,7 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>3.4.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -28,6 +28,8 @@
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
     <string>AudioStage captures system or selected application audio in real time for spatial rendering and Audio Unit processing, and releases capture immediately on standby or quit.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>AudioStage reads 12-channel audio from the BlackHole 16ch virtual receiver in Atmos 7.1.4 mode. It does not record or transmit real microphone audio.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

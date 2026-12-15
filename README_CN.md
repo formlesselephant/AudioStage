@@ -2,49 +2,35 @@
 
 [English](README.md) | 简体中文
 
-极简、零虚拟声卡驱动的 macOS 菜单栏**通用空间音频引擎与 Audio Unit 宿主**，全面支持**全系统音频、Apple Music 与影视播放器**（原名 **MusicAUHost**）。
+面向 Apple Silicon 的极简原生 macOS 菜单栏空间音频引擎、MIMO BRIR 房间卷积器与 Audio Unit 宿主，支持**全系统音频**、**Apple Music** 与**原生 12 声道 Dolby Atmos 7.1.4**。
 
-由 **Gemini4neon** 开发，100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`CoreAudioKit`、`AppKit`、`SwiftUI`），零第三方包依赖。
-
----
-
-## 为什么做 AudioStage？
-
-在 macOS 上听 Apple Music 或使用 Infuse、IINA、浏览器看电影/视频时，如果想挂接第三方 Audio Unit 耳机频响校准插件（例如 **AIAIAI TMA-2 EQ Machine** 或系统自带的 **AUNBandEQ**），或者体验耳机空间环绕声场，传统方案通常需要安装 BlackHole / Loopback 等虚拟声卡驱动，或常驻笨重的全局后台进程。
-
-**AudioStage** 直接利用 macOS 原生 **Core Audio Process Tap** API 在内存中捕获全系统或指定应用音频——无需安装虚拟声卡、无常驻后台守护进程，闲置自动休眠至 `0.0% CPU`，退出瞬间恢复系统硬件直出。
+100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`SwiftUI`）构建，零第三方依赖。
 
 ---
 
 ## 核心特性
 
-- **通用多音源捕获（`Source ▸`）**：
-  - **`All System Audio`**（默认）——基于 `CATapDescription(stereoGlobalTapButExcludeProcesses:)` 零驱动接管全系统音频。
-  - **`Exclude Calls`**——自动排除语音/视频通话进程（FaceTime / `avconferenced`、Zoom、Teams、腾讯会议、Discord、Slack、Webex 等），避免通话被叠加空间上混或 EQ。
-  - **按应用多选**——自由勾选任意运行中的应用（Apple Music、Infuse、IINA、TV、自动映射 `WebKit.GPU` 的 Safari、Chrome、Arc、Firefox、Spotify 等）。
-- **可独立开关的 AU 插件槽（`Plugin ▸`）**：
-  - **`None`**——彻底卸载 AU 实例（零插件开销），纯享原生空间音频引擎。
-  - **任意已安装 `aufx` 插件**——枚举系统全部 Audio Unit Effect 插件，优先默认选中 `AIAIAI: TMA-2 EQ Machine`；独立持久化每个插件的 `fullState`；支持在可置顶的独立悬浮窗中加载原生界面（失败时自动回退至 `AUGenericViewController`）。
-- **混合式空间音频引擎（`Spatial ▸`）**：
-  - `Off` — 关闭空间处理
-  - `Nearfield` — BS2B（Chu Moy）近场音箱串音，低频/单声道 0.000 dB 平直响应
-  - `Surround 4.0` / `Surround 6.0` — BS2B 前置声场 + 160 Hz 以上 4 级 Schroeder 全通去相关侧/后环绕声道，经 Apple 原生 `AUSpatialMixer`（`HRTFHQ`）双耳渲染
-  - `Wide Envelopment` — 可独立开关的宽广包围感增强
-- **智能采样率仲裁（`Auto Sample Rate`）**：
-  - **Apple Music 发声时**：实时追踪当前及无缝切歌（Gapless）曲目的源采样率，自动同步切换 DAC 标称采样率（支持 44.1 kHz 至 384 kHz）。
-  - **影视 / 通用应用发声时**（如 Music 暂停/关闭后播放 Infuse、Safari、Chrome）：自动切换至 **`96 kHz`**（48 kHz 影视音轨精确 2× 整数倍，降低 IIR 均衡高频弯曲并扩大软削波余量）；不支持 96 kHz 的设备自动降级为 **`48 kHz`**，单采样率设备不打扰。
-  - **零漏音平滑切换**：切采样率期间保活 `.muted` Process Tap 杜绝漏音碎片，将 AU 与空间引擎重分配与硬件重锁并行重叠，并采用信号触发式 45 ms 余弦 S 曲线淡入，精准对齐恢复出声后的首个采样点。
-- **杜比全景声无断流响应（`Atmos Mode ▸`）**：
-  - **`EQ Only`**（默认）——Apple Music 播放 Atmos / 多声道曲目时，无锁 40 ms 平滑淡出 Spatial 上混（**零 IOProc 停流、不断音**），保留耳机 EQ 频响校准。
-  - **`Full Passthrough`**——完全释放接管，将音频交给系统原生空间音频硬件（如 AirPods）。
-  - **`Full Processing`**——不做特殊干预，保持 Spatial 与 EQ 全部开启。
-- **智能空闲休眠（`Auto Standby`）与设备白名单**：
-  - 所有输出设备默认直通（Passthrough），仅对手动勾选 `Enable` 的设备记忆并自动接管。
-  - **`Auto Standby`**（可开关，默认开启）：通过 Core Audio 事件监听活跃发声进程，连续 30 秒无声自动停流并卸载 AU（`0.0% CPU`、`0` 闲置唤醒），一旦恢复播放瞬间唤醒平滑淡入。
-- **极简菜单栏交互**：
-  - 纯图标 3 柱 EQ 指示器 + 6 色状态圆点（绿：正常处理，青：Atmos 模式，橙：Bypass 旁路，蓝：Standby 休眠，灰：直通/待命，红：异常/待授权）
-  - 菜单栏图标支持 `Option + 左键` 或 `右键` 一键秒切 Bypass 对比听感
-  - 快捷键：`⌘B` Bypass、`⌘E` 打开插件界面、`⌘R` 重新连接、`⌘Q` 退出
+- **双模式音频源路由（`Source ▸`）**：
+  - **立体声捕获（`All System Audio` / `Selected Apps`）**：基于原生 Core Audio Process Tap 零驱动拦截全系统或指定应用音频，支持 `Exclude Calls` 自动排除通话/会议软件。
+  - **原生多声道（`Atmos 7.1.4`）**：通过 `BlackHole 16ch` 接收真正的 12 声道离散音频（`L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`）。内置实时立体声/多声道自动识别（`0 ms` 瞬时触发、`1.5 s` AutoMix 尾音保持、`40 ms` S-Curve 交叉淡化），Apple Music 混播立体声与杜比全景声歌单时全程无感自动切换。
+- **原生零延迟 MIMO BRIR 卷积引擎（`Stage ▸`）**：
+  - 基于 Apple Accelerate `vDSP_DFT_zrop` 实现均匀分块重叠保留（UPOLS）实时卷积。
+  - 支持 `4ch`（2.0）、`7ch / 14ch`（HeSuVi 7.1）、`22ch`（Atmos 7.1.4）的 `.wav / .aiff / .caf` BRIR 文件，高精度 `AVAudioConverter` 重采样并自动对齐前置直达声与 LFE 峰值延迟。
+  - **Stereo** 与 **Atmos 7.1.4** 各自拥有独立的 `Engine` 与 5 档 `Room Tail`（`Dry · 32 ms`、`Tight · 80 ms`、`Control · 140 ms`、`Studio · 220 ms`、`Full · 300 ms`）。
+  - 零外部文件也可开箱即用：内置 **BS2B + Apple `AUSpatialMixer`（`HRTFHQ`）** 立体声声场引擎与 **12 声道混合 HRTF** 全景声引擎。
+- **全链路零爆破声（Click-Free）切换**：
+  - 切换 BRIR 房间、调整 `Room Tail` 或开关 `BRIR Auto Level` 时采用 **45 ms 零停机真交叉淡化**（无静音断层、不中断硬件 DAC）。
+  - `Built-in` 与 Custom BRIR 互切、切换 AU 插件采用**零停机静音窗原子切换**。
+  - 重建聚合设备前强制执行 `35 ms` 淡出 + `30 ms` 纯零 DMA 排空。
+- **零双重衰减音量镜像与护耳机制**：
+  - `Atmos 7.1.4` 模式下键盘音量键/静音键实时镜像到物理 DAC，同时内部对 BlackHole 32-bit 浮点衰减做精确逆补偿；绝不将物理耳机音量拉满到 100%，异常退出也绝对安全。
+- **解耦 Audio Unit 插槽（`Plugin ▸`）**：
+  - 支持 `None`（零插件开销）或任意已安装的 `aufx` 插件（如 **AIAIAI: TMA-2 EQ Machine**、**Apple: AUNBandEQ**），自动持久化参数状态并提供可置顶独立窗口（`⌘E`）。
+- **智能采样率、响度平衡与休眠（`Settings ▸`）**：
+  - `Auto Sample Rate`：Apple Music 无损逐曲精确匹配采样率，视频/常规媒体自动采用 `96 → 48 kHz` 阶梯。
+  - `BRIR Auto Level`：全局 `150 Hz–6 kHz` 粉红噪声宽带响度对齐，100% 保持原始频响与 ILD/ITD。
+  - `Atmos Gain`（`-3 dB` ~ `+8 dB`，默认 `+2 dB`）：平衡杜比全景声与立体声响度差。
+  - `Auto Standby`（静音 30 秒后 `0.0% CPU`）+ 按设备独立 `Enable` 白名单 + 耳机热插拔与控制中心切设备自动恢复。
 
 ---
 
@@ -52,67 +38,98 @@
 
 ```mermaid
 flowchart LR
-    A["音源层<br/>全系统音频 / 指定应用多选"] --> B["空间音频阶段<br/>BS2B 前置 + AUSpatialMixer HRTFHQ"]
-    B --> C["Audio Unit 插件槽<br/>None 无插件 / 任意 aufx 插件"]
-    C --> D["透明软削波保护<br/>-0.3 dBFS"]
-    D --> E["主输出 S 曲线<br/>平滑淡入淡出"]
-    E --> F["物理输出设备<br/>DAC / 耳机"]
+    S1["立体声捕获 或 Atmos 7.1.4"] --> R["实时自动 Stereo / Multichannel 路由"]
+    R --> E1["Stereo 声场: Layout + Engine + Room Tail"]
+    R --> E2["Atmos 7.1.4 声场: Engine + Room Tail + Atmos Gain"]
+    E1 --> AU["Audio Unit 插槽: None 或 aufx 插件"]
+    E2 --> AU
+    AU --> SC["-0.3 dBFS 软限幅保护与 S-Curve 包络"]
+    SC --> OUT["物理 DAC / 耳机输出"]
 ```
 
 ---
 
-## 系统要求
+## 运行环境
 
 - **Apple Silicon Mac（`arm64`）**
-- **macOS 15.0+**（Swift 6 构建，已在最新 macOS 27 / Apple Silicon 环境实测通过）
-- **从源码构建**：仅需 Xcode Command Line Tools（`xcode-select --install`），**无需**安装完整版 Xcode
+- **macOS 15.0+**（Swift 6 构建）
+- **使用 `Atmos 7.1.4` 可选依赖**：[BlackHole 16ch](https://existential.audio/blackhole/)
+- **从源码构建**：仅需 Xcode Command Line Tools（`xcode-select --install`），无需完整 Xcode
 
 ---
 
-## 安装方式
+## 安装与使用教程
 
-### 方式一：直接下载成品包（Releases）
+### 一、安装 AudioStage
 
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v2.0.0-arm64.zip`。
-2. 解压后将 `AudioStage.app` 拖入 `/Applications/`（应用程序目录）。
-3. 由于本开源版本使用本地 ad-hoc 签名（未做 Apple Developer 付费公证），首次打开前请在终端执行一次命令移除隔离属性：
+#### 方式 1：直接下载预编译版本（推荐）
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.4.0-arm64.zip`。
+2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
+3. 由于开源版本采用本地自签名（未经过 Apple 公证），首次打开前需在终端执行一次解除隔离命令：
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
    ```
-4. 在应用程序目录或聚焦搜索（Spotlight）中启动 **AudioStage**。
+4. 在 `/Applications` 或 Spotlight 中启动 **AudioStage**。
 
-### 方式二：从源码一键构建
-
+#### 方式 2：从源码构建
 ```bash
 git clone https://github.com/formlesselephant/AudioStage.git
 cd AudioStage
-./Scripts/build-app.sh
+./scripts/build-app.sh
 cp -R build/AudioStage.app /Applications/
 open /Applications/AudioStage.app
 ```
 
 ---
 
-## 首次使用说明
+### 二、安装 `BlackHole 16ch`（仅使用 `Atmos 7.1.4` 时需要）
 
-1. 连接你的耳机或外置 DAC 并启动 **AudioStage**。
-2. 点击顶部菜单栏的 **AudioStage** 图标，勾选 **Enable** 启用当前输出设备的接管（所有设备默认直通，勾选后自动记忆）。
-3. 首次启用时，macOS 会弹出“仅系统音频录制 / 音频捕获”权限提示，点击允许即可。
-4. 在 **Source**、**Spatial** 与 **Plugin** 子菜单中按需组合音源、空间模式与 AU 插件（可选 `None` 无插件模式，或按 `⌘E` 打开插件界面调音）。
+如果只使用立体声模式（`All System Audio` / `Selected Apps`），**完全无需安装 BlackHole**，可跳过本节。
+
+若希望在 Apple Music、Infuse、IINA 中启用原生 12 声道 **Dolby Atmos 7.1.4**：
+
+1. 通过 Homebrew 安装 `BlackHole 16ch`（或从 [existential.audio/blackhole](https://existential.audio/blackhole/) 下载官方安装包）：
+   ```bash
+   brew install blackhole-16ch
+   ```
+2. **重启 Mac**（macOS Core Audio HAL 需要重启才能加载虚拟音频驱动）。
+3. **无需手动配置“音频 MIDI 设置”**：切换到 `Source ▸ Atmos 7.1.4` 时，AudioStage 会自动将 `BlackHole 16ch` 配置为 Apple 16 声道 `Atmos 7.1.4` 扬声器布局并同步采样率。
+4. 在 **Apple Music** 中打开 `音乐 ▸ 设置 ▸ 播放`，将 **杜比全景声** 设为 **始终打开**（或 **自动**）。
 
 ---
 
-## 目录结构
+### 三、导入精选 BRIR 房间预设（可选）
 
-- `Sources/AudioStage/App/` — 单实例入口、退出清理与应用状态协调
-- `Sources/AudioStage/Audio/` — 通用多音源 Process Tap、应用目录与 Helper 映射、私有聚合设备、实时安全 IOProc 渲染引擎、HRTF 环绕引擎、HAL 活跃监控器、Apple Music 流日志观测器与事件驱动 DAC 采样率控制器
-- `Sources/AudioStage/AU/` — Audio Unit 枚举、可选 `None` 模式、实例化、参数监听与 `fullState` 持久化
-- `Sources/AudioStage/UI/` — 极简菜单栏控制器与可置顶插件窗口控制器
-- `Sources/AudioStage/Persistence/` — 设备白名单与用户偏好存储
-- `Scripts/` — 一键构建 `.app` 脚本与图标生成脚本
+`v3.4.0` Release 附带了 5 个已调校完成的 BRIR 房间文件（`AudioStage-BRIR-Presets-v3.4.0.zip`）：
+
+| 预设文件 | 声道数 | 时长 | 推荐使用场景 |
+|---|---|---|---|
+| `Music - Dry Reference.wav` | 22ch (7.1.4) | 32 ms | 极干净的无混响参考外化声场 |
+| `Music - Calypso Studio.wav` | 14ch (7.1) | 300 ms | 立体声听歌推荐（建议搭配 `Control · 140 ms`） |
+| `Music - WDR Control Room.wav` | 14ch (7.1) | 300 ms | 紧凑监听控制室（建议搭配 `Tight` / `Control`） |
+| `Atmos - ASH Cinema Room.wav` | 22ch (7.1.4) | 300 ms | 含完整天空声道的影院房间（建议 `Full · 300 ms`） |
+| `Atmos - BBC Reference Studio.wav` | 22ch (7.1.4) | 300 ms | 含完整天空声道的参考审片室（建议 `Studio` / `Full`） |
+
+**导入步骤：**
+1. 在 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载并解压 `AudioStage-BRIR-Presets-v3.4.0.zip`。
+2. 点击菜单栏 **AudioStage** 图标 → `Stage ▸ Open BRIR Folder`（自动打开 `~/Library/Application Support/AudioStage/BRIRs/`）。
+3. 将 5 个 `.wav` 文件拖入该目录，重新打开菜单即可在 `Stage ▸ Engine` 中直接选用。
+
+---
+
+### 四、首次运行权限与日常操作
+
+1. 插上耳机或连接 DAC，启动 **AudioStage**。
+2. 点击菜单栏图标，勾选 **`Enable`** 启用当前输出设备（所有设备默认直通，仅标记过的设备会被记忆并接管）。
+3. **系统音频捕获权限**：首次启用立体声捕获时，系统会弹出 **仅系统音频录制** 权限请求，点击允许即可。
+4. **麦克风权限（仅 `Atmos 7.1.4` 模式）**：切换到 `Source ▸ Atmos 7.1.4` 时，系统会请求麦克风权限；这是 macOS TCC 允许读取 `BlackHole 16ch` 12 声道输入所必需的权限（AudioStage 不会录制或传输任何真实麦克风音频）。
+5. **快捷操作与指示灯**：
+   - `Option + 左键` 或 `右键` 点击菜单栏图标：一键快速切换 **Bypass** 做 A/B 对比。
+   - 快捷键：`⌘B` Bypass、`⌘E` 打开插件窗口、`⌘R` 重新连接、`⌘Q` 退出。
+   - 状态圆点颜色：**绿色**（立体声运行中）、**青色**（Atmos 活跃）、**橙色**（Bypass 直通对比）、**蓝色**（自动休眠）、**灰色**（直通/等待音频）、**红色**（错误/缺少权限）。
 
 ---
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+基于 [MIT License](LICENSE) 开源。

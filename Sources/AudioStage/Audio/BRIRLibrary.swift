@@ -1,0 +1,692 @@
+import Accelerate
+import AVFAudio
+import CoreAudio
+import Foundation
+
+enum BRIRRoomTail: String, Sendable, CaseIterable {
+    case dry
+    case tight
+    case control
+    case studio
+    case full
+
+    var rawIndex: Int {
+        switch self {
+        case .dry: return 0
+        case .tight: return 1
+        case .control: return 2
+        case .studio: return 3
+        case .full: return 4
+        }
+    }
+
+    init(rawIndex: Int) {
+        switch rawIndex {
+        case 0: self = .dry
+        case 1: self = .tight
+        case 2: self = .control
+        case 3: self = .studio
+        case 4: self = .full
+        default: self = .control
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .dry: return "Dry"
+        case .tight: return "Tight"
+        case .control: return "Control"
+        case .studio: return "Studio"
+        case .full: return "Full"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .dry: return "Dry · 32 ms"
+        case .tight: return "Tight · 80 ms"
+        case .control: return "Control · 140 ms"
+        case .studio: return "Studio · 220 ms"
+        case .full: return "Full · 300 ms"
+        }
+    }
+
+    /// Psychoacoustically tiered impulse duration retained on load, aligned to 32 ms dry & 300 ms room BRIRs:
+    /// - `dry` (32 ms): exact match for dry reference HRTF / direct sound + earliest micro-reflection.
+    /// - `tight` (80 ms): compact early reflections only; punchy bass & clean externalization.
+    /// - `control` (140 ms): treated mastering / control room decay.
+    /// - `studio` (220 ms): natural broadcast studio / small screening room decay.
+    /// - `full` (300 ms): full room / cinema BRIR decay without truncation for <=300 ms presets.
+    var maxSeconds: Double {
+        switch self {
+        case .dry: return 0.032
+        case .tight: return 0.080
+        case .control: return 0.140
+        case .studio: return 0.220
+        case .full: return 0.300
+        }
+    }
+
+    /// Adaptive smooth half-cosine fade-out window when actively truncating a longer BRIR.
+    var truncationFadeSeconds: Double {
+        min(0.015, maxSeconds * 0.25)
+    }
+}
+
+enum BRIRChannelFormat: Sendable, Equatable {
+    case stereo4ch
+    case hesuvi7ch
+    case hesuvi14ch
+    case atmos714_22ch
+
+    init?(channelCount: Int) {
+        switch channelCount {
+        case 4: self = .stereo4ch
+        case 7: self = .hesuvi7ch
+        case 14: self = .hesuvi14ch
+        case 22: self = .atmos714_22ch
+        default: return nil
+        }
+    }
+
+    var hasCenterChannel: Bool {
+        self != .stereo4ch
+    }
+
+    var hasSurroundChannels: Bool {
+        self != .stereo4ch
+    }
+
+    var hasHeightChannels: Bool {
+        self == .atmos714_22ch
+    }
+
+    var layoutBadge: String {
+        switch self {
+        case .stereo4ch: return "2.0"
+        case .hesuvi7ch: return "7.1"
+        case .hesuvi14ch: return "7.1"
+        case .atmos714_22ch: return "7.1.4"
+        }
+    }
+}
+
+struct BRIRPreset: Sendable, Equatable, Identifiable {
+    var id: String { filename }
+    let filename: String
+    let displayName: String
+    let url: URL
+    let channelCount: Int
+    let format: BRIRChannelFormat
+    let sourceSampleRate: Double
+    let durationSeconds: Double
+
+    var menuTitle: String {
+        "\(displayName) · \(format.layoutBadge)"
+    }
+}
+
+/// Resampled, smoothly truncated, and canonically ordered 22-channel BRIR ready for `MIMOConvolverEngine`.
+///
+/// Canonical speaker order (11 speakers × 2 ears = 22 channels, pairs `[speaker->L, speaker->R]`):
+/// - 0: L     (ch 0, 1)
+/// - 1: R     (ch 2, 3)
+/// - 2: C     (ch 4, 5)
+/// - 3: Ls    (ch 6, 7)
+/// - 4: Rs    (ch 8, 9)
+/// - 5: Rls   (ch 10, 11)
+/// - 6: Rrs   (ch 12, 13)
+/// - 7: Vhl   (ch 14, 15)
+/// - 8: Vhr   (ch 16, 17)
+/// - 9: Ltr   (ch 18, 19)
+/// - 10: Rtr  (ch 20, 21)
+struct PreparedBRIR: Sendable {
+    let preset: BRIRPreset
+    let sampleRate: Double
+    let roomTail: BRIRRoomTail
+    let autoLevelApplied: Bool
+    let appliedAutoGainDB: Float
+    /// Average sample index of the Front L/R direct-sound impulse peak at `sampleRate`,
+    /// used to time-align the independent LFE channel phase-coherently with the main speakers.
+    let directPeakDelaySamples: Int
+    let format: BRIRChannelFormat
+    /// Always 22 arrays (`11 speakers × 2 ears`). Unused speakers have empty arrays `[]`.
+    let speakerIRs: [[Float]]
+    /// Indicates which of the 11 speakers contain non-empty impulse responses.
+    let activeSpeakers: [Bool]
+    let maxIRLength: Int
+}
+
+enum BRIRLibraryError: LocalizedError {
+    case unsupportedFormat(Int)
+    case unreadableFile(String)
+    case resampleFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFormat(let ch):
+            return "Unsupported BRIR channel count \(ch) · expected 4, 7, 14, or 22"
+        case .unreadableFile(let detail):
+            return "Failed to read BRIR · \(detail)"
+        case .resampleFailed(let detail):
+            return "Failed to resample BRIR · \(detail)"
+        }
+    }
+}
+
+/// Manages custom & open-source BRIR `.wav` / `.aiff` / `.caf` files in
+/// `~/Library/Application Support/AudioStage/BRIRs/`.
+final class BRIRLibrary: @unchecked Sendable {
+    static let supportedExtensions: Set<String> = ["wav", "aiff", "aif", "caf"]
+    private static let microTaperSeconds: Double = 0.002
+    private static let autoLevelMinHz: Double = 150.0
+    private static let autoLevelMaxHz: Double = 6_000.0
+
+    let directoryURL: URL
+
+    init(directoryURL: URL? = nil) {
+        if let directoryURL {
+            self.directoryURL = directoryURL
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            self.directoryURL = appSupport
+                .appendingPathComponent("AudioStage", isDirectory: true)
+                .appendingPathComponent("BRIRs", isDirectory: true)
+        }
+    }
+
+    func ensureDirectoryExists() {
+        try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+    }
+
+    func scanPresets() -> [BRIRPreset] {
+        ensureDirectoryExists()
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var presets: [BRIRPreset] = []
+        for url in urls {
+            guard Self.supportedExtensions.contains(url.pathExtension.lowercased()) else { continue }
+            if let preset = try? inspectPreset(at: url) {
+                presets.append(preset)
+            }
+        }
+        presets.sort {
+            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
+        return presets
+    }
+
+    func preset(forFilename filename: String?) -> BRIRPreset? {
+        guard let filename, !filename.isEmpty else { return nil }
+        let url = directoryURL.appendingPathComponent(filename)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try? inspectPreset(at: url)
+    }
+
+    /// Validates a BRIR audio file and copies it into `~/Library/Application Support/AudioStage/BRIRs/`.
+    func importBRIR(from sourceURL: URL) throws -> BRIRPreset {
+        ensureDirectoryExists()
+        _ = try inspectPreset(at: sourceURL)
+
+        let destinationURL = directoryURL.appendingPathComponent(sourceURL.lastPathComponent)
+        if sourceURL.standardizedFileURL != destinationURL.standardizedFileURL {
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+                try FileManager.default.removeItem(at: destinationURL)
+            }
+            try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+        }
+        return try inspectPreset(at: destinationURL)
+    }
+
+    func inspectPreset(at url: URL) throws -> BRIRPreset {
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forReading: url)
+        } catch {
+            throw BRIRLibraryError.unreadableFile(error.localizedDescription)
+        }
+
+        let fileFormat = file.fileFormat
+        let channelCount = Int(fileFormat.channelCount)
+        guard let format = BRIRChannelFormat(channelCount: channelCount) else {
+            throw BRIRLibraryError.unsupportedFormat(channelCount)
+        }
+
+        let sr = max(8_000.0, fileFormat.sampleRate)
+        let duration = Double(file.length) / sr
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let cleanName = baseName.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return BRIRPreset(
+            filename: url.lastPathComponent,
+            displayName: cleanName.isEmpty ? baseName : cleanName,
+            url: url,
+            channelCount: channelCount,
+            format: format,
+            sourceSampleRate: sr,
+            durationSeconds: duration
+        )
+    }
+
+    /// Loads a BRIR file from disk, remaps channels to canonical 22ch Atmos 7.1.4 order,
+    /// resamples via `AVAudioConverter (.max)` with exact `inRate / outRate` impulse integral gain preservation,
+    /// applies smooth half-cosine truncation per `roomTail`, and optionally applies a single global pink-noise
+    /// loudness scalar (`autoLevel`) matching Front L/R broadband power to dry stereo 0.0 dB (zero EQ/ILD change).
+    func loadAndPrepare(
+        preset: BRIRPreset,
+        targetSampleRate: Double,
+        roomTail: BRIRRoomTail,
+        autoLevel: Bool = true
+    ) throws -> PreparedBRIR {
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forReading: preset.url)
+        } catch {
+            throw BRIRLibraryError.unreadableFile(error.localizedDescription)
+        }
+
+        let sourceSR = max(8_000.0, file.fileFormat.sampleRate)
+        let chCount = Int(file.fileFormat.channelCount)
+        guard let format = BRIRChannelFormat(channelCount: chCount) else {
+            throw BRIRLibraryError.unsupportedFormat(chCount)
+        }
+
+        // Read up to `roomTail.maxSeconds + 0.05` seconds (avoid decoding huge trailing silence).
+        let maxReadFrames = min(
+            Int(file.length),
+            max(64, Int(ceil((roomTail.maxSeconds + 0.05) * sourceSR)))
+        )
+        guard maxReadFrames > 0 else {
+            throw BRIRLibraryError.unreadableFile("Empty audio file")
+        }
+
+        let readFormat: AVAudioFormat
+        if chCount <= 2 {
+            guard let fmt = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sourceSR,
+                channels: AVAudioChannelCount(chCount),
+                interleaved: false
+            ) else {
+                throw BRIRLibraryError.unreadableFile("Unable to create PCM format")
+            }
+            readFormat = fmt
+        } else {
+            let layoutTag = kAudioChannelLayoutTag_DiscreteInOrder | UInt32(chCount)
+            guard let layout = AVAudioChannelLayout(layoutTag: layoutTag) else {
+                throw BRIRLibraryError.unreadableFile("Unable to create discrete channel layout")
+            }
+            readFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sourceSR,
+                interleaved: false,
+                channelLayout: layout
+            )
+        }
+
+        guard let pcmBuffer = AVAudioPCMBuffer(
+            pcmFormat: readFormat,
+            frameCapacity: AVAudioFrameCount(maxReadFrames)
+        ) else {
+            throw BRIRLibraryError.unreadableFile("Unable to allocate PCM buffer")
+        }
+
+        do {
+            try file.read(into: pcmBuffer, frameCount: AVAudioFrameCount(maxReadFrames))
+        } catch {
+            throw BRIRLibraryError.unreadableFile(error.localizedDescription)
+        }
+
+        let framesRead = Int(pcmBuffer.frameLength)
+        guard framesRead > 0, let floatData = pcmBuffer.floatChannelData else {
+            throw BRIRLibraryError.unreadableFile("No sample data read")
+        }
+
+        var rawChannels: [[Float]] = []
+        rawChannels.reserveCapacity(chCount)
+        for ch in 0..<chCount {
+            let ptr = floatData[ch]
+            var arr = [Float](repeating: 0, count: framesRead)
+            for i in 0..<framesRead {
+                let v = ptr[i]
+                arr[i] = v.isFinite ? v : 0.0
+            }
+            rawChannels.append(arr)
+        }
+
+        let canonicalRaw = Self.remapToCanonical22(rawChannels: rawChannels, format: format)
+
+        let targetSR = max(8_000.0, targetSampleRate)
+        let maxTargetFrames = max(64, Int((roomTail.maxSeconds * targetSR).rounded()))
+        let truncationFadeFrames = max(16, Int((roomTail.truncationFadeSeconds * targetSR).rounded()))
+        let microTaperFrames = max(8, Int((Self.microTaperSeconds * targetSR).rounded()))
+
+        var preparedChannels = [[Float]](repeating: [], count: 22)
+        var activeSpeakers = [Bool](repeating: false, count: 11)
+        var maxLen = 0
+
+        for speaker in 0..<11 {
+            let srcL = canonicalRaw[speaker * 2]
+            let srcR = canonicalRaw[speaker * 2 + 1]
+            if srcL.isEmpty && srcR.isEmpty {
+                continue
+            }
+
+            let resampledL = try Self.resampleAndTrim(
+                srcL,
+                from: sourceSR,
+                to: targetSR,
+                maxFrames: maxTargetFrames,
+                fadeOutFrames: truncationFadeFrames,
+                microTaperFrames: microTaperFrames
+            )
+            let resampledR = try Self.resampleAndTrim(
+                srcR,
+                from: sourceSR,
+                to: targetSR,
+                maxFrames: maxTargetFrames,
+                fadeOutFrames: truncationFadeFrames,
+                microTaperFrames: microTaperFrames
+            )
+
+            let hasEnergy = resampledL.contains(where: { abs($0) > 1e-8 })
+                || resampledR.contains(where: { abs($0) > 1e-8 })
+            if hasEnergy {
+                preparedChannels[speaker * 2] = resampledL
+                preparedChannels[speaker * 2 + 1] = resampledR
+                activeSpeakers[speaker] = true
+                maxLen = max(maxLen, resampledL.count, resampledR.count)
+            }
+        }
+
+        guard maxLen > 0 else {
+            throw BRIRLibraryError.unreadableFile("BRIR contains only silence")
+        }
+
+        var appliedGainDB: Float = 0.0
+        if autoLevel {
+            let scalar = Self.computeFrontBroadbandAutoLevelGain(
+                flToL: preparedChannels[0],
+                flToR: preparedChannels[1],
+                frToL: preparedChannels[2],
+                frToR: preparedChannels[3],
+                sampleRate: targetSR
+            )
+            if abs(scalar - 1.0) > 1e-4 {
+                var g = scalar
+                for i in 0..<22 where !preparedChannels[i].isEmpty {
+                    let count = preparedChannels[i].count
+                    preparedChannels[i].withUnsafeMutableBufferPointer { buf in
+                        if let base = buf.baseAddress {
+                            vDSP_vsmul(base, 1, &g, base, 1, vDSP_Length(count))
+                        }
+                    }
+                }
+                appliedGainDB = 20.0 * log10f(scalar)
+            }
+        }
+
+        let directPeakDelaySamples = Self.detectFrontDirectPeakDelay(
+            flToL: preparedChannels[0],
+            frToR: preparedChannels[3]
+        )
+
+        return PreparedBRIR(
+            preset: preset,
+            sampleRate: targetSR,
+            roomTail: roomTail,
+            autoLevelApplied: autoLevel,
+            appliedAutoGainDB: appliedGainDB,
+            directPeakDelaySamples: directPeakDelaySamples,
+            format: format,
+            speakerIRs: preparedChannels,
+            activeSpeakers: activeSpeakers,
+            maxIRLength: maxLen
+        )
+    }
+
+    /// Detects the average sample index of the Front L->L and R->R direct-sound main peak
+    /// so independent LFE processing arrives phase-aligned with the convolved main speakers.
+    static func detectFrontDirectPeakDelay(flToL: [Float], frToR: [Float]) -> Int {
+        func peakIndex(of ir: [Float]) -> Int? {
+            guard !ir.isEmpty else { return nil }
+            var bestIdx = 0
+            var bestVal: Float = 0
+            for i in 0..<ir.count {
+                let a = abs(ir[i])
+                if a > bestVal {
+                    bestVal = a
+                    bestIdx = i
+                }
+            }
+            return bestVal > 1e-8 ? bestIdx : nil
+        }
+
+        switch (peakIndex(of: flToL), peakIndex(of: frToR)) {
+        case (let l?, let r?):
+            return (l + r) / 2
+        case (let l?, nil):
+            return l
+        case (nil, let r?):
+            return r
+        case (nil, nil):
+            return 0
+        }
+    }
+
+    // MARK: - Global Pink-Noise Broadband Auto-Level (Zero EQ, Zero Channel-Ratio Change)
+
+    /// Computes a single global scalar gain so that Front `FL + FR` uncorrelated pink-noise power across
+    /// `150 Hz – 6 kHz` matches dry stereo `0.0 dB` (`P_front = 1.0`).
+    /// Strictly preserves relative channel levels, interaural level differences (ILD), ITD, and frequency response.
+    static func computeFrontBroadbandAutoLevelGain(
+        flToL: [Float],
+        flToR: [Float],
+        frToL: [Float],
+        frToR: [Float],
+        sampleRate: Double
+    ) -> Float {
+        let frontIRs = [flToL, flToR, frToL, frToR]
+        let maxLen = frontIRs.map(\.count).max() ?? 0
+        guard maxLen > 0 else { return 1.0 }
+
+        var fftSize = 1024
+        while fftSize < maxLen && fftSize < 65_536 {
+            fftSize <<= 1
+        }
+        let halfFFT = fftSize / 2
+        guard let dft = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .FORWARD) else {
+            return 1.0
+        }
+        defer { vDSP_DFT_DestroySetup(dft) }
+
+        var timeBuf = [Float](repeating: 0, count: fftSize)
+        var inRe = [Float](repeating: 0, count: halfFFT)
+        var inIm = [Float](repeating: 0, count: halfFFT)
+        var outRe = [Float](repeating: 0, count: halfFFT)
+        var outIm = [Float](repeating: 0, count: halfFFT)
+        var sumMagSq = [Double](repeating: 0, count: halfFFT)
+
+        let minBin = max(1, Int(floor(autoLevelMinHz * Double(fftSize) / sampleRate)))
+        let maxBin = min(halfFFT - 1, Int(ceil(autoLevelMaxHz * Double(fftSize) / sampleRate)))
+        guard minBin <= maxBin else { return 1.0 }
+
+        for ir in frontIRs where !ir.isEmpty {
+            let copyCount = min(ir.count, fftSize)
+            for i in 0..<copyCount { timeBuf[i] = ir[i] }
+            if copyCount < fftSize {
+                for i in copyCount..<fftSize { timeBuf[i] = 0.0 }
+            }
+
+            timeBuf.withUnsafeMutableBufferPointer { tBuf in
+                inRe.withUnsafeMutableBufferPointer { reBuf in
+                    inIm.withUnsafeMutableBufferPointer { imBuf in
+                        tBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfFFT) { cPtr in
+                            var split = DSPSplitComplex(realp: reBuf.baseAddress!, imagp: imBuf.baseAddress!)
+                            vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(halfFFT))
+                        }
+                    }
+                }
+            }
+
+            vDSP_DFT_Execute(dft, &inRe, &inIm, &outRe, &outIm)
+
+            // vDSP_DFT_zrop forward scales by 2 -> divide power by 4 to match true unitary DFT |H(f)|^2.
+            for k in minBin...maxBin {
+                let re = Double(outRe[k])
+                let im = Double(outIm[k])
+                sumMagSq[k] += 0.25 * (re * re + im * im)
+            }
+        }
+
+        // Pink-noise (1/f) equal-energy-per-octave weighting across 150 Hz .. 6 kHz, averaged across 2 ears.
+        var weightedPower = 0.0
+        var totalWeight = 0.0
+        for k in minBin...maxBin {
+            let weight = 1.0 / Double(k)
+            weightedPower += weight * (0.5 * sumMagSq[k])
+            totalWeight += weight
+        }
+
+        guard totalWeight > 0, weightedPower > 1e-12 else { return 1.0 }
+        let avgFrontPower = weightedPower / totalWeight
+        let gain = Float(1.0 / sqrt(avgFrontPower))
+        // Safe clamp (-20 dB .. +12 dB)
+        return max(0.1, min(4.0, gain))
+    }
+
+    // MARK: - Canonical Remapping & High-Precision Resampling
+
+    /// Maps `4ch`, `7ch` (HeSuVi symmetric), `14ch` (HeSuVi/Impulcifer/SADIE II standard), or `22ch` (`7.1.4`)
+    /// into AudioStage's canonical 22-channel layout `[speaker * 2 + ear]` (`0=L, 1=R`).
+    static func remapToCanonical22(rawChannels: [[Float]], format: BRIRChannelFormat) -> [[Float]] {
+        var out = [[Float]](repeating: [], count: 22)
+
+        switch format {
+        case .stereo4ch:
+            out[0] = rawChannels[0]; out[1] = rawChannels[1]   // L
+            out[2] = rawChannels[2]; out[3] = rawChannels[3]   // R
+
+        case .hesuvi7ch:
+            out[0] = rawChannels[0]; out[1] = rawChannels[1]   // L
+            out[2] = rawChannels[1]; out[3] = rawChannels[0]   // R (mirrored)
+            out[4] = rawChannels[6]; out[5] = rawChannels[6]   // C (mirrored)
+            out[6] = rawChannels[2]; out[7] = rawChannels[3]   // Ls
+            out[8] = rawChannels[3]; out[9] = rawChannels[2]   // Rs (mirrored)
+            out[10] = rawChannels[4]; out[11] = rawChannels[5] // Rls
+            out[12] = rawChannels[5]; out[13] = rawChannels[4] // Rrs (mirrored)
+
+        case .hesuvi14ch:
+            out[0] = rawChannels[0];  out[1] = rawChannels[1]   // L   (FL->L, FL->R)
+            out[2] = rawChannels[8];  out[3] = rawChannels[7]   // R   (FR->L, FR->R)
+            out[4] = rawChannels[6];  out[5] = rawChannels[13]  // C   (FC->L, FC->R)
+            out[6] = rawChannels[2];  out[7] = rawChannels[3]   // Ls  (SL->L, SL->R)
+            out[8] = rawChannels[10]; out[9] = rawChannels[9]   // Rs  (SR->L, SR->R)
+            out[10] = rawChannels[4]; out[11] = rawChannels[5]  // Rls (BL->L, BL->R)
+            out[12] = rawChannels[12]; out[13] = rawChannels[11] // Rrs (BR->L, BR->R)
+
+        case .atmos714_22ch:
+            for i in 0..<22 {
+                out[i] = rawChannels[i]
+            }
+        }
+
+        return out
+    }
+
+    static func resampleAndTrim(
+        _ samples: [Float],
+        from inRate: Double,
+        to outRate: Double,
+        maxFrames: Int,
+        fadeOutFrames: Int,
+        microTaperFrames: Int = 96
+    ) throws -> [Float] {
+        guard !samples.isEmpty else { return [] }
+
+        var output: [Float]
+        if abs(inRate - outRate) < 0.5 {
+            output = samples
+        } else {
+            guard let inFmt = AVAudioFormat(standardFormatWithSampleRate: inRate, channels: 1),
+                  let outFmt = AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1),
+                  let converter = AVAudioConverter(from: inFmt, to: outFmt),
+                  let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(samples.count))
+            else {
+                throw BRIRLibraryError.resampleFailed("Unable to initialize AVAudioConverter")
+            }
+
+            converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+            inBuf.frameLength = AVAudioFrameCount(samples.count)
+            inBuf.floatChannelData![0].update(from: samples, count: samples.count)
+
+            let estOut = Int(ceil(Double(samples.count) * outRate / inRate)) + 128
+            guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: AVAudioFrameCount(estOut)) else {
+                throw BRIRLibraryError.resampleFailed("Unable to allocate resample output buffer")
+            }
+
+            var provided = false
+            var convError: NSError?
+            _ = converter.convert(to: outBuf, error: &convError) { _, outStatus in
+                if provided {
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                provided = true
+                outStatus.pointee = .haveData
+                return inBuf
+            }
+
+            if let convError {
+                throw BRIRLibraryError.resampleFailed(convError.localizedDescription)
+            }
+
+            let count = Int(outBuf.frameLength)
+            guard count > 0, let dstPtr = outBuf.floatChannelData?[0] else {
+                throw BRIRLibraryError.resampleFailed("Resampler produced 0 frames")
+            }
+
+            // Multiply by inRate / outRate so the discrete impulse integral (convolution gain) is 100% invariant.
+            let gainScale = Float(inRate / outRate)
+            output = [Float](repeating: 0, count: count)
+            for i in 0..<count {
+                let v = dstPtr[i] * gainScale
+                output[i] = v.isFinite ? v : 0.0
+            }
+        }
+
+        if output.count > maxFrames {
+            output = Array(output.prefix(maxFrames))
+            let fadeLen = min(fadeOutFrames, output.count / 2)
+            if fadeLen > 1 {
+                let start = output.count - fadeLen
+                for i in 0..<fadeLen {
+                    let t = Float(i) / Float(fadeLen - 1)
+                    let window = 0.5 * (1.0 + cosf(.pi * t))
+                    output[start + i] *= window
+                }
+            }
+        } else if output.count > 4 {
+            // File already fits inside the chosen Room Tail tier: apply only a gentle 2 ms end taper
+            // so curated 32 ms / 300 ms BRIR envelopes remain 99%+ intact with zero endpoint click.
+            let taperLen = min(microTaperFrames, output.count / 8)
+            if taperLen > 1 {
+                let start = output.count - taperLen
+                for i in 0..<taperLen {
+                    let t = Float(i) / Float(taperLen - 1)
+                    let window = 0.5 * (1.0 + cosf(.pi * t))
+                    output[start + i] *= window
+                }
+            }
+        }
+
+        return output
+    }
+}

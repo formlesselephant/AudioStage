@@ -17,9 +17,11 @@ let package = Package(
             name: "AudioStage",
             path: "Sources/AudioStage",
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("AVFAudio"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("CoreAudioKit"),
                 .linkedFramework("SwiftUI")

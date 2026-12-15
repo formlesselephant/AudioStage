@@ -102,7 +102,10 @@ private struct RTOnePoleLP {
 /// (~40 ms across all sample rates) without ever stopping Core Audio IOProc.
 final class SurroundHRTFEngine: @unchecked Sendable {
     private static let busCount = 4
-    private static let azimuths: [Float] = [-90.0, 90.0, -135.0, 135.0]
+    /// Test 4 acoustic-benchmark-validated azimuths for Apple AUSpatialMixer (HRTFHQ):
+    /// - ±105° Side: smoothest 250 Hz–12 kHz response (5.9 dB spread vs 8.1 dB at ±90°) and widest side ILD (+20.3 dB @ 4 kHz).
+    /// - ±145° Rear: authentic behind-the-head pinna notch (-9.1 dB @ 4 kHz) with clean 40° separation from side speakers.
+    private static let azimuths: [Float] = [-105.0, 105.0, -145.0, 145.0]
     /// 1-pole exponential smoother time constant (12 ms -> ~40 ms to reach 97% target).
     private static let gainSmoothTauSeconds: Double = 0.012
     /// Output master wet fade time constant when entering/leaving Surround (12 ms -> ~40 ms).

@@ -6,6 +6,7 @@ import Foundation
 final class AudioSystemMonitor {
     struct Callbacks {
         var onDefaultOutputDeviceChanged: () -> Void = {}
+        var onDeviceListChanged: () -> Void = {}
         var onOutputSampleRateChanged: () -> Void = {}
         var onProcessListChanged: () -> Void = {}
         var onAudioActivityChanged: (Bool) -> Void = { _ in }
@@ -21,6 +22,7 @@ final class AudioSystemMonitor {
     private let listenerQueue = DispatchQueue(label: "io.github.formlesselephant.AudioStage.hal-monitor")
 
     private var defaultOutputListenerBlock: AudioObjectPropertyListenerBlock?
+    private var deviceListListenerBlock: AudioObjectPropertyListenerBlock?
     private var processListListenerBlock: AudioObjectPropertyListenerBlock?
     private var serviceRestartedListenerBlock: AudioObjectPropertyListenerBlock?
     private var sampleRateListenerBlock: AudioObjectPropertyListenerBlock?
@@ -30,6 +32,7 @@ final class AudioSystemMonitor {
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var defaultDeviceDebounceTask: Task<Void, Never>?
+    private var deviceListDebounceTask: Task<Void, Never>?
     private var sampleRateDebounceTask: Task<Void, Never>?
     private var processListDebounceTask: Task<Void, Never>?
     private var audioIdleDebounceTask: Task<Void, Never>?
@@ -57,6 +60,20 @@ final class AudioSystemMonitor {
         }
         if AudioObjectAddPropertyListenerBlock(systemID, &defaultDeviceAddr, listenerQueue, defaultBlock) == noErr {
             defaultOutputListenerBlock = defaultBlock
+        }
+
+        var deviceListAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let deviceListBlock = Self.makeListenerBlock { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleDeviceListChange()
+            }
+        }
+        if AudioObjectAddPropertyListenerBlock(systemID, &deviceListAddr, listenerQueue, deviceListBlock) == noErr {
+            deviceListListenerBlock = deviceListBlock
         }
 
         var processListAddr = AudioObjectPropertyAddress(
@@ -105,12 +122,14 @@ final class AudioSystemMonitor {
 
     func stop() {
         defaultDeviceDebounceTask?.cancel()
+        deviceListDebounceTask?.cancel()
         sampleRateDebounceTask?.cancel()
         processListDebounceTask?.cancel()
         audioIdleDebounceTask?.cancel()
         serviceRestartDebounceTask?.cancel()
         wakeDebounceTask?.cancel()
         defaultDeviceDebounceTask = nil
+        deviceListDebounceTask = nil
         sampleRateDebounceTask = nil
         processListDebounceTask = nil
         audioIdleDebounceTask = nil
@@ -127,6 +146,16 @@ final class AudioSystemMonitor {
             )
             _ = AudioObjectRemovePropertyListenerBlock(systemID, &addr, listenerQueue, block)
             defaultOutputListenerBlock = nil
+        }
+
+        if let block = deviceListListenerBlock {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDevices,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            _ = AudioObjectRemovePropertyListenerBlock(systemID, &addr, listenerQueue, block)
+            deviceListListenerBlock = nil
         }
 
         if let block = processListListenerBlock {
@@ -365,10 +394,21 @@ final class AudioSystemMonitor {
                 return
             }
             guard let self else { return }
-            if let newID = try? CoreAudioHelpers.getDefaultOutputDeviceID() {
-                self.updateMonitoredOutputDevice(newID)
-            }
+            // Do NOT blindly overwrite `monitoredOutputDeviceID` here: when Atmos 7.1.4 switches macOS Default Output
+            // to `BlackHole 16ch`, AppController must keep `DeviceIsAlive` & `SampleRate` attached to the real DAC.
             self.callbacks.onDefaultOutputDeviceChanged()
+        }
+    }
+
+    private func scheduleDeviceListChange() {
+        deviceListDebounceTask?.cancel()
+        deviceListDebounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+            } catch {
+                return
+            }
+            self?.callbacks.onDeviceListChanged()
         }
     }
 
