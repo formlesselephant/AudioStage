@@ -2,8 +2,8 @@ import AppKit
 
 @main
 @MainActor
-final class MusicAUHostApp: NSObject, NSApplicationDelegate {
-    private static let sharedDelegate = MusicAUHostApp()
+final class AudioStageApp: NSObject, NSApplicationDelegate {
+    private static let sharedDelegate = AudioStageApp()
 
     private let appController = AppController()
     private var signalSources: [DispatchSourceSignal] = []

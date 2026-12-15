@@ -8,6 +8,7 @@ final class AudioSystemMonitor {
         var onDefaultOutputDeviceChanged: () -> Void = {}
         var onOutputSampleRateChanged: () -> Void = {}
         var onProcessListChanged: () -> Void = {}
+        var onAudioActivityChanged: (Bool) -> Void = { _ in }
         var onMusicAppLaunched: () -> Void = {}
         var onMusicAppTerminated: () -> Void = {}
         var onSystemWillSleep: () -> Void = {}
@@ -17,19 +18,21 @@ final class AudioSystemMonitor {
     }
 
     private let callbacks: Callbacks
-    private let listenerQueue = DispatchQueue(label: "io.github.formlesselephant.MusicAUHost.hal-monitor")
+    private let listenerQueue = DispatchQueue(label: "io.github.formlesselephant.AudioStage.hal-monitor")
 
     private var defaultOutputListenerBlock: AudioObjectPropertyListenerBlock?
     private var processListListenerBlock: AudioObjectPropertyListenerBlock?
     private var serviceRestartedListenerBlock: AudioObjectPropertyListenerBlock?
     private var sampleRateListenerBlock: AudioObjectPropertyListenerBlock?
     private var deviceAliveListenerBlock: AudioObjectPropertyListenerBlock?
+    private var processRunningListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private var monitoredOutputDeviceID: AudioDeviceID = kAudioObjectUnknown
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var defaultDeviceDebounceTask: Task<Void, Never>?
     private var sampleRateDebounceTask: Task<Void, Never>?
     private var processListDebounceTask: Task<Void, Never>?
+    private var audioIdleDebounceTask: Task<Void, Never>?
     private var serviceRestartDebounceTask: Task<Void, Never>?
     private var wakeDebounceTask: Task<Void, Never>?
 
@@ -88,6 +91,7 @@ final class AudioSystemMonitor {
             attachOutputDeviceListeners(to: currentDeviceID)
         }
 
+        syncProcessRunningListeners()
         installWorkspaceObservers()
     }
 
@@ -103,11 +107,13 @@ final class AudioSystemMonitor {
         defaultDeviceDebounceTask?.cancel()
         sampleRateDebounceTask?.cancel()
         processListDebounceTask?.cancel()
+        audioIdleDebounceTask?.cancel()
         serviceRestartDebounceTask?.cancel()
         wakeDebounceTask?.cancel()
         defaultDeviceDebounceTask = nil
         sampleRateDebounceTask = nil
         processListDebounceTask = nil
+        audioIdleDebounceTask = nil
         serviceRestartDebounceTask = nil
         wakeDebounceTask = nil
 
@@ -143,6 +149,7 @@ final class AudioSystemMonitor {
             serviceRestartedListenerBlock = nil
         }
 
+        detachAllProcessRunningListeners()
         detachOutputDeviceListeners()
 
         let wsCenter = NSWorkspace.shared.notificationCenter
@@ -153,6 +160,79 @@ final class AudioSystemMonitor {
     }
 
     // MARK: - Private
+
+    private func syncProcessRunningListeners() {
+        let currentProcesses = CoreAudioHelpers.getAllAudioProcesses()
+        var desiredIDs = Set<AudioObjectID>()
+        for proc in currentProcesses {
+            if AudioSourceCatalog.isSelfProcess(proc) { continue }
+            desiredIDs.insert(proc.objectID)
+        }
+
+        // Remove stale listeners for exited processes.
+        let existingIDs = Array(processRunningListeners.keys)
+        for objID in existingIDs where !desiredIDs.contains(objID) {
+            if let block = processRunningListeners.removeValue(forKey: objID) {
+                var addr = AudioObjectPropertyAddress(
+                    mSelector: kAudioProcessPropertyIsRunning,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                _ = AudioObjectRemovePropertyListenerBlock(objID, &addr, listenerQueue, block)
+            }
+        }
+
+        // Attach event-driven `IsRunning` listeners to newly discovered audio processes.
+        // Note: on macOS Core Audio, `kAudioProcessPropertyIsRunning` delivers listener
+        // notifications reliably whereas `kAudioProcessPropertyIsRunningOutput` is query-only.
+        for objID in desiredIDs where processRunningListeners[objID] == nil {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyIsRunning,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            let block = Self.makeListenerBlock { [weak self] in
+                let isNowRunning = Self.isProcessRunningOutputNonisolated(objID)
+                Task { @MainActor [weak self] in
+                    self?.handleProcessRunningChanged(isNowRunning: isNowRunning)
+                }
+            }
+            if AudioObjectAddPropertyListenerBlock(objID, &addr, listenerQueue, block) == noErr {
+                processRunningListeners[objID] = block
+            }
+        }
+    }
+
+    private func detachAllProcessRunningListeners() {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunning,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        for (objID, block) in processRunningListeners {
+            _ = AudioObjectRemovePropertyListenerBlock(objID, &addr, listenerQueue, block)
+        }
+        processRunningListeners.removeAll()
+    }
+
+    private func handleProcessRunningChanged(isNowRunning: Bool) {
+        if isNowRunning {
+            // Wake immediately with zero artificial delay when any process starts outputting audio.
+            audioIdleDebounceTask?.cancel()
+            audioIdleDebounceTask = nil
+            callbacks.onAudioActivityChanged(true)
+        } else {
+            audioIdleDebounceTask?.cancel()
+            audioIdleDebounceTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(120))
+                } catch {
+                    return
+                }
+                self?.callbacks.onAudioActivityChanged(false)
+            }
+        }
+    }
 
     private func attachOutputDeviceListeners(to deviceID: AudioDeviceID) {
         var rateAddr = AudioObjectPropertyAddress(
@@ -227,9 +307,12 @@ final class AudioSystemMonitor {
             queue: .main
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            guard app?.bundleIdentifier == AudioPipelineCoordinator.appleMusicBundleID else { return }
+            let isMusic = (app?.bundleIdentifier == AudioSourceCatalog.appleMusicBundleID)
             Task { @MainActor [weak self] in
-                self?.callbacks.onMusicAppTerminated()
+                if isMusic {
+                    self?.callbacks.onMusicAppTerminated()
+                }
+                self?.scheduleProcessListChange()
             }
         }
 
@@ -239,9 +322,11 @@ final class AudioSystemMonitor {
             queue: .main
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            guard app?.bundleIdentifier == AudioPipelineCoordinator.appleMusicBundleID else { return }
+            let isMusic = (app?.bundleIdentifier == AudioSourceCatalog.appleMusicBundleID)
             Task { @MainActor [weak self] in
-                self?.callbacks.onMusicAppLaunched()
+                if isMusic {
+                    self?.callbacks.onMusicAppLaunched()
+                }
                 self?.scheduleProcessListChange()
             }
         }
@@ -303,11 +388,13 @@ final class AudioSystemMonitor {
         processListDebounceTask?.cancel()
         processListDebounceTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .milliseconds(250))
+                try await Task.sleep(for: .milliseconds(200))
             } catch {
                 return
             }
-            self?.callbacks.onProcessListChanged()
+            guard let self else { return }
+            self.syncProcessRunningListeners()
+            self.callbacks.onProcessListChanged()
         }
     }
 
@@ -345,6 +432,18 @@ final class AudioSystemMonitor {
         var size = UInt32(MemoryLayout<UInt32>.size)
         let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &alive)
         return status == noErr && alive != 0
+    }
+
+    private nonisolated static func isProcessRunningOutputNonisolated(_ processObjectID: AudioObjectID) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(processObjectID, &addr, 0, nil, &size, &running)
+        return status == noErr && running != 0
     }
 
     /// Created outside @MainActor so Swift 6 does not insert a main-queue runtime

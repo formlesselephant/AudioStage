@@ -193,6 +193,41 @@ enum CoreAudioHelpers {
         )
     }
 
+    static func getProcessPID(_ processObjectID: AudioObjectID) -> pid_t? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyPID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var pid: pid_t = 0
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        let status = AudioObjectGetPropertyData(processObjectID, &address, 0, nil, &size, &pid)
+        return status == noErr ? pid : nil
+    }
+
+    static func getProcessObjectID(forPID pid: pid_t) -> AudioObjectID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var targetPID = pid
+        var objectID = AudioObjectID(kAudioObjectUnknown)
+        var outSize = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(
+            systemObjectID,
+            &address,
+            UInt32(MemoryLayout<pid_t>.size),
+            &targetPID,
+            &outSize,
+            &objectID
+        )
+        guard status == noErr, objectID != kAudioObjectUnknown else {
+            return nil
+        }
+        return objectID
+    }
+
     static func isProcessRunningOutput(_ processObjectID: AudioObjectID) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyIsRunningOutput,
@@ -203,6 +238,21 @@ enum CoreAudioHelpers {
         var size = UInt32(MemoryLayout<UInt32>.size)
         let status = AudioObjectGetPropertyData(processObjectID, &address, 0, nil, &size, &running)
         return status == noErr && running != 0
+    }
+
+    static func getAllAudioProcesses() -> [AudioProcessInfo] {
+        guard let objectIDs = try? getProcessObjectList() else { return [] }
+        return objectIDs.compactMap { objID in
+            let pid = getProcessPID(objID) ?? 0
+            let bundleID = getProcessBundleID(objID) ?? ""
+            let running = isProcessRunningOutput(objID)
+            return AudioProcessInfo(
+                objectID: objID,
+                pid: pid,
+                bundleID: bundleID,
+                isRunningOutput: running
+            )
+        }
     }
 
     static func findProcessObjectID(bundleID: String) throws -> AudioObjectID? {

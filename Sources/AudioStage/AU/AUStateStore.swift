@@ -2,9 +2,11 @@ import Foundation
 
 @MainActor
 final class AUStateStore {
+    static let nonePluginSentinel = "__none__"
+
     private let defaults: UserDefaults
-    private let stateKeyPrefix = "MusicAUHost.pluginState."
-    private let lastPluginKey = "MusicAUHost.lastSelectedPluginID"
+    private let stateKeyPrefix = "AudioStage.pluginState."
+    private let lastPluginKey = "AudioStage.lastSelectedPluginID"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -19,6 +21,10 @@ final class AUStateStore {
                 defaults.removeObject(forKey: lastPluginKey)
             }
         }
+    }
+
+    var isExplicitlyNoneSelected: Bool {
+        lastSelectedPluginID == Self.nonePluginSentinel
     }
 
     func saveState(_ fullState: [String: Any], forPluginID pluginID: String) {

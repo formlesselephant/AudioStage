@@ -8,7 +8,7 @@ final class AggregateDeviceManager {
     func createAggregateDevice(outputDeviceUID: String, tapUID: String) throws -> AudioDeviceID {
         destroyAggregateDevice()
 
-        let aggregateUID = "io.github.formlesselephant.MusicAUHost.aggregate.\(UUID().uuidString)"
+        let aggregateUID = "io.github.formlesselephant.AudioStage.aggregate.\(UUID().uuidString)"
         let subDeviceDict: [String: Any] = [
             kAudioSubDeviceUIDKey: outputDeviceUID
         ]
@@ -18,7 +18,7 @@ final class AggregateDeviceManager {
         ]
 
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "MusicAUHost Aggregate",
+            kAudioAggregateDeviceNameKey: "AudioStage Aggregate",
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceTapAutoStartKey: true,

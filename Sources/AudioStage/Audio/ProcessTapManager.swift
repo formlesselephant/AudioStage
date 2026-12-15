@@ -1,28 +1,44 @@
 import CoreAudio
 import Foundation
 
+enum TapTarget: Sendable, Equatable {
+    case allSystem(excludedProcessIDs: [AudioObjectID])
+    case selectedProcesses(includedProcessIDs: [AudioObjectID])
+}
+
 @MainActor
 final class ProcessTapManager {
     private(set) var tapID: AudioObjectID = kAudioObjectUnknown
     private(set) var tapUID: String?
-    private(set) var tappedProcessObjectID: AudioObjectID?
+    private(set) var currentTarget: TapTarget?
 
-    /// Returns the existing live tap if it is already muting and tapping the exact same process.
-    func reusableTap(for processObjectID: AudioObjectID) -> (tapID: AudioObjectID, tapUID: String)? {
+    /// Returns the existing live tap if it is already muting and tapping the exact same target.
+    func reusableTap(for target: TapTarget) -> (tapID: AudioObjectID, tapUID: String)? {
         guard tapID != kAudioObjectUnknown,
               let uid = tapUID,
-              tappedProcessObjectID == processObjectID
+              currentTarget == target
         else {
             return nil
         }
         return (tapID, uid)
     }
 
-    func createTap(for processObjectID: AudioObjectID) throws -> (tapID: AudioObjectID, tapUID: String) {
+    func createTap(for target: TapTarget) throws -> (tapID: AudioObjectID, tapUID: String) {
         destroyTap()
 
-        let description = CATapDescription(stereoMixdownOfProcesses: [processObjectID])
-        description.name = "MusicAUHost Tap"
+        let description: CATapDescription
+        switch target {
+        case .allSystem(let excludedProcessIDs):
+            var safeExcluded = Set(excludedProcessIDs)
+            if let selfObj = CoreAudioHelpers.getProcessObjectID(forPID: ProcessInfo.processInfo.processIdentifier) {
+                safeExcluded.insert(selfObj)
+            }
+            description = CATapDescription(stereoGlobalTapButExcludeProcesses: safeExcluded.sorted())
+        case .selectedProcesses(let includedProcessIDs):
+            description = CATapDescription(stereoMixdownOfProcesses: includedProcessIDs)
+        }
+
+        description.name = "AudioStage Tap"
         description.isPrivate = true
         // Use `.muted` rather than `.mutedWhenTapped` so stopping the Aggregate Device IOProc
         // during a DAC sample-rate change or AU swap never leaks a raw burst of un-EQ'd audio
@@ -39,7 +55,7 @@ final class ProcessTapManager {
         let resolvedUID = (try? CoreAudioHelpers.getTapUID(createdTapID)) ?? description.uuid.uuidString
         tapID = createdTapID
         tapUID = resolvedUID
-        tappedProcessObjectID = processObjectID
+        currentTarget = target
         return (createdTapID, resolvedUID)
     }
 
@@ -48,6 +64,6 @@ final class ProcessTapManager {
         _ = AudioHardwareDestroyProcessTap(tapID)
         tapID = kAudioObjectUnknown
         tapUID = nil
-        tappedProcessObjectID = nil
+        currentTarget = nil
     }
 }

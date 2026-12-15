@@ -5,15 +5,23 @@ import Foundation
 @MainActor
 enum PipelineState: Equatable {
     case idle
-    case waitingForMusic(OutputDeviceInfo)
+    case waitingForAudio(OutputDeviceInfo)
+    case standby(OutputDeviceInfo)
     case paused(OutputDeviceInfo)
     case running(OutputDeviceInfo)
     case error(OutputDeviceInfo?, String)
 }
 
+enum PipelineStartMode: Sendable, Equatable {
+    case running(TapTarget)
+    case paused
+    case standby
+    case waitingForAudio
+}
+
 @MainActor
 final class AudioPipelineCoordinator {
-    nonisolated static let appleMusicBundleID = "com.apple.Music"
+    nonisolated static let appleMusicBundleID = AudioSourceCatalog.appleMusicBundleID
 
     let renderEngine = RealtimeRenderEngine()
 
@@ -25,9 +33,11 @@ final class AudioPipelineCoordinator {
     private var surroundSampleRate: Double = 0
     private var deferredSurroundDisposeTask: Task<Void, Never>?
 
+    private(set) var requestedSpatialMode: SpatialMode = .off
+    private(set) var isSpatialSuppressedForAtmos: Bool = false
+
     private(set) var state: PipelineState = .idle
     private(set) var currentOutputDevice: OutputDeviceInfo?
-    private(set) var connectedMusicProcessID: AudioObjectID?
 
     var isBypassed: Bool {
         get { renderEngine.isBypassed }
@@ -39,55 +49,32 @@ final class AudioPipelineCoordinator {
         set { renderEngine.isWideEnvelopmentEnabled = newValue }
     }
 
-    var spatialMode: SpatialMode {
-        renderEngine.spatialMode
+    var effectiveSpatialMode: SpatialMode {
+        isSpatialSuppressedForAtmos ? .off : requestedSpatialMode
+    }
+
+    var currentTapTarget: TapTarget? {
+        tapManager.currentTarget
     }
 
     var isIOProcRunning: Bool {
         activeAggregateID != kAudioObjectUnknown && ioProcID != nil
     }
 
-    /// Updates spatial mode completely lock-free with ZERO `AudioDeviceStop` interruptions!
-    /// - Entering Surround: instantiates `AUSpatialMixer` on main thread, then hot-attaches via atomic pointer
-    ///   for a silky ~40 ms exponential fade-in.
-    /// - Leaving Surround: signals RT thread to smoothly fade surround wet down to 0 over ~45 ms, then safely
-    ///   detaches and disposes `AUSpatialMixer` in the background.
+    /// Updates user-requested spatial mode completely lock-free with ZERO `AudioDeviceStop` interruptions.
     func setSpatialMode(_ newMode: SpatialMode) {
-        deferredSurroundDisposeTask?.cancel()
-        deferredSurroundDisposeTask = nil
-
-        let newNeedsSurround = newMode.usesSurroundHRTF
-
-        if !isIOProcRunning {
-            renderEngine.spatialMode = newMode
-            if !newNeedsSurround {
-                disposeSurroundEngineImmediately()
-            }
-            return
-        }
-
-        if newNeedsSurround {
-            let sr = currentOutputDevice?.sampleRate ?? 48_000.0
-            if surroundEngine == nil || abs(surroundSampleRate - sr) >= 0.5 {
-                if let created = try? SurroundHRTFEngine(sampleRate: sr) {
-                    surroundEngine = created
-                    surroundSampleRate = sr
-                    renderEngine.setLiveSurroundEngine(created)
-                }
-            } else if let existing = surroundEngine {
-                renderEngine.setLiveSurroundEngine(existing)
-            }
-            renderEngine.spatialMode = newMode
-        } else {
-            // Trigger smooth ~45 ms fade-out of surround wet tail before detaching & freeing memory.
-            renderEngine.spatialMode = newMode
-            if surroundEngine != nil {
-                scheduleDeferredSurroundDisposal()
-            }
-        }
+        requestedSpatialMode = newMode
+        applyEffectiveSpatialMode()
     }
 
-    /// Smoothly fades out master output (~25 ms S-curve), swaps the AU renderBlock, and fades back in (~30 ms).
+    /// Suppresses or restores spatial upmix lock-free (e.g. Atmos `EQ Only` mode) with ZERO `AudioDeviceStop`!
+    func setSpatialSuppressedForAtmos(_ suppressed: Bool) {
+        guard suppressed != isSpatialSuppressedForAtmos else { return }
+        isSpatialSuppressedForAtmos = suppressed
+        applyEffectiveSpatialMode()
+    }
+
+    /// Smoothly fades out master output (~25 ms S-curve), swaps the AU renderBlock, and fades back in (~45 ms).
     func setAURenderBlockSmooth(_ renderBlock: AURenderBlock?) async {
         guard isIOProcRunning else {
             renderEngine.setAURenderBlock(renderBlock)
@@ -102,7 +89,7 @@ final class AudioPipelineCoordinator {
 
         withIOProcPaused {
             renderEngine.setAURenderBlock(renderBlock)
-            renderEngine.prepareForFadeIn()
+            renderEngine.prepareForFadeIn(waitForSignal: false)
         }
     }
 
@@ -110,13 +97,13 @@ final class AudioPipelineCoordinator {
     func setAURenderBlock(_ renderBlock: AURenderBlock?) {
         withIOProcPaused {
             renderEngine.setAURenderBlock(renderBlock)
-            renderEngine.prepareForFadeIn()
+            renderEngine.prepareForFadeIn(waitForSignal: false)
         }
     }
 
     /// Smoothly fades master output down to silence over ~25 ms S-curve, stops IOProc and destroys
     /// ONLY the Aggregate Device — intentionally keeping the `.muted` Process Tap AND `SurroundHRTFEngine`
-    /// alive so `Music.app` never leaks raw audio to the hardware while the DAC re-clocks, and so we
+    /// alive so audio sources never leak raw audio to the hardware while the DAC re-clocks, and so we
     /// can update `AUSpatialMixer` in-place while the DAC is switching.
     func suspendForSampleRateSwitch() async {
         deferredSurroundDisposeTask?.cancel()
@@ -126,21 +113,13 @@ final class AudioPipelineCoordinator {
             await waitForMasterFadeOut()
         }
 
-        renderEngine.isActive = false
-        if activeAggregateID != kAudioObjectUnknown, let validIOProcID = ioProcID {
-            _ = AudioDeviceStop(activeAggregateID, validIOProcID)
-            _ = AudioDeviceDestroyIOProcID(activeAggregateID, validIOProcID)
-            ioProcID = nil
-        }
-
-        aggregateManager.destroyAggregateDevice()
-        activeAggregateID = kAudioObjectUnknown
+        stopIOAndAggregateKeepingTapAndSurround()
     }
 
     /// Updates `SurroundHRTFEngine` in-place while IOProc is stopped (overlapping with DAC re-clocking).
     func updateSurroundSampleRateInPlace(_ sampleRate: Double) {
         guard !isIOProcRunning else { return }
-        if renderEngine.spatialMode.usesSurroundHRTF {
+        if effectiveSpatialMode.usesSurroundHRTF {
             ensureSurroundEngineStopped(sampleRate: sampleRate)
         } else {
             disposeSurroundEngineImmediately()
@@ -157,7 +136,7 @@ final class AudioPipelineCoordinator {
     }
 
     /// Smoothly fades master output down to silence over ~25 ms S-curve before stopping the audio pipeline.
-    /// Eliminates waveform-chop clicks on Enable toggle and Atmos passthrough.
+    /// Eliminates waveform-chop clicks on Enable toggle, Atmos Full Passthrough, Source switch, and Standby.
     func fadeOutAndStop() async {
         if isIOProcRunning {
             await waitForMasterFadeOut()
@@ -167,11 +146,18 @@ final class AudioPipelineCoordinator {
 
     @discardableResult
     func start(
-        paused: Bool = false,
+        mode: PipelineStartMode,
         preserveTapIfPossible: Bool = false,
         waitForSignalOnFadeIn: Bool = false
     ) -> PipelineState {
-        if preserveTapIfPossible && !paused {
+        let shouldPreserve: Bool
+        if case .running = mode, preserveTapIfPossible {
+            shouldPreserve = true
+        } else {
+            shouldPreserve = false
+        }
+
+        if shouldPreserve {
             stopIOAndAggregateKeepingTapAndSurround()
         } else {
             stop()
@@ -187,59 +173,63 @@ final class AudioPipelineCoordinator {
             return state
         }
 
-        if paused {
+        switch mode {
+        case .paused:
             stop()
             state = .paused(outputDevice)
             return state
-        }
 
-        do {
-            guard let musicProcessID = try CoreAudioHelpers.findProcessObjectID(bundleID: Self.appleMusicBundleID) else {
+        case .standby:
+            stop()
+            state = .standby(outputDevice)
+            return state
+
+        case .waitingForAudio:
+            stop()
+            state = .waitingForAudio(outputDevice)
+            return state
+
+        case .running(let target):
+            do {
+                let tapUID: String
+                if preserveTapIfPossible, let reused = tapManager.reusableTap(for: target) {
+                    tapUID = reused.tapUID
+                } else {
+                    tapUID = try tapManager.createTap(for: target).tapUID
+                }
+
+                let aggregateID = try aggregateManager.createAggregateDevice(
+                    outputDeviceUID: outputDevice.uid,
+                    tapUID: tapUID
+                )
+                activeAggregateID = aggregateID
+
+                let validIOProcID = try renderEngine.registerIOProc(on: aggregateID)
+                ioProcID = validIOProcID
+
+                let effective = effectiveSpatialMode
+                renderEngine.spatialMode = effective
+                renderEngine.setSampleRate(outputDevice.sampleRate)
+                if effective.usesSurroundHRTF {
+                    ensureSurroundEngineStopped(sampleRate: outputDevice.sampleRate)
+                } else {
+                    disposeSurroundEngineImmediately()
+                }
+
+                renderEngine.prepareForFadeIn(waitForSignal: waitForSignalOnFadeIn)
+                renderEngine.isActive = true
+                let startStatus = AudioDeviceStart(aggregateID, validIOProcID)
+                guard startStatus == noErr else {
+                    throw CoreAudioError.osStatus(startStatus, "AudioDeviceStart")
+                }
+
+                state = .running(outputDevice)
+                return state
+            } catch {
                 stop()
-                state = .waitingForMusic(outputDevice)
+                state = .error(outputDevice, error.localizedDescription)
                 return state
             }
-
-            let tapUID: String
-            if preserveTapIfPossible, let reused = tapManager.reusableTap(for: musicProcessID) {
-                tapUID = reused.tapUID
-            } else {
-                tapUID = try tapManager.createTap(for: musicProcessID).tapUID
-            }
-
-            let aggregateID = try aggregateManager.createAggregateDevice(
-                outputDeviceUID: outputDevice.uid,
-                tapUID: tapUID
-            )
-            activeAggregateID = aggregateID
-
-            let validIOProcID = try renderEngine.registerIOProc(on: aggregateID)
-            ioProcID = validIOProcID
-
-            renderEngine.setSampleRate(outputDevice.sampleRate)
-            if renderEngine.spatialMode.usesSurroundHRTF {
-                ensureSurroundEngineStopped(sampleRate: outputDevice.sampleRate)
-            } else {
-                disposeSurroundEngineImmediately()
-            }
-
-            // Start from 0.0 master envelope so audio smoothly fades in over 45 ms S-curve.
-            // On DAC sample-rate switches, arm signal-triggered fade-in so we wait out Music.app's
-            // `PauseAfterConfigChange` gap and begin fading in on the exact first audible sample.
-            renderEngine.prepareForFadeIn(waitForSignal: waitForSignalOnFadeIn)
-            renderEngine.isActive = true
-            let startStatus = AudioDeviceStart(aggregateID, validIOProcID)
-            guard startStatus == noErr else {
-                throw CoreAudioError.osStatus(startStatus, "AudioDeviceStart")
-            }
-
-            connectedMusicProcessID = musicProcessID
-            state = .running(outputDevice)
-            return state
-        } catch {
-            stop()
-            state = .error(outputDevice, error.localizedDescription)
-            return state
         }
     }
 
@@ -263,7 +253,6 @@ final class AudioPipelineCoordinator {
         activeAggregateID = kAudioObjectUnknown
 
         tapManager.destroyTap()
-        connectedMusicProcessID = nil
 
         if let outputDevice = currentOutputDevice {
             state = .paused(outputDevice)
@@ -273,6 +262,41 @@ final class AudioPipelineCoordinator {
     }
 
     // MARK: - Private
+
+    private func applyEffectiveSpatialMode() {
+        deferredSurroundDisposeTask?.cancel()
+        deferredSurroundDisposeTask = nil
+
+        let targetMode = effectiveSpatialMode
+        let newNeedsSurround = targetMode.usesSurroundHRTF
+
+        if !isIOProcRunning {
+            renderEngine.spatialMode = targetMode
+            if !newNeedsSurround {
+                disposeSurroundEngineImmediately()
+            }
+            return
+        }
+
+        if newNeedsSurround {
+            let sr = currentOutputDevice?.sampleRate ?? 48_000.0
+            if surroundEngine == nil || abs(surroundSampleRate - sr) >= 0.5 {
+                if let created = try? SurroundHRTFEngine(sampleRate: sr) {
+                    surroundEngine = created
+                    surroundSampleRate = sr
+                    renderEngine.setLiveSurroundEngine(created)
+                }
+            } else if let existing = surroundEngine {
+                renderEngine.setLiveSurroundEngine(existing)
+            }
+            renderEngine.spatialMode = targetMode
+        } else {
+            renderEngine.spatialMode = targetMode
+            if surroundEngine != nil {
+                scheduleDeferredSurroundDisposal()
+            }
+        }
+    }
 
     private func stopIOAndAggregateKeepingTapAndSurround() {
         deferredSurroundDisposeTask?.cancel()
@@ -291,7 +315,6 @@ final class AudioPipelineCoordinator {
 
     private func waitForMasterFadeOut() async {
         renderEngine.requestMasterFadeOut()
-        // Poll up to 60 ms (25 ms fade-out typically finishes within 30-35 ms including one IO buffer).
         for _ in 0..<12 {
             if renderEngine.isMasterFadedOut || !isIOProcRunning {
                 break
@@ -305,7 +328,6 @@ final class AudioPipelineCoordinator {
         deferredSurroundDisposeTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
-            // Phase A: wait up to 120 ms for SurroundHRTFEngine to finish its ~45 ms smooth fade-out.
             for _ in 0..<12 {
                 guard !Task.isCancelled else { return }
                 if self.renderEngine.isSurroundFadedOut || !self.isIOProcRunning {
@@ -314,12 +336,10 @@ final class AudioPipelineCoordinator {
                 try? await Task.sleep(for: .milliseconds(10))
             }
 
-            guard !Task.isCancelled, !self.renderEngine.spatialMode.usesSurroundHRTF else { return }
+            guard !Task.isCancelled, !self.effectiveSpatialMode.usesSurroundHRTF else { return }
 
-            // Phase B: clear the atomic pointer so no future IOProc callback can dereference it.
             self.renderEngine.setLiveSurroundEngine(nil)
 
-            // Phase C: wait for any in-flight IOProc callback to exit before deallocating memory.
             for _ in 0..<10 {
                 guard !Task.isCancelled else { return }
                 try? await Task.sleep(for: .milliseconds(10))
@@ -328,7 +348,7 @@ final class AudioPipelineCoordinator {
                 }
             }
 
-            guard !Task.isCancelled, !self.renderEngine.spatialMode.usesSurroundHRTF else { return }
+            guard !Task.isCancelled, !self.effectiveSpatialMode.usesSurroundHRTF else { return }
             self.surroundEngine = nil
             self.surroundSampleRate = 0
         }

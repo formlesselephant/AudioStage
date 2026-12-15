@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-APP_NAME="MusicAUHost"
+APP_NAME="AudioStage"
 BUILD_CONFIG="${BUILD_CONFIG:-release}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 APP_BUNDLE="${PROJECT_DIR}/build/${APP_NAME}.app"

@@ -31,7 +31,7 @@ private final class PluginHostWindow: NSWindow {
 
 @MainActor
 final class PluginWindowController: NSObject, NSWindowDelegate {
-    private static let frameAutosaveName = NSWindow.FrameAutosaveName("MusicAUHostPluginWindow")
+    private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStagePluginWindow")
 
     private var window: PluginHostWindow?
     private var pinButton: NSButton?

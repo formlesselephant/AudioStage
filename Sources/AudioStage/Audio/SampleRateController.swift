@@ -86,7 +86,7 @@ final class SampleRateController {
 /// never inserts a MainActor queue assertion on Core Audio's listener dispatch queue.
 private final class NominalRateWaiter: @unchecked Sendable {
     private static let listenerQueue = DispatchQueue(
-        label: "io.github.formlesselephant.MusicAUHost.sample-rate-waiter",
+        label: "io.github.formlesselephant.AudioStage.sample-rate-waiter",
         qos: .userInteractive
     )
 

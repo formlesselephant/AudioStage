@@ -2,20 +2,20 @@
 import PackageDescription
 
 let package = Package(
-    name: "MusicAUHost",
+    name: "AudioStage",
     platforms: [
         .macOS(.v15)
     ],
     products: [
         .executable(
-            name: "MusicAUHost",
-            targets: ["MusicAUHost"]
+            name: "AudioStage",
+            targets: ["AudioStage"]
         )
     ],
     targets: [
         .executableTarget(
-            name: "MusicAUHost",
-            path: "Sources/MusicAUHost",
+            name: "AudioStage",
+            path: "Sources/AudioStage",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AudioToolbox"),

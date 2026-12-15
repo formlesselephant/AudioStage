@@ -3,19 +3,21 @@ import AppKit
 @MainActor
 enum MenuBarVisualState: Equatable {
     case active
+    case atmosEQOnly
     case bypassed
+    case standby
     case paused
     case atmosPassthrough
-    case waitingForMusic
+    case waitingForAudio
     case error
 
     var iconAlpha: CGFloat {
         switch self {
-        case .active:
+        case .active, .atmosEQOnly:
             return 1.0
-        case .bypassed, .paused, .atmosPassthrough:
+        case .bypassed, .paused, .atmosPassthrough, .standby:
             return 0.45
-        case .waitingForMusic, .error:
+        case .waitingForAudio, .error:
             return 0.35
         }
     }
@@ -24,11 +26,13 @@ enum MenuBarVisualState: Equatable {
         switch self {
         case .active:
             return .systemGreen
+        case .atmosEQOnly, .atmosPassthrough:
+            return .systemTeal
         case .bypassed:
             return .systemOrange
-        case .atmosPassthrough:
-            return .systemTeal
-        case .paused, .waitingForMusic:
+        case .standby:
+            return .systemBlue
+        case .paused, .waitingForAudio:
             return .tertiaryLabelColor
         case .error:
             return .systemRed
@@ -38,38 +42,45 @@ enum MenuBarVisualState: Equatable {
     var accessibilityDescription: String {
         switch self {
         case .active:
-            return "MusicAUHost Active"
+            return "AudioStage Active"
+        case .atmosEQOnly:
+            return "AudioStage Atmos EQ Only"
         case .bypassed:
-            return "MusicAUHost Bypassed"
+            return "AudioStage Bypassed"
+        case .standby:
+            return "AudioStage Standby"
         case .paused:
-            return "MusicAUHost Paused"
+            return "AudioStage Passthrough"
         case .atmosPassthrough:
-            return "MusicAUHost Atmos Passthrough"
-        case .waitingForMusic:
-            return "MusicAUHost Waiting for Music"
+            return "AudioStage Atmos Passthrough"
+        case .waitingForAudio:
+            return "AudioStage Waiting for Audio"
         case .error:
-            return "MusicAUHost Error"
+            return "AudioStage Error"
         }
     }
 }
 
 @MainActor
 struct MenuBarViewModel {
-    var visualState: MenuBarVisualState = .waitingForMusic
+    var visualState: MenuBarVisualState = .waitingForAudio
     var outputDeviceSummary: String = "Not Connected"
-    var musicMountSummary: String = "Waiting for Music"
+    var statusSummary: String = "Idle"
     var isBypassed: Bool = false
     var spatialMode: SpatialMode = .off
     var isWideEnvelopmentEnabled: Bool = false
+    var sourceMode: AudioSourceMode = .allSystemAudio
+    var isExcludeCallsEnabled: Bool = true
+    var selectableApps: [SelectableAppInfo] = []
     var isEnabledForDevice: Bool = false
     var isAutoSampleRateEnabled: Bool = true
-    var isAutoAtmosPassthroughEnabled: Bool = true
+    var atmosMode: AtmosMode = .eqOnly
+    var isAutoStandbyEnabled: Bool = true
     var selectedPluginName: String? = nil
     var availablePluginNames: [String] = []
     var canToggleBypass: Bool = false
     var canToggleDeviceTakeover: Bool = false
     var canToggleSampleRate: Bool = false
-    var canToggleAtmos: Bool = false
     var canOpenPluginWindow: Bool = false
     var canReconnect: Bool = false
     var showPrivacySettingsAction: Bool = false
@@ -139,10 +150,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onToggleBypass: () -> Void = {}
         var onSelectSpatialMode: (SpatialMode) -> Void = { _ in }
         var onToggleWideEnvelopment: () -> Void = {}
+        var onSelectAllSystemAudio: () -> Void = {}
+        var onToggleExcludeCalls: () -> Void = {}
+        var onToggleAppBundleID: (String) -> Void = { _ in }
         var onToggleDeviceTakeover: () -> Void = {}
         var onToggleAutoSampleRate: () -> Void = {}
-        var onToggleAutoAtmosPassthrough: () -> Void = {}
+        var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
+        var onToggleAutoStandby: () -> Void = {}
         var onOpenPluginWindow: () -> Void = {}
+        var onSelectNonePlugin: () -> Void = {}
         var onSelectPluginIndex: (Int) -> Void = { _ in }
         var onOpenPrivacySettings: () -> Void = {}
         var onReconnect: () -> Void = {}
@@ -155,22 +171,34 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var viewModel = MenuBarViewModel()
 
     private let headerItem = NSMenuItem()
-    private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 236, height: 46))
+    private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 256, height: 46))
 
     private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
     private let deviceTakeoverItem = NSMenuItem(title: "Enable", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
     private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
+
     private let spatialSubmenuParentItem = NSMenuItem(title: "Spatial", action: nil, keyEquivalent: "")
     private let spatialSubmenu = NSMenu(title: "Spatial")
     private var spatialModeItems: [(SpatialMode, NSMenuItem)] = []
     private let wideEnvelopmentItem = NSMenuItem(title: "Wide Envelopment", action: #selector(handleToggleWideEnvelopment), keyEquivalent: "")
+
+    private let sourceSubmenuParentItem = NSMenuItem(title: "Source", action: nil, keyEquivalent: "")
+    private let sourceSubmenu = NSMenu(title: "Source")
+
     private let autoRateItem = NSMenuItem(title: "Auto Sample Rate", action: #selector(handleToggleAutoSampleRate), keyEquivalent: "")
-    private let autoAtmosItem = NSMenuItem(title: "Auto Atmos Passthrough", action: #selector(handleToggleAutoAtmos), keyEquivalent: "")
+
+    private let atmosSubmenuParentItem = NSMenuItem(title: "Atmos Mode", action: nil, keyEquivalent: "")
+    private let atmosSubmenu = NSMenu(title: "Atmos Mode")
+    private var atmosModeItems: [(AtmosMode, NSMenuItem)] = []
+
+    private let autoStandbyItem = NSMenuItem(title: "Auto Standby", action: #selector(handleToggleAutoStandby), keyEquivalent: "")
+
     private let openPluginItem = NSMenuItem(title: "Open Plugin UI", action: #selector(handleOpenPluginWindow), keyEquivalent: "e")
     private let pluginSubmenuParentItem = NSMenuItem(title: "Plugin", action: nil, keyEquivalent: "")
     private let pluginSubmenu = NSMenu(title: "Plugin")
+
     private let reconnectItem = NSMenuItem(title: "Reconnect", action: #selector(handleReconnect), keyEquivalent: "r")
-    private let quitItem = NSMenuItem(title: "Quit MusicAUHost", action: #selector(handleQuit), keyEquivalent: "q")
+    private let quitItem = NSMenuItem(title: "Quit AudioStage", action: #selector(handleQuit), keyEquivalent: "q")
 
     init(actions: Actions) {
         self.actions = actions
@@ -192,7 +220,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         headerView.update(
             title: newModel.outputDeviceSummary,
-            subtitle: newModel.musicMountSummary,
+            subtitle: newModel.statusSummary,
             dotColor: newModel.visualState.dotColor
         )
 
@@ -211,11 +239,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         wideEnvelopmentItem.isEnabled = surroundActive
         wideEnvelopmentItem.state = (surroundActive && newModel.isWideEnvelopmentEnabled) ? .on : .off
 
+        rebuildSourceSubmenu(
+            sourceMode: newModel.sourceMode,
+            excludeCalls: newModel.isExcludeCallsEnabled,
+            apps: newModel.selectableApps
+        )
+
         autoRateItem.isEnabled = newModel.canToggleSampleRate
         autoRateItem.state = newModel.isAutoSampleRateEnabled ? .on : .off
 
-        autoAtmosItem.isEnabled = newModel.canToggleAtmos
-        autoAtmosItem.state = newModel.isAutoAtmosPassthroughEnabled ? .on : .off
+        for (mode, item) in atmosModeItems {
+            item.state = (mode == newModel.atmosMode) ? .on : .off
+        }
+
+        autoStandbyItem.isEnabled = true
+        autoStandbyItem.state = newModel.isAutoStandbyEnabled ? .on : .off
 
         if let pluginName = newModel.selectedPluginName, !pluginName.isEmpty {
             openPluginItem.title = "Open \(pluginName)"
@@ -251,7 +289,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    /// Custom minimal 3-bar rounded equalizer template icon (Option A).
+    /// Custom minimal 3-bar rounded equalizer template icon.
     private func makeThreeBarEQIcon() -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
@@ -272,7 +310,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "MusicAUHost"
+        image.accessibilityDescription = "AudioStage"
         return image
     }
 
@@ -280,9 +318,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         spatialSubmenu.autoenablesItems = false
+        sourceSubmenu.autoenablesItems = false
+        atmosSubmenu.autoenablesItems = false
+        pluginSubmenu.autoenablesItems = false
         headerItem.view = headerView
 
-        for item in [privacySettingsItem, deviceTakeoverItem, bypassItem, wideEnvelopmentItem, autoRateItem, autoAtmosItem, openPluginItem, reconnectItem, quitItem] {
+        for item in [
+            privacySettingsItem,
+            deviceTakeoverItem,
+            bypassItem,
+            wideEnvelopmentItem,
+            autoRateItem,
+            autoStandbyItem,
+            openPluginItem,
+            reconnectItem,
+            quitItem
+        ] {
             item.target = self
         }
 
@@ -299,6 +350,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         spatialSubmenu.addItem(wideEnvelopmentItem)
         spatialSubmenuParentItem.submenu = spatialSubmenu
 
+        sourceSubmenuParentItem.submenu = sourceSubmenu
+
+        atmosModeItems = AtmosMode.allCases.map { mode in
+            let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleSelectAtmosMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = mode.rawIndex
+            atmosSubmenu.addItem(item)
+            return (mode, item)
+        }
+        atmosSubmenuParentItem.submenu = atmosSubmenu
+
         pluginSubmenuParentItem.submenu = pluginSubmenu
 
         menu.addItem(headerItem)
@@ -307,8 +369,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(deviceTakeoverItem)
         menu.addItem(bypassItem)
         menu.addItem(spatialSubmenuParentItem)
+        menu.addItem(sourceSubmenuParentItem)
         menu.addItem(autoRateItem)
-        menu.addItem(autoAtmosItem)
+        menu.addItem(atmosSubmenuParentItem)
+        menu.addItem(autoStandbyItem)
         menu.addItem(.separator())
         menu.addItem(openPluginItem)
         menu.addItem(pluginSubmenuParentItem)
@@ -317,14 +381,69 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    private func rebuildPluginSubmenu(pluginNames: [String], selectedName: String?) {
-        pluginSubmenu.removeAllItems()
-        if pluginNames.isEmpty {
-            let emptyItem = NSMenuItem(title: "No Plugins Loaded", action: nil, keyEquivalent: "")
+    private func rebuildSourceSubmenu(
+        sourceMode: AudioSourceMode,
+        excludeCalls: Bool,
+        apps: [SelectableAppInfo]
+    ) {
+        sourceSubmenu.removeAllItems()
+
+        let allItem = NSMenuItem(
+            title: "All System Audio",
+            action: #selector(handleSelectAllSystemAudio),
+            keyEquivalent: ""
+        )
+        allItem.target = self
+        allItem.state = (sourceMode == .allSystemAudio) ? .on : .off
+        sourceSubmenu.addItem(allItem)
+
+        let excludeCallsItem = NSMenuItem(
+            title: "Exclude Calls",
+            action: #selector(handleToggleExcludeCalls),
+            keyEquivalent: ""
+        )
+        excludeCallsItem.target = self
+        excludeCallsItem.isEnabled = (sourceMode == .allSystemAudio)
+        excludeCallsItem.state = (sourceMode == .allSystemAudio && excludeCalls) ? .on : .off
+        sourceSubmenu.addItem(excludeCallsItem)
+
+        sourceSubmenu.addItem(.separator())
+
+        if apps.isEmpty {
+            let emptyItem = NSMenuItem(title: "No Active Audio Apps", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
-            pluginSubmenu.addItem(emptyItem)
+            sourceSubmenu.addItem(emptyItem)
             return
         }
+
+        for app in apps {
+            let title = app.isPlayingAudio ? "\(app.displayName) · Playing" : app.displayName
+            let item = NSMenuItem(
+                title: title,
+                action: #selector(handleToggleAppSource(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = app.bundleID
+            item.state = (sourceMode == .selectedApps && app.isSelected) ? .on : .off
+            sourceSubmenu.addItem(item)
+        }
+    }
+
+    private func rebuildPluginSubmenu(pluginNames: [String], selectedName: String?) {
+        pluginSubmenu.removeAllItems()
+
+        let noneItem = NSMenuItem(
+            title: "None",
+            action: #selector(handleSelectNonePlugin),
+            keyEquivalent: ""
+        )
+        noneItem.target = self
+        noneItem.state = (selectedName == nil) ? .on : .off
+        pluginSubmenu.addItem(noneItem)
+
+        guard !pluginNames.isEmpty else { return }
+        pluginSubmenu.addItem(.separator())
 
         for (index, name) in pluginNames.enumerated() {
             let item = NSMenuItem(title: name, action: #selector(handleSelectPlugin(_:)), keyEquivalent: "")
@@ -376,6 +495,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         actions.onToggleWideEnvelopment()
     }
 
+    @objc private func handleSelectAllSystemAudio() {
+        actions.onSelectAllSystemAudio()
+    }
+
+    @objc private func handleToggleExcludeCalls() {
+        actions.onToggleExcludeCalls()
+    }
+
+    @objc private func handleToggleAppSource(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        actions.onToggleAppBundleID(bundleID)
+    }
+
     @objc private func handleToggleDeviceTakeover() {
         actions.onToggleDeviceTakeover()
     }
@@ -384,12 +516,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         actions.onToggleAutoSampleRate()
     }
 
-    @objc private func handleToggleAutoAtmos() {
-        actions.onToggleAutoAtmosPassthrough()
+    @objc private func handleSelectAtmosMode(_ sender: NSMenuItem) {
+        actions.onSelectAtmosMode(AtmosMode(rawIndex: sender.tag))
+    }
+
+    @objc private func handleToggleAutoStandby() {
+        actions.onToggleAutoStandby()
     }
 
     @objc private func handleOpenPluginWindow() {
         actions.onOpenPluginWindow()
+    }
+
+    @objc private func handleSelectNonePlugin() {
+        actions.onSelectNonePlugin()
     }
 
     @objc private func handleSelectPlugin(_ sender: NSMenuItem) {

@@ -119,7 +119,14 @@ final class AUPluginManager {
         availablePlugins = descriptors
     }
 
+    var isExplicitlyNoneSelected: Bool {
+        stateStore.isExplicitlyNoneSelected
+    }
+
     func preferredInitialPlugin() -> AUPluginDescriptor? {
+        if stateStore.isExplicitlyNoneSelected {
+            return nil
+        }
         if let savedID = stateStore.lastSelectedPluginID,
            let saved = availablePlugins.first(where: { $0.id == savedID })
         {
@@ -133,6 +140,13 @@ final class AUPluginManager {
         if let descriptor {
             stateStore.lastSelectedPluginID = descriptor.id
         }
+    }
+
+    func selectNonePlugin() {
+        saveCurrentStateNow()
+        unloadInstanceKeepingSelection()
+        selectedDescriptor = nil
+        stateStore.lastSelectedPluginID = AUStateStore.nonePluginSentinel
     }
 
     func loadPlugin(_ descriptor: AUPluginDescriptor, sampleRate: Double) async throws -> AUAudioUnit {

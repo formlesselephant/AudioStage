@@ -9,7 +9,7 @@ let scriptDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathC
 let projectDir = scriptDir.deletingLastPathComponent()
 let resourcesDir = projectDir.appendingPathComponent("Resources", isDirectory: true)
 let iconsetDir = FileManager.default.temporaryDirectory
-    .appendingPathComponent("MusicAUHost-\(UUID().uuidString).iconset", isDirectory: true)
+    .appendingPathComponent("AudioStage-\(UUID().uuidString).iconset", isDirectory: true)
 let icnsPath = resourcesDir.appendingPathComponent("AppIcon.icns")
 
 try FileManager.default.createDirectory(at: iconsetDir, withIntermediateDirectories: true)
