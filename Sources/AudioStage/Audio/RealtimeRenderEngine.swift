@@ -1,7 +1,31 @@
 import AudioToolbox
 import CoreAudio
+import Darwin
 import Foundation
 import Synchronization
+
+/// Lock-free telemetry snapshot polled at 20 Hz only while `Signal Monitor` is visible.
+struct RenderTelemetrySnapshot: Sendable {
+    var isDiscreteAtmos: Bool = false
+    var isLiveMultichannel: Bool = false
+    var isBypassed: Bool = false
+    var sampleRate: Double = 48_000.0
+    var bufferFrames: Int = 512
+    /// 12 channels in canonical Atmos 7.1.4 order: L, R, C, LFE, Ls, Rs, Lb, Rb, Tfl, Tfr, Trl, Trr.
+    var channelRMS: [Float] = Array(repeating: 0.0, count: 12)
+    var outPeakL: Float = 0.0
+    var outPeakR: Float = 0.0
+    /// Short-term Post-Output-Gain Wet minus Dry RMS in dB (`nil` when silent or bypassed).
+    var gainDeltaDB: Float? = nil
+    var clipCount: UInt64 = 0
+    var dspLoadPercent: Float = 0.0
+}
+
+/// Result of a 2-second integrated `Match Dry Level` measurement, including pre-softclip wet peak.
+struct LoudnessMatchMeasurement: Sendable {
+    let gainDeltaDB: Float
+    let rawWetPeakDB: Float
+}
 
 /// Real-time safe stereo & 12-channel discrete Atmos 7.1.4 audio processor executed directly inside the Core Audio IOProc.
 /// All buffers, AudioBufferLists, and pull-input blocks are pre-allocated outside the RT path;
@@ -13,6 +37,7 @@ import Synchronization
 /// - Auto Stereo <-> Multichannel (Atmos 7.1.4 mixed playlists): 40 ms Raised-Cosine S-curve crossfade
 ///   with 0 ms multichannel attack + 1.5 s tail hold (AutoMix-safe) + Apple Music track metadata hint
 /// - BRIR <-> BRIR / Room Tail / BRIR Auto Level: 45 ms lock-free zero-stop Raised-Cosine S-curve true crossfade
+/// - Output Gain: 15 ms per-sample linear ramp (0.0 dB = bit-perfect bypass, zero multiplication)
 /// - Built-in <-> BRIR / AU Plugin: zero-stop render-body suspension mute-swap (never stops hardware DAC!)
 /// - Surround 4.0 / 6.0 & Wide Envelopment: lock-free hot-attach + ~40 ms exponential smoother (zero IOProc stop)
 /// - Master Output (Enable, Source, DAC sample-rate switch):
@@ -24,6 +49,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private static let nearfieldFadeSeconds: Double = 0.040
     private static let multichannelFadeSeconds: Double = 0.040
     private static let brirCrossfadeSeconds: Double = 0.045
+    private static let outputGainRampSeconds: Double = 0.015
     private static let multichannelHoldSeconds: Double = 1.50
     private static let multichannelDetectThreshold: Float = 1.5e-5 // ~ -96 dBFS
     private static let masterFadeOutSeconds: Double = 0.035
@@ -38,6 +64,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Transparent soft-clipping knee at -0.3 dBFS; samples below this threshold pass 100% untouched.
     private static let safetyThreshold: Float = 0.966
+    /// Clip counter triggers only on true overload approaching 0 dBFS, merged across a 150 ms event window.
+    private static let clipOverloadThreshold: Float = 0.995
+    private static let clipDebounceSeconds: Double = 0.150
 
     private let activeFlag = Atomic<Bool>(false)
     private let bypassedFlag = Atomic<Bool>(false)
@@ -65,9 +94,43 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let discreteAtmosActiveFlag = Atomic<Bool>(false)
     private let atmosTrackHintFlag = Atomic<Bool>(false)
     private let liveMultichannelFlag = Atomic<Bool>(false)
-    /// Lock-free user-adjustable Atmos 7.1.4 loudness gain (-3..+8 dB), smoothed over 25 ms.
-    private let atmosGainBits = Atomic<UInt32>(AtmosGainPreset.plus2.linearGain.bitPattern)
+    /// Lock-free user-adjustable Atmos 7.1.4 Pre-EQ balance (-6..+4 dB, default 0 dB), smoothed over 25 ms.
+    private let atmosGainBits = Atomic<UInt32>(AtmosGainPreset.zero.linearGain.bitPattern)
+    /// Lock-free static Output Gain on Wet chain (`1.0` = `0.0 dB` bit-perfect bypass).
+    private let outputGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
     private var discrete71Engine: Discrete71HRTFEngine?
+
+    /// Lock-free RT-safe notifier fired on `DispatchQueue.main` when `liveMultichannelFlag` flips.
+    private let liveMultichannelNotifier: DispatchSourceUserDataAdd
+    private var notifierResumed: Bool = false
+
+    /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
+    private let telemetryEnabledFlag = Atomic<Bool>(false)
+    private let loudnessMeasureFlag = Atomic<Bool>(false)
+    private let loudnessMeasureResetFlag = Atomic<Bool>(false)
+    private let clipCountAtomic = Atomic<UInt64>(0)
+    private let lastBufferFramesAtomic = Atomic<Int>(512)
+    private let lastSampleRateBits = Atomic<UInt64>(Double(48_000.0).bitPattern)
+    private let outPeakLBits = Atomic<UInt32>(0)
+    private let outPeakRBits = Atomic<UInt32>(0)
+    private let dryRMSBits = Atomic<UInt32>(0)
+    private let wetRMSBits = Atomic<UInt32>(0)
+    private let measureDryRMSBits = Atomic<UInt32>(0)
+    private let measureWetRMSBits = Atomic<UInt32>(0)
+    private let measureWetPeakBits = Atomic<UInt32>(0)
+    private let dspLoadBits = Atomic<UInt32>(0)
+    private let chRMS0Bits = Atomic<UInt32>(0)
+    private let chRMS1Bits = Atomic<UInt32>(0)
+    private let chRMS2Bits = Atomic<UInt32>(0)
+    private let chRMS3Bits = Atomic<UInt32>(0)
+    private let chRMS4Bits = Atomic<UInt32>(0)
+    private let chRMS5Bits = Atomic<UInt32>(0)
+    private let chRMS6Bits = Atomic<UInt32>(0)
+    private let chRMS7Bits = Atomic<UInt32>(0)
+    private let chRMS8Bits = Atomic<UInt32>(0)
+    private let chRMS9Bits = Atomic<UInt32>(0)
+    private let chRMS10Bits = Atomic<UInt32>(0)
+    private let chRMS11Bits = Atomic<UInt32>(0)
 
     /// Lock-free unretained pointers to Stereo Music & Atmos 7.1.4 `MIMOConvolverEngine` instances
     /// (strongly owned by `AudioPipelineCoordinator`), plus incoming slots for zero-stop 45 ms true crossfades.
@@ -116,7 +179,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Per-callback state written and read strictly on the single Core Audio IO thread.
     private var currentCallbackFrames: Int = 0
+    private var currentSampleRate: Double = 48_000.0
     private var sampleTimeCounter: Double = 0
+    private var lastLiveMultichannel: Bool = false
 
     /// Sample-rate-adaptive normalized progress values `[0, 1]` mapped through Raised-Cosine S-curve.
     private var bypassStep: Float = Float(1.0 / (48_000.0 * 0.035))
@@ -134,17 +199,38 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var nearfieldProgress: Float = 0.0
     private var multichannelProgress: Float = 0.0
     private var multichannelHoldRemaining: Int = 0
-    private var currentAtmosGain: Float = AtmosGainPreset.plus2.linearGain
+    private var currentAtmosGain: Float = AtmosGainPreset.zero.linearGain
     private var atmosGainSmoothCoeff: Float = 0.00083
+    private var currentOutputGain: Float = 1.0
+    private var outputGainStart: Float = 1.0
+    private var outputGainTargetCached: Float = 1.0
+    private var outputGainRampFrames: Int = Int(48_000.0 * 0.015)
+    private var outputGainRampRemaining: Int = 0
+    private var clipDebounceFrames: Int = Int(48_000.0 * 0.150)
+    private var clipCooldownRemaining: Int = 0
     private var masterProgress: Float = 0.0
     private var waitingForSignalOnFadeIn: Bool = false
     private var signalWaitFramesRemaining: Int = 0
+
+    /// RT-only telemetry smoothing & loudness-match state (touched ONLY when telemetry or loudness match is active).
+    private var rtChRMS: (Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    private var rtOutPeakL: Float = 0.0
+    private var rtOutPeakR: Float = 0.0
+    private var rtDryPower: Double = 0.0
+    private var rtWetPower: Double = 0.0
+    private var rtDSPLoadPercent: Float = 0.0
+    private var rtMeasureDrySumSq: Double = 0.0
+    private var rtMeasureWetSumSq: Double = 0.0
+    private var rtMeasureWetPeak: Float = 0.0
+    private var rtMeasureSamples: Int = 0
 
     /// Single-pole IIR low-pass state for side-channel BS2B crossfeed.
     private var crossfeedLPState: Float = 0.0
     private var crossfeedAlpha: Float = Float(exp(-2.0 * .pi * 700.0 / 48_000.0))
 
     init() {
+        liveMultichannelNotifier = DispatchSource.makeUserDataAddSource(queue: .main)
+
         let count = Self.maxFrames
         inLeft = .allocate(capacity: count); inLeft.initialize(repeating: 0, count: count)
         inRight = .allocate(capacity: count); inRight.initialize(repeating: 0, count: count)
@@ -185,6 +271,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     deinit {
+        if !notifierResumed {
+            liveMultichannelNotifier.resume()
+        }
+        liveMultichannelNotifier.cancel()
         pullInputBlock = nil
         auRenderBlock = nil
         discrete71Engine = nil
@@ -208,6 +298,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         ] {
             ptr.deinitialize(count: count)
             ptr.deallocate()
+        }
+    }
+
+    /// Registers a MainActor-safe notification callback invoked whenever `liveMultichannelFlag` flips.
+    func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
+        liveMultichannelNotifier.setEventHandler(handler: handler)
+        if !notifierResumed {
+            notifierResumed = true
+            liveMultichannelNotifier.resume()
         }
     }
 
@@ -265,6 +364,102 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     func setAtmosGainLinear(_ gain: Float) {
         let clamped = (gain.isFinite && gain > 0.0) ? max(0.25, min(gain, 4.0)) : 1.0
         atmosGainBits.store(clamped.bitPattern, ordering: .releasing)
+    }
+
+    /// Lock-free setter for static Wet-chain Output Gain (`1.0` = `0.0 dB` exact bit-perfect bypass).
+    func setOutputGainLinear(_ gain: Float) {
+        let clamped = (gain.isFinite && gain > 0.0) ? max(0.25, min(gain, 4.0)) : 1.0
+        let normalized: Float = abs(clamped - 1.0) < 1e-6 ? 1.0 : clamped
+        outputGainBits.store(normalized.bitPattern, ordering: .releasing)
+    }
+
+    // MARK: - Lock-Free Telemetry & Loudness Match Control
+
+    var isTelemetryEnabled: Bool {
+        get { telemetryEnabledFlag.load(ordering: .relaxed) }
+        set {
+            telemetryEnabledFlag.store(newValue, ordering: .releasing)
+            if !newValue {
+                outPeakLBits.store(0, ordering: .relaxed)
+                outPeakRBits.store(0, ordering: .relaxed)
+                dryRMSBits.store(0, ordering: .relaxed)
+                wetRMSBits.store(0, ordering: .relaxed)
+                dspLoadBits.store(0, ordering: .relaxed)
+            }
+        }
+    }
+
+    var clipCount: UInt64 {
+        clipCountAtomic.load(ordering: .relaxed)
+    }
+
+    func resetClipCount() {
+        clipCountAtomic.store(0, ordering: .relaxed)
+    }
+
+    func beginLoudnessMatchMeasurement() {
+        measureDryRMSBits.store(0, ordering: .relaxed)
+        measureWetRMSBits.store(0, ordering: .relaxed)
+        measureWetPeakBits.store(0, ordering: .relaxed)
+        loudnessMeasureResetFlag.store(true, ordering: .releasing)
+        loudnessMeasureFlag.store(true, ordering: .releasing)
+    }
+
+    /// Stops loudness measurement and returns integrated `Wet - Dry` RMS delta plus pre-softclip wet peak.
+    func finishLoudnessMatchMeasurement() -> LoudnessMatchMeasurement? {
+        loudnessMeasureFlag.store(false, ordering: .releasing)
+        let dry = Float(bitPattern: measureDryRMSBits.load(ordering: .relaxed))
+        let wet = Float(bitPattern: measureWetRMSBits.load(ordering: .relaxed))
+        let rawPeak = Float(bitPattern: measureWetPeakBits.load(ordering: .relaxed))
+        guard dry > 1e-3, wet > 1e-3 else { return nil } // > -60 dBFS
+        let delta = 20.0 * log10f(wet / dry)
+        let peakDB = 20.0 * log10f(max(rawPeak, 1e-6))
+        guard delta.isFinite, peakDB.isFinite else { return nil }
+        return LoudnessMatchMeasurement(gainDeltaDB: delta, rawWetPeakDB: peakDB)
+    }
+
+    func cancelLoudnessMatchMeasurement() {
+        loudnessMeasureFlag.store(false, ordering: .releasing)
+    }
+
+    func readTelemetrySnapshot() -> RenderTelemetrySnapshot {
+        let dry = Float(bitPattern: dryRMSBits.load(ordering: .relaxed))
+        let wet = Float(bitPattern: wetRMSBits.load(ordering: .relaxed))
+        let bypassed = bypassedFlag.load(ordering: .relaxed)
+        let gainDelta: Float?
+        if !bypassed, dry > 1e-3, wet > 1e-3 {
+            let delta = 20.0 * log10f(wet / dry)
+            gainDelta = delta.isFinite ? delta : nil
+        } else {
+            gainDelta = nil
+        }
+
+        return RenderTelemetrySnapshot(
+            isDiscreteAtmos: discreteAtmosActiveFlag.load(ordering: .relaxed),
+            isLiveMultichannel: liveMultichannelFlag.load(ordering: .relaxed),
+            isBypassed: bypassed,
+            sampleRate: Double(bitPattern: lastSampleRateBits.load(ordering: .relaxed)),
+            bufferFrames: max(1, lastBufferFramesAtomic.load(ordering: .relaxed)),
+            channelRMS: [
+                Float(bitPattern: chRMS0Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS1Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS2Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS3Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS4Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS5Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS6Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS7Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS8Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS9Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS10Bits.load(ordering: .relaxed)),
+                Float(bitPattern: chRMS11Bits.load(ordering: .relaxed))
+            ],
+            outPeakL: Float(bitPattern: outPeakLBits.load(ordering: .relaxed)),
+            outPeakR: Float(bitPattern: outPeakRBits.load(ordering: .relaxed)),
+            gainDeltaDB: gainDelta,
+            clipCount: clipCountAtomic.load(ordering: .relaxed),
+            dspLoadPercent: Float(bitPattern: dspLoadBits.load(ordering: .relaxed))
+        )
     }
 
     // MARK: - Master Fade & Zero-Stop Render Suspension Control (Lock-Free)
@@ -371,11 +566,16 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Must only be called while the Core Audio IOProc is stopped.
     func setSampleRate(_ sampleRate: Double) {
         let sr = max(8_000.0, sampleRate)
+        currentSampleRate = sr
+        lastSampleRateBits.store(sr.bitPattern, ordering: .relaxed)
         crossfeedAlpha = Float(exp(-2.0 * .pi * Self.crossfeedCutoffHz / sr))
         bypassStep = Float(1.0 / max(1.0, sr * Self.bypassFadeSeconds))
         nearfieldStep = Float(1.0 / max(1.0, sr * Self.nearfieldFadeSeconds))
         multichannelStep = Float(1.0 / max(1.0, sr * Self.multichannelFadeSeconds))
         brirCrossfadeStep = Float(1.0 / max(1.0, sr * Self.brirCrossfadeSeconds))
+        outputGainRampFrames = max(1, Int(sr * Self.outputGainRampSeconds))
+        clipDebounceFrames = max(1, Int(sr * Self.clipDebounceSeconds))
+        clipCooldownRemaining = 0
         multichannelHoldFrames = max(1, Int(sr * Self.multichannelHoldSeconds))
         masterFadeOutStep = Float(1.0 / max(1.0, sr * Self.masterFadeOutSeconds))
         masterSilentHoldFrames = max(1, Int(sr * Self.masterSilentHoldSeconds))
@@ -391,8 +591,20 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         atmosBRIRCrossfadeProgress = 0.0
         atmosGainSmoothCoeff = 1.0 - Float(exp(-1.0 / (0.025 * sr)))
         currentAtmosGain = Float(bitPattern: atmosGainBits.load(ordering: .acquiring))
+        let outGain = Float(bitPattern: outputGainBits.load(ordering: .acquiring))
+        currentOutputGain = outGain
+        outputGainStart = outGain
+        outputGainTargetCached = outGain
+        outputGainRampRemaining = 0
+        lastLiveMultichannel = initialMC
         liveMultichannelFlag.store(initialMC, ordering: .releasing)
         wetProgress = bypassedFlag.load(ordering: .relaxed) ? 0.0 : 1.0
+        rtChRMS = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        rtOutPeakL = 0.0
+        rtOutPeakR = 0.0
+        rtDryPower = 0.0
+        rtWetPower = 0.0
+        rtDSPLoadPercent = 0.0
         prepareForFadeIn(waitForSignal: false)
     }
 
@@ -411,6 +623,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         if !active {
             multichannelProgress = 0.0
             multichannelHoldRemaining = 0
+            lastLiveMultichannel = false
             liveMultichannelFlag.store(false, ordering: .releasing)
         }
     }
@@ -487,10 +700,14 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return noErr
         }
 
+        let telemetryEnabled = telemetryEnabledFlag.load(ordering: .relaxed)
+        let loudnessMeasureActive = loudnessMeasureFlag.load(ordering: .relaxed)
+        let startNsec: UInt64 = telemetryEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0
+
         let isDiscreteAtmos = discreteAtmosActiveFlag.load(ordering: .acquiring)
             && (atmosBRIRPtr.load(ordering: .acquiring) != 0 || discrete71Engine != nil)
         let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
-        let inFrames = isDiscreteAtmos ? discreteInputFrameCount(of: inBuffers) : frameCount(of: inBuffers)
+        let inFrames = isDiscreteAtmos ? discreteInputFrameCount(of: inBuffers) : stereoInputFrameCount(of: inBuffers)
         let frames = min(inFrames, outFrames, Self.maxFrames)
 
         guard frames > 0 else {
@@ -530,6 +747,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 targetIsMultichannel = false
             }
             liveMultichannelFlag.store(targetIsMultichannel, ordering: .releasing)
+            if targetIsMultichannel != lastLiveMultichannel {
+                lastLiveMultichannel = targetIsMultichannel
+                liveMultichannelNotifier.add(data: 1)
+            }
         } else {
             readStereoInput(from: inBuffers, frameCount: frames)
         }
@@ -538,9 +759,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let modeRaw = spatialModeRaw.load(ordering: .acquiring)
         let targetNearfield: Float = (modeRaw != 0) ? 1.0 : 0.0
         let needsProcessedChain = (targetWet > 0.0 || wetProgress > 0.0)
+        let wantDryReference = (targetWet < 1.0 || wetProgress < 1.0 || telemetryEnabled || loudnessMeasureActive)
 
-        if isDiscreteAtmos {
-            // Prepare Bypass dry stereo reference with smooth 30 ms S-curve Stereo <-> Atmos loudness blend.
+        if isDiscreteAtmos && wantDryReference {
+            // Prepare dry stereo reference only when Bypass/crossfade, Signal Monitor, or Match Dry Level needs it.
             prepareDiscreteBypassReference(
                 frames: frames,
                 targetIsMultichannel: targetIsMultichannel,
@@ -550,13 +772,23 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
         var renderedLeft: UnsafePointer<Float> = UnsafePointer(inLeft)
         var renderedRight: UnsafePointer<Float> = UnsafePointer(inRight)
+        var didClipInCallback = false
+        var callbackRawWetPeak: Float = 0.0
+        var callbackFilteredLFERMS: Float? = nil
+
+        let targetOutputGain = Float(bitPattern: outputGainBits.load(ordering: .acquiring))
+        if targetOutputGain != outputGainTargetCached {
+            outputGainStart = currentOutputGain
+            outputGainTargetCached = targetOutputGain
+            outputGainRampRemaining = outputGainRampFrames
+        }
 
         if needsProcessedChain {
             if isDiscreteAtmos {
                 // Stage 1 (Atmos 7.1.4 Seamless Auto Stereo <-> Multichannel Routing):
                 // - Stereo tracks (Ch 0..1 only): 0 dB Music chain (Layout + Music BRIR / Built-in)
-                // - Multichannel tracks (Atmos / 5.1 / 7.1): -2.0 dB 12ch discrete chain (Atmos BRIR / Built-in 12ch)
-                // - Seamless 30 ms Raised-Cosine S-curve crossfade with ZERO AudioDeviceStop!
+                // - Multichannel tracks (Atmos / 5.1 / 7.1): 12ch discrete chain + user Atmos Gain
+                // - Seamless 40 ms Raised-Cosine S-curve crossfade with ZERO AudioDeviceStop!
                 let targetMC: Float = targetIsMultichannel ? 1.0 : 0.0
                 let needMC = (targetMC > 0.0 || multichannelProgress > 0.0)
                 let needStereo = (targetMC < 1.0 || multichannelProgress < 1.0)
@@ -588,13 +820,14 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         }
                         musicBRIRNeedsReset = false
                     }
-                    renderMultichannelChain(
+                    callbackFilteredLFERMS = renderMultichannelChain(
                         frames: frames,
                         destLeft: spatialLeft,
-                        destRight: spatialRight
+                        destRight: spatialRight,
+                        measureLFE: telemetryEnabled
                     )
                 } else {
-                    // 30 ms Raised-Cosine S-curve crossfade between Stereo chain and Multichannel chain!
+                    // 40 ms Raised-Cosine S-curve crossfade between Stereo chain and Multichannel chain!
                     renderStereoChain(
                         srcLeft: UnsafePointer(discreteCh0),
                         srcRight: UnsafePointer(discreteCh1),
@@ -604,10 +837,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         destLeft: spatialLeft,
                         destRight: spatialRight
                     )
-                    renderMultichannelChain(
+                    callbackFilteredLFERMS = renderMultichannelChain(
                         frames: frames,
                         destLeft: altSpatialLeft,
-                        destRight: altSpatialRight
+                        destRight: altSpatialRight,
+                        measureLFE: telemetryEnabled
                     )
 
                     let mcStep = multichannelStep
@@ -683,34 +917,102 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
             sampleTimeCounter += Double(frames)
 
-            // Stage 3: Transparent Soft-Clip Safety (-0.3 dBFS) + 25 ms S-Curve Bypass Crossfade.
-            if wetProgress == targetWet && targetWet >= 1.0 {
-                for frame in 0..<frames {
-                    outLeft[frame] = softClipSample(postAULeft[frame])
-                    outRight[frame] = softClipSample(postAURight[frame])
+            // Stage 3: Static Output Gain (0.0 dB bit-perfect bypass, 15 ms ramp on change, Wet-only)
+            //          + Transparent Soft-Clip Safety (-0.3 dBFS) + 35 ms S-Curve Bypass Crossfade.
+            let isUnityOutputGain = (outputGainRampRemaining == 0 && targetOutputGain == 1.0 && currentOutputGain == 1.0)
+            let isSteadyWet = (wetProgress == targetWet && targetWet >= 1.0)
+
+            if isSteadyWet && isUnityOutputGain {
+                if loudnessMeasureActive {
+                    var rawPk: Float = 0.0
+                    for frame in 0..<frames {
+                        let rawL = postAULeft[frame]
+                        let rawR = postAURight[frame]
+                        let al = abs(rawL); let ar = abs(rawR)
+                        if al > rawPk { rawPk = al }
+                        if ar > rawPk { rawPk = ar }
+                        outLeft[frame] = softClipSample(rawL, clipped: &didClipInCallback)
+                        outRight[frame] = softClipSample(rawR, clipped: &didClipInCallback)
+                    }
+                    callbackRawWetPeak = rawPk
+                } else {
+                    for frame in 0..<frames {
+                        outLeft[frame] = softClipSample(postAULeft[frame], clipped: &didClipInCallback)
+                        outRight[frame] = softClipSample(postAURight[frame], clipped: &didClipInCallback)
+                    }
+                }
+            } else if isSteadyWet && outputGainRampRemaining == 0 {
+                let gOut = currentOutputGain
+                if loudnessMeasureActive {
+                    var rawPk: Float = 0.0
+                    for frame in 0..<frames {
+                        let rawL = postAULeft[frame] * gOut
+                        let rawR = postAURight[frame] * gOut
+                        let al = abs(rawL); let ar = abs(rawR)
+                        if al > rawPk { rawPk = al }
+                        if ar > rawPk { rawPk = ar }
+                        outLeft[frame] = softClipSample(rawL, clipped: &didClipInCallback)
+                        outRight[frame] = softClipSample(rawR, clipped: &didClipInCallback)
+                    }
+                    callbackRawWetPeak = rawPk
+                } else {
+                    for frame in 0..<frames {
+                        outLeft[frame] = softClipSample(postAULeft[frame] * gOut, clipped: &didClipInCallback)
+                        outRight[frame] = softClipSample(postAURight[frame] * gOut, clipped: &didClipInCallback)
+                    }
                 }
             } else {
                 let bStep = bypassStep
                 var wProg = wetProgress
+                var rem = outputGainRampRemaining
+                let totalRamp = Float(outputGainRampFrames)
+                let startG = outputGainStart
+                let targetG = targetOutputGain
+                var gOut = currentOutputGain
+                var rawPk: Float = 0.0
+
                 for frame in 0..<frames {
-                    let gWet: Float
-                    if wProg == targetWet {
-                        gWet = targetWet
-                    } else {
-                        if wProg < targetWet {
-                            wProg = min(1.0, wProg + bStep)
-                        } else {
-                            wProg = max(0.0, wProg - bStep)
-                        }
-                        gWet = Self.raisedCosine(wProg)
+                    if rem > 0 {
+                        rem -= 1
+                        let t = 1.0 - (Float(rem) / totalRamp)
+                        gOut = startG + (targetG - startG) * t
+                        if rem == 0 { gOut = targetG }
                     }
-                    let gDry = 1.0 - gWet
-                    let wetL = softClipSample(postAULeft[frame])
-                    let wetR = softClipSample(postAURight[frame])
-                    outLeft[frame] = inLeft[frame] * gDry + wetL * gWet
-                    outRight[frame] = inRight[frame] * gDry + wetR * gWet
+
+                    let rawWetL = (gOut == 1.0) ? postAULeft[frame] : (postAULeft[frame] * gOut)
+                    let rawWetR = (gOut == 1.0) ? postAURight[frame] : (postAURight[frame] * gOut)
+                    if loudnessMeasureActive {
+                        let al = abs(rawWetL); let ar = abs(rawWetR)
+                        if al > rawPk { rawPk = al }
+                        if ar > rawPk { rawPk = ar }
+                    }
+                    let wetL = softClipSample(rawWetL, clipped: &didClipInCallback)
+                    let wetR = softClipSample(rawWetR, clipped: &didClipInCallback)
+
+                    if isSteadyWet {
+                        outLeft[frame] = wetL
+                        outRight[frame] = wetR
+                    } else {
+                        let gWet: Float
+                        if wProg == targetWet {
+                            gWet = targetWet
+                        } else {
+                            if wProg < targetWet {
+                                wProg = min(1.0, wProg + bStep)
+                            } else {
+                                wProg = max(0.0, wProg - bStep)
+                            }
+                            gWet = Self.raisedCosine(wProg)
+                        }
+                        let gDry = 1.0 - gWet
+                        outLeft[frame] = inLeft[frame] * gDry + wetL * gWet
+                        outRight[frame] = inRight[frame] * gDry + wetR * gWet
+                    }
                 }
                 wetProgress = wProg
+                outputGainRampRemaining = rem
+                currentOutputGain = gOut
+                callbackRawWetPeak = rawPk
             }
 
             renderedLeft = UnsafePointer(outLeft)
@@ -719,13 +1021,25 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             wetProgress = 0.0
             crossfeedLPState = 0.0
             nearfieldProgress = targetNearfield
+            currentOutputGain = targetOutputGain
+            outputGainStart = targetOutputGain
+            outputGainTargetCached = targetOutputGain
+            outputGainRampRemaining = 0
             if modeRaw != 2 && modeRaw != 3 {
                 surroundFadedOutFlag.store(true, ordering: .releasing)
             }
             sampleTimeCounter += Double(frames)
         }
 
-        // Stage 4: Master Output Raised-Cosine S-Curve Envelope (25 ms fade-out / 45 ms signal-triggered fade-in).
+        if didClipInCallback && clipCooldownRemaining <= 0 {
+            clipCountAtomic.wrappingAdd(1, ordering: .relaxed)
+            clipCooldownRemaining = clipDebounceFrames
+        }
+        if clipCooldownRemaining > 0 {
+            clipCooldownRemaining = max(0, clipCooldownRemaining - frames)
+        }
+
+        // Stage 4: Master Output Raised-Cosine S-Curve Envelope (35 ms fade-out / 45 ms signal-triggered fade-in).
         let targetMaster: Float = masterMuted ? 0.0 : 1.0
         if masterMuted {
             waitingForSignalOnFadeIn = false
@@ -784,7 +1098,169 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             processedFrames: frames,
             totalOutputFrames: outFrames
         )
+
+        // Optional Zero-Idle-Cost RT Telemetry & Loudness Match Update (strictly skipped when closed/inactive).
+        if telemetryEnabled || loudnessMeasureActive {
+            updateTelemetry(
+                frames: frames,
+                isDiscreteAtmos: isDiscreteAtmos,
+                isSteadyWet: (targetWet >= 1.0 && wetProgress >= 1.0),
+                renderedLeft: renderedLeft,
+                renderedRight: renderedRight,
+                callbackRawWetPeak: callbackRawWetPeak,
+                filteredLFERMS: callbackFilteredLFERMS,
+                telemetryEnabled: telemetryEnabled,
+                loudnessMeasureActive: loudnessMeasureActive,
+                startNsec: startNsec
+            )
+        }
+
         return noErr
+    }
+
+    // MARK: - Telemetry & Loudness Match (RT-Safe, Only Executed When Active)
+
+    @inline(__always)
+    private func updateTelemetry(
+        frames: Int,
+        isDiscreteAtmos: Bool,
+        isSteadyWet: Bool,
+        renderedLeft: UnsafePointer<Float>,
+        renderedRight: UnsafePointer<Float>,
+        callbackRawWetPeak: Float,
+        filteredLFERMS: Float?,
+        telemetryEnabled: Bool,
+        loudnessMeasureActive: Bool,
+        startNsec: UInt64
+    ) {
+        let invFrames = 1.0 / Double(frames)
+        let blockSec = Double(frames) / max(8_000.0, currentSampleRate)
+
+        var drySq = 0.0
+        var wetSq = 0.0
+        var peakL: Float = 0.0
+        var peakR: Float = 0.0
+
+        for frame in 0..<frames {
+            let dl = Double(inLeft[frame])
+            let dr = Double(inRight[frame])
+            drySq += dl * dl + dr * dr
+
+            let wl = renderedLeft[frame]
+            let wr = renderedRight[frame]
+            let dwl = Double(wl)
+            let dwr = Double(wr)
+            wetSq += dwl * dwl + dwr * dwr
+
+            let al = abs(wl)
+            let ar = abs(wr)
+            if al > peakL { peakL = al }
+            if ar > peakR { peakR = ar }
+        }
+
+        if loudnessMeasureActive {
+            if loudnessMeasureResetFlag.exchange(false, ordering: .acquiring) {
+                rtMeasureDrySumSq = 0.0
+                rtMeasureWetSumSq = 0.0
+                rtMeasureWetPeak = 0.0
+                rtMeasureSamples = 0
+            }
+            if isSteadyWet {
+                rtMeasureDrySumSq += drySq
+                rtMeasureWetSumSq += wetSq
+                if callbackRawWetPeak > rtMeasureWetPeak {
+                    rtMeasureWetPeak = callbackRawWetPeak
+                }
+                rtMeasureSamples += frames * 2
+                if rtMeasureSamples > 0 {
+                    let mDry = Float(sqrt(rtMeasureDrySumSq / Double(rtMeasureSamples)))
+                    let mWet = Float(sqrt(rtMeasureWetSumSq / Double(rtMeasureSamples)))
+                    measureDryRMSBits.store(mDry.bitPattern, ordering: .relaxed)
+                    measureWetRMSBits.store(mWet.bitPattern, ordering: .relaxed)
+                    measureWetPeakBits.store(rtMeasureWetPeak.bitPattern, ordering: .relaxed)
+                }
+            }
+        }
+
+        guard telemetryEnabled else { return }
+
+        lastBufferFramesAtomic.store(frames, ordering: .relaxed)
+
+        // Smooth output peak with instant attack and ~110 ms release so 20 Hz UI never misses transients.
+        let peakDecay = Float(exp(-blockSec / 0.110))
+        rtOutPeakL = max(peakL, rtOutPeakL * peakDecay)
+        rtOutPeakR = max(peakR, rtOutPeakR * peakDecay)
+        outPeakLBits.store(rtOutPeakL.bitPattern, ordering: .relaxed)
+        outPeakRBits.store(rtOutPeakR.bitPattern, ordering: .relaxed)
+
+        // Short-term (~0.8 s) Wet/Dry RMS for live Gain Delta display.
+        let powerAlpha = 1.0 - exp(-blockSec / 0.80)
+        let dryMeanSq = drySq * (0.5 * invFrames)
+        let wetMeanSq = wetSq * (0.5 * invFrames)
+        rtDryPower += powerAlpha * (dryMeanSq - rtDryPower)
+        rtWetPower += powerAlpha * (wetMeanSq - rtWetPower)
+        let smoothDryRMS = Float(sqrt(max(0.0, rtDryPower)))
+        let smoothWetRMS = Float(sqrt(max(0.0, rtWetPower)))
+        dryRMSBits.store(smoothDryRMS.bitPattern, ordering: .relaxed)
+        wetRMSBits.store(smoothWetRMS.bitPattern, ordering: .relaxed)
+
+        // Per-channel RMS for Spatial Stage Monitor (LFE reflects post-120 Hz Butterworth LPF energy when active).
+        let chDecay = Float(exp(-blockSec / 0.120))
+        @inline(__always)
+        func measureRMS(_ ptr: UnsafePointer<Float>, prev: Float) -> Float {
+            var sumSq: Float = 0.0
+            for i in 0..<frames {
+                let v = ptr[i]
+                sumSq += v * v
+            }
+            let rms = sqrtf(sumSq * Float(invFrames))
+            return max(rms, prev * chDecay)
+        }
+
+        if isDiscreteAtmos {
+            rtChRMS.0 = measureRMS(UnsafePointer(discreteCh0), prev: rtChRMS.0)
+            rtChRMS.1 = measureRMS(UnsafePointer(discreteCh1), prev: rtChRMS.1)
+            rtChRMS.2 = measureRMS(UnsafePointer(discreteCh2), prev: rtChRMS.2)
+            if let postLPFLFE = filteredLFERMS {
+                rtChRMS.3 = max(postLPFLFE, rtChRMS.3 * chDecay)
+            } else {
+                rtChRMS.3 = measureRMS(UnsafePointer(discreteCh3), prev: rtChRMS.3)
+            }
+            rtChRMS.4 = measureRMS(UnsafePointer(discreteCh4), prev: rtChRMS.4)
+            rtChRMS.5 = measureRMS(UnsafePointer(discreteCh5), prev: rtChRMS.5)
+            rtChRMS.6 = measureRMS(UnsafePointer(discreteCh6), prev: rtChRMS.6)
+            rtChRMS.7 = measureRMS(UnsafePointer(discreteCh7), prev: rtChRMS.7)
+            rtChRMS.8 = measureRMS(UnsafePointer(discreteCh8), prev: rtChRMS.8)
+            rtChRMS.9 = measureRMS(UnsafePointer(discreteCh9), prev: rtChRMS.9)
+            rtChRMS.10 = measureRMS(UnsafePointer(discreteCh10), prev: rtChRMS.10)
+            rtChRMS.11 = measureRMS(UnsafePointer(discreteCh11), prev: rtChRMS.11)
+        } else {
+            rtChRMS.0 = measureRMS(UnsafePointer(inLeft), prev: rtChRMS.0)
+            rtChRMS.1 = measureRMS(UnsafePointer(inRight), prev: rtChRMS.1)
+            rtChRMS.2 = 0; rtChRMS.3 = 0; rtChRMS.4 = 0; rtChRMS.5 = 0
+            rtChRMS.6 = 0; rtChRMS.7 = 0; rtChRMS.8 = 0; rtChRMS.9 = 0
+            rtChRMS.10 = 0; rtChRMS.11 = 0
+        }
+
+        chRMS0Bits.store(rtChRMS.0.bitPattern, ordering: .relaxed)
+        chRMS1Bits.store(rtChRMS.1.bitPattern, ordering: .relaxed)
+        chRMS2Bits.store(rtChRMS.2.bitPattern, ordering: .relaxed)
+        chRMS3Bits.store(rtChRMS.3.bitPattern, ordering: .relaxed)
+        chRMS4Bits.store(rtChRMS.4.bitPattern, ordering: .relaxed)
+        chRMS5Bits.store(rtChRMS.5.bitPattern, ordering: .relaxed)
+        chRMS6Bits.store(rtChRMS.6.bitPattern, ordering: .relaxed)
+        chRMS7Bits.store(rtChRMS.7.bitPattern, ordering: .relaxed)
+        chRMS8Bits.store(rtChRMS.8.bitPattern, ordering: .relaxed)
+        chRMS9Bits.store(rtChRMS.9.bitPattern, ordering: .relaxed)
+        chRMS10Bits.store(rtChRMS.10.bitPattern, ordering: .relaxed)
+        chRMS11Bits.store(rtChRMS.11.bitPattern, ordering: .relaxed)
+
+        let endNsec = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let elapsedNsec = Double(endNsec &- startNsec)
+        let budgetNsec = max(1.0, blockSec * 1_000_000_000.0)
+        let instantLoad = Float((elapsedNsec / budgetNsec) * 100.0)
+        rtDSPLoadPercent += 0.15 * (instantLoad - rtDSPLoadPercent)
+        dspLoadBits.store(rtDSPLoadPercent.bitPattern, ordering: .relaxed)
     }
 
     // MARK: - Stage 1 Sub-Chains (RT-Safe)
@@ -793,15 +1269,18 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private func renderMultichannelChain(
         frames: Int,
         destLeft: UnsafeMutablePointer<Float>,
-        destRight: UnsafeMutablePointer<Float>
-    ) {
-        let activeBits = atmosBRIRPtr.load(ordering: .acquiring)
+        destRight: UnsafeMutablePointer<Float>,
+        measureLFE: Bool = false
+    ) -> Float? {
+        // Load incoming BEFORE active to pair lock-free with commitAtmosBRIRCrossfade (which writes active then clears incoming).
         let incomingBits = incomingAtmosBRIRPtr.load(ordering: .acquiring)
+        let activeBits = atmosBRIRPtr.load(ordering: .acquiring)
+        var filteredLFERMS: Float? = nil
 
         if activeBits != 0, let activeOpaque = UnsafeRawPointer(bitPattern: activeBits) {
             let activeBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(activeOpaque).takeUnretainedValue()
 
-            if incomingBits != 0, let incomingOpaque = UnsafeRawPointer(bitPattern: incomingBits) {
+            if incomingBits != 0, incomingBits != activeBits, let incomingOpaque = UnsafeRawPointer(bitPattern: incomingBits) {
                 let incomingBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(incomingOpaque).takeUnretainedValue()
                 if atmosBRIRCrossfadeProgress >= 1.0 {
                     incomingBRIR.renderAtmos714(
@@ -819,8 +1298,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         chTrr: UnsafePointer(discreteCh11),
                         frames: frames,
                         destLeft: destLeft,
-                        destRight: destRight
+                        destRight: destRight,
+                        measureLFE: measureLFE
                     )
+                    if measureLFE { filteredLFERMS = incomingBRIR.lastFilteredLFERMS }
                     atmosBRIRSwapDoneFlag.store(true, ordering: .releasing)
                 } else {
                     activeBRIR.renderAtmos714(
@@ -838,8 +1319,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         chTrr: UnsafePointer(discreteCh11),
                         frames: frames,
                         destLeft: destLeft,
-                        destRight: destRight
+                        destRight: destRight,
+                        measureLFE: measureLFE
                     )
+                    if measureLFE { filteredLFERMS = activeBRIR.lastFilteredLFERMS }
                     incomingBRIR.renderAtmos714(
                         chL: UnsafePointer(discreteCh0),
                         chR: UnsafePointer(discreteCh1),
@@ -855,7 +1338,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         chTrr: UnsafePointer(discreteCh11),
                         frames: frames,
                         destLeft: xfadeLeft,
-                        destRight: xfadeRight
+                        destRight: xfadeRight,
+                        measureLFE: false
                     )
                     let step = brirCrossfadeStep
                     var prog = atmosBRIRCrossfadeProgress
@@ -888,8 +1372,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     chTrr: UnsafePointer(discreteCh11),
                     frames: frames,
                     destLeft: destLeft,
-                    destRight: destRight
+                    destRight: destRight,
+                    measureLFE: measureLFE
                 )
+                if measureLFE { filteredLFERMS = activeBRIR.lastFilteredLFERMS }
             }
             atmosBRIRNeedsReset = true
         } else if let d71 = discrete71Engine {
@@ -908,14 +1394,16 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 chTrr: UnsafePointer(discreteCh11),
                 frames: frames,
                 destLeft: destLeft,
-                destRight: destRight
+                destRight: destRight,
+                measureLFE: measureLFE
             )
+            if measureLFE { filteredLFERMS = d71.lastFilteredLFERMS }
         } else {
             destLeft.update(from: discreteCh0, count: frames)
             destRight.update(from: discreteCh1, count: frames)
         }
 
-        // Apply lock-free smoothed Atmos Gain (-3..+8 dB) uniformly to Built-in 12ch and Custom BRIR 12ch.
+        // Apply lock-free smoothed Atmos Pre-EQ balance (-6..+4 dB, default 0 dB) uniformly to Built-in 12ch and Custom BRIR 12ch.
         let targetGain = Float(bitPattern: atmosGainBits.load(ordering: .acquiring))
         if currentAtmosGain == targetGain {
             if abs(targetGain - 1.0) > 1e-5 {
@@ -935,6 +1423,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             if abs(targetGain - g) < 1e-4 { g = targetGain }
             currentAtmosGain = g
         }
+
+        return filteredLFERMS
     }
 
     @inline(__always)
@@ -947,15 +1437,16 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         destLeft: UnsafeMutablePointer<Float>,
         destRight: UnsafeMutablePointer<Float>
     ) {
+        // Load incoming BEFORE active to pair lock-free with commitMusicBRIRCrossfade (which writes active then clears incoming).
+        let incomingBits = incomingMusicBRIRPtr.load(ordering: .acquiring)
         let activeBits = musicBRIRPtr.load(ordering: .acquiring)
         if activeBits != 0, let activeOpaque = UnsafeRawPointer(bitPattern: activeBits) {
             let activeBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(activeOpaque).takeUnretainedValue()
-            let incomingBits = incomingMusicBRIRPtr.load(ordering: .acquiring)
             let wide = wideEnvelopmentFlag.load(ordering: .relaxed)
             let centerFocus = centerFocusFlag.load(ordering: .relaxed)
 
             if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
-                if incomingBits != 0, let incomingOpaque = UnsafeRawPointer(bitPattern: incomingBits) {
+                if incomingBits != 0, incomingBits != activeBits, let incomingOpaque = UnsafeRawPointer(bitPattern: incomingBits) {
                     let incomingBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(incomingOpaque).takeUnretainedValue()
                     if musicBRIRCrossfadeProgress >= 1.0 {
                         incomingBRIR.renderStereo(
@@ -1052,7 +1543,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return
         }
 
-        // Built-in Stereo: Front BS2B Nearfield (0.000 dB flat mono/bass, 30 ms S-curve).
+        // Built-in Stereo: Front BS2B Nearfield (0.000 dB flat mono/bass, 40 ms S-curve).
         if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
             let alpha = crossfeedAlpha
             let oneMinusAlpha = 1.0 - alpha
@@ -1081,7 +1572,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 destLeft[frame] = l - delta
                 destRight[frame] = r + delta
             }
-            crossfeedLPState = abs(lpState) < 1e-20 ? 0.0 : lpState
+            crossfeedLPState = (abs(lpState) >= 1e-20) ? lpState : 0.0
             nearfieldProgress = nfProg
         } else {
             crossfeedLPState = 0.0
@@ -1125,18 +1616,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return
         }
 
-        let targetGain = Float(bitPattern: atmosGainBits.load(ordering: .acquiring))
-        let gCoeff = atmosGainSmoothCoeff
-        var gAtmos = advanceProgress ? currentAtmosGain : targetGain
+        // Pure 0 dB ITU dry downmix reference (never scaled by Atmos Gain so Bypass & Gain Delta remain truthful).
         let kBed: Float = 0.70710678
         let kHeight: Float = 0.5
 
         if multichannelProgress >= 1.0 && targetMC >= 1.0 {
             for frame in 0..<frames {
-                if advanceProgress && gAtmos != targetGain {
-                    gAtmos += gCoeff * (targetGain - gAtmos)
-                    if abs(targetGain - gAtmos) < 1e-4 { gAtmos = targetGain }
-                }
                 let c0 = discreteCh0[frame]
                 let c1 = discreteCh1[frame]
                 let c2 = discreteCh2[frame]
@@ -1148,16 +1633,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 let c9 = discreteCh9[frame]
                 let c10 = discreteCh10[frame]
                 let c11 = discreteCh11[frame]
-                inLeft[frame] = (c0 + (c2 + c4 + c6) * kBed + (c8 + c10) * kHeight) * gAtmos
-                inRight[frame] = (c1 + (c2 + c5 + c7) * kBed + (c9 + c11) * kHeight) * gAtmos
-            }
-            if advanceProgress {
-                currentAtmosGain = gAtmos
+                inLeft[frame] = c0 + (c2 + c4 + c6) * kBed + (c8 + c10) * kHeight
+                inRight[frame] = c1 + (c2 + c5 + c7) * kBed + (c9 + c11) * kHeight
             }
             return
         }
 
-        // Smooth 30 ms Raised-Cosine S-curve transition between 0 dB Stereo dry and Atmos ITU dry.
+        // Smooth 40 ms Raised-Cosine S-curve transition between 0 dB Stereo dry and 0 dB Atmos ITU dry.
         let mcStep = multichannelStep
         var mcProg = multichannelProgress
         for frame in 0..<frames {
@@ -1165,10 +1647,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 mcProg = min(1.0, mcProg + mcStep)
             } else if mcProg > targetMC {
                 mcProg = max(0.0, mcProg - mcStep)
-            }
-            if advanceProgress && gAtmos != targetGain {
-                gAtmos += gCoeff * (targetGain - gAtmos)
-                if abs(targetGain - gAtmos) < 1e-4 { gAtmos = targetGain }
             }
             let gMC = Self.raisedCosine(mcProg)
             let gStereo = 1.0 - gMC
@@ -1184,15 +1662,14 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             let c9 = discreteCh9[frame]
             let c10 = discreteCh10[frame]
             let c11 = discreteCh11[frame]
-            let ituL = (c0 + (c2 + c4 + c6) * kBed + (c8 + c10) * kHeight) * gAtmos
-            let ituR = (c1 + (c2 + c5 + c7) * kBed + (c9 + c11) * kHeight) * gAtmos
+            let ituL = c0 + (c2 + c4 + c6) * kBed + (c8 + c10) * kHeight
+            let ituR = c1 + (c2 + c5 + c7) * kBed + (c9 + c11) * kHeight
 
             inLeft[frame] = c0 * gStereo + ituL * gMC
             inRight[frame] = c1 * gStereo + ituR * gMC
         }
         if advanceProgress {
             multichannelProgress = mcProg
-            currentAtmosGain = gAtmos
         }
     }
 
@@ -1202,13 +1679,18 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     /// 100% transparent for all samples within [-0.966, +0.966] (-0.3 dBFS).
-    /// Smoothly saturates peaks above threshold to prevent harsh digital hard clipping.
+    /// Smoothly saturates peaks above threshold to prevent harsh digital hard clipping,
+    /// while flagging overload only when unclipped peaks reach >= 0.995 (~0 dBFS).
     @inline(__always)
-    private func softClipSample(_ x: Float) -> Float {
+    private func softClipSample(_ x: Float, clipped: inout Bool) -> Float {
+        guard x.isFinite else { return 0.0 }
         let t = Self.safetyThreshold
         let ax = abs(x)
         if ax <= t {
             return x
+        }
+        if ax >= Self.clipOverloadThreshold {
+            clipped = true
         }
         let headroom = 1.0 - t
         let shaped = t + headroom * tanhf((ax - t) / headroom)
@@ -1293,6 +1775,18 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let bytesPerFrame = Int(first.mNumberChannels) * MemoryLayout<Float>.size
         guard bytesPerFrame > 0 else { return 0 }
         return Int(first.mDataByteSize) / bytesPerFrame
+    }
+
+    /// Computes frame count for the stereo Process Tap stream at the tail of the Aggregate input list
+    /// (so a combo USB DAC/headset microphone occupying buffer 0 is never mistaken for the Tap).
+    @inline(__always)
+    private func stereoInputFrameCount(of buffers: UnsafeMutableAudioBufferListPointer) -> Int {
+        guard let last = buffers.last, last.mData != nil, last.mNumberChannels > 0 else {
+            return 0
+        }
+        let bytesPerFrame = Int(last.mNumberChannels) * MemoryLayout<Float>.size
+        guard bytesPerFrame > 0 else { return 0 }
+        return Int(last.mDataByteSize) / bytesPerFrame
     }
 
     @inline(__always)
@@ -1438,13 +1932,16 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         return false
     }
 
+    /// Reads stereo audio from the Process Tap at the tail of the Aggregate input buffer list,
+    /// bypassing any leading hardware microphone stream exposed by combo USB DACs or headsets.
     @inline(__always)
     private func readStereoInput(from buffers: UnsafeMutableAudioBufferListPointer, frameCount: Int) {
-        if buffers.count >= 2,
-           let lData = buffers[0].mData,
-           let rData = buffers[1].mData,
-           buffers[0].mNumberChannels == 1,
-           buffers[1].mNumberChannels == 1
+        let count = buffers.count
+        if count >= 2,
+           buffers[count - 2].mNumberChannels == 1,
+           buffers[count - 1].mNumberChannels == 1,
+           let lData = buffers[count - 2].mData,
+           let rData = buffers[count - 1].mData
         {
             let srcL = lData.assumingMemoryBound(to: Float.self)
             let srcR = rData.assumingMemoryBound(to: Float.self)
@@ -1453,8 +1950,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return
         }
 
-        if let first = buffers.first, let data = first.mData {
-            let channels = Int(first.mNumberChannels)
+        if let last = buffers.last, let data = last.mData {
+            let channels = Int(last.mNumberChannels)
             let src = data.assumingMemoryBound(to: Float.self)
             if channels >= 2 {
                 var idx = 0

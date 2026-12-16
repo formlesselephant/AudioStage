@@ -627,38 +627,51 @@ final class BRIRLibrary: @unchecked Sendable {
             inBuf.frameLength = AVAudioFrameCount(samples.count)
             inBuf.floatChannelData![0].update(from: samples, count: samples.count)
 
-            let estOut = Int(ceil(Double(samples.count) * outRate / inRate)) + 128
-            guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: AVAudioFrameCount(estOut)) else {
+            let chunkCap = max(512, min(4096, Int(ceil(Double(samples.count) * outRate / inRate)) + 128))
+            guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: AVAudioFrameCount(chunkCap)) else {
                 throw BRIRLibraryError.resampleFailed("Unable to allocate resample output buffer")
-            }
-
-            var provided = false
-            var convError: NSError?
-            _ = converter.convert(to: outBuf, error: &convError) { _, outStatus in
-                if provided {
-                    outStatus.pointee = .endOfStream
-                    return nil
-                }
-                provided = true
-                outStatus.pointee = .haveData
-                return inBuf
-            }
-
-            if let convError {
-                throw BRIRLibraryError.resampleFailed(convError.localizedDescription)
-            }
-
-            let count = Int(outBuf.frameLength)
-            guard count > 0, let dstPtr = outBuf.floatChannelData?[0] else {
-                throw BRIRLibraryError.resampleFailed("Resampler produced 0 frames")
             }
 
             // Multiply by inRate / outRate so the discrete impulse integral (convolution gain) is 100% invariant.
             let gainScale = Float(inRate / outRate)
-            output = [Float](repeating: 0, count: count)
-            for i in 0..<count {
-                let v = dstPtr[i] * gainScale
-                output[i] = v.isFinite ? v : 0.0
+            let estTotal = Int(ceil(Double(samples.count) * outRate / inRate)) + 128
+            let hardCap = max(maxFrames + 256, estTotal + 256)
+            output = []
+            output.reserveCapacity(min(estTotal, hardCap))
+
+            var provided = false
+            while output.count < hardCap {
+                outBuf.frameLength = 0
+                var convError: NSError?
+                let status = converter.convert(to: outBuf, error: &convError) { _, outStatus in
+                    if provided {
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                    provided = true
+                    outStatus.pointee = .haveData
+                    return inBuf
+                }
+
+                if let convError {
+                    throw BRIRLibraryError.resampleFailed(convError.localizedDescription)
+                }
+
+                let count = Int(outBuf.frameLength)
+                if count > 0, let dstPtr = outBuf.floatChannelData?[0] {
+                    for i in 0..<count {
+                        let v = dstPtr[i] * gainScale
+                        output.append(v.isFinite ? v : 0.0)
+                    }
+                }
+
+                if status == .endOfStream || status == .error || count == 0 {
+                    break
+                }
+            }
+
+            guard !output.isEmpty else {
+                throw BRIRLibraryError.resampleFailed("Resampler produced 0 frames")
             }
         }
 

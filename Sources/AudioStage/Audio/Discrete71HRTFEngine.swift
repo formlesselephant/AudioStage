@@ -7,7 +7,7 @@ import Foundation
 /// - Ch 4 (LFE): 120 Hz 2nd-order Butterworth LPF summed equally to L/R (never passed through HRTF)
 /// - Ch 5–8 (Ls/Rs @ ±105°, Rls/Rrs @ ±145°, 0° elevation) & Ch 9–12 (Vhl/Vhr @ ±45°, Ltr/Rtr @ ±135°, +45° elevation):
 ///     8 independent mono buses rendered via Apple `AUSpatialMixer` (`HRTFHQ`, +3.0 dB ITU power calibration)
-/// - Master cinema headroom trim: -4.5 dB (0.59566) to keep multichannel scenes linear before soft-clipping.
+/// - Master gain: unity internal output (`1.0`); user-adjustable Atmos Gain (-3..+8 dB) is applied smoothly in `RealtimeRenderEngine`.
 ///
 /// Strictly zero heap allocations, zero locks, zero ObjC dispatch, and zero logging inside `render`.
 final class Discrete71HRTFEngine: @unchecked Sendable {
@@ -64,6 +64,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
     private var lfeA2: Float = 0.0
     private var lfeZ1: Float = 0.0
     private var lfeZ2: Float = 0.0
+    private(set) var lastFilteredLFERMS: Float = 0.0
 
     init(sampleRate: Double, maxFrames: Int = RealtimeRenderEngine.maxFrames) throws {
         self.maxFrames = maxFrames
@@ -132,6 +133,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         bs2bLPState = 0.0
         lfeZ1 = 0.0
         lfeZ2 = 0.0
+        lastFilteredLFERMS = 0.0
         sampleTimeCounter = 0.0
         if let unit = audioUnit {
             _ = AudioUnitReset(unit, kAudioUnitScope_Global, 0)
@@ -154,7 +156,8 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         chTrr: UnsafePointer<Float>,
         frames: Int,
         destLeft: UnsafeMutablePointer<Float>,
-        destRight: UnsafeMutablePointer<Float>
+        destRight: UnsafeMutablePointer<Float>,
+        measureLFE: Bool = false
     ) {
         let count = min(frames, maxFrames)
         guard count > 0 else { return }
@@ -180,6 +183,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         var z1 = lfeZ1
         var z2 = lfeZ2
 
+        var lfeSq: Float = 0.0
         for frame in 0..<count {
             let l = chL[frame]
             let r = chR[frame]
@@ -194,15 +198,21 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
             let lfeFiltered = b0 * lfe + z1
             z1 = b1 * lfe - a1 * lfeFiltered + z2
             z2 = b2 * lfe - a2 * lfeFiltered
+            if measureLFE {
+                lfeSq += lfeFiltered * lfeFiltered
+            }
 
             let monoAdd = c * cScale + lfeFiltered * lfeGain
             destLeft[frame] = fl + monoAdd
             destRight[frame] = fr + monoAdd
         }
+        if measureLFE {
+            lastFilteredLFERMS = sqrtf(lfeSq / Float(count))
+        }
 
-        bs2bLPState = abs(lp) < 1e-20 ? 0.0 : lp
-        lfeZ1 = abs(z1) < 1e-20 ? 0.0 : z1
-        lfeZ2 = abs(z2) < 1e-20 ? 0.0 : z2
+        bs2bLPState = (abs(lp) >= 1e-20) ? lp : 0.0
+        lfeZ1 = (abs(z1) >= 1e-20) ? z1 : 0.0
+        lfeZ2 = (abs(z2) >= 1e-20) ? z2 : 0.0
 
         var hrtfValid = false
         if let unit = audioUnit {

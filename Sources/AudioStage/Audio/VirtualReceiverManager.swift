@@ -21,10 +21,77 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 final class VirtualReceiverManager {
     static let preferredBlackHole16UID = "BlackHole16ch_UID"
 
-    private let listenerQueue = DispatchQueue(label: "io.github.formlesselephant.AudioStage.virtualVolume")
-    private var monitoredVirtualID: AudioDeviceID = kAudioObjectUnknown
-    private var volumeListenerBlock: AudioObjectPropertyListenerBlock?
-    private var muteListenerBlock: AudioObjectPropertyListenerBlock?
+    private final class ListenerRegistry: @unchecked Sendable {
+        let queue = DispatchQueue(label: "io.github.formlesselephant.AudioStage.virtualVolume")
+        private let lock = NSLock()
+        private var deviceID: AudioDeviceID = kAudioObjectUnknown
+        private var registrations: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+
+        deinit {
+            removeAll()
+        }
+
+        var monitoredDeviceID: AudioDeviceID {
+            lock.lock()
+            defer { lock.unlock() }
+            return deviceID
+        }
+
+        func attach(to virtualID: AudioDeviceID, block: @escaping AudioObjectPropertyListenerBlock) {
+            lock.lock()
+            if deviceID == virtualID && !registrations.isEmpty {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+
+            removeAll()
+
+            let elements: [AudioObjectPropertyElement] = [kAudioObjectPropertyElementMain, 1, 2]
+            let selectors: [AudioObjectPropertySelector] = [
+                kAudioDevicePropertyVolumeScalar,
+                kAudioDevicePropertyMute
+            ]
+            var added: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+            for selector in selectors {
+                for element in elements {
+                    var addr = AudioObjectPropertyAddress(
+                        mSelector: selector,
+                        mScope: kAudioObjectPropertyScopeOutput,
+                        mElement: element
+                    )
+                    if AudioObjectHasProperty(virtualID, &addr) {
+                        let status = AudioObjectAddPropertyListenerBlock(virtualID, &addr, queue, block)
+                        if status == noErr {
+                            added.append((addr, block))
+                        }
+                    }
+                }
+            }
+
+            lock.lock()
+            deviceID = virtualID
+            registrations = added
+            lock.unlock()
+        }
+
+        func removeAll() {
+            lock.lock()
+            let currentID = deviceID
+            let currentRegs = registrations
+            deviceID = kAudioObjectUnknown
+            registrations.removeAll()
+            lock.unlock()
+
+            guard currentID != kAudioObjectUnknown else { return }
+            for (addr, block) in currentRegs {
+                var mutableAddr = addr
+                _ = AudioObjectRemovePropertyListenerBlock(currentID, &mutableAddr, queue, block)
+            }
+        }
+    }
+
+    private let listenerRegistry = ListenerRegistry()
     private var physicalHasVolumeControl: Bool = false
 
     private(set) var isEngaged: Bool = false
@@ -36,7 +103,7 @@ final class VirtualReceiverManager {
     private(set) var engagedVirtualDevice: VirtualReceiverDevice?
 
     deinit {
-        // Best-effort cleanup if listeners are still attached
+        listenerRegistry.removeAll()
     }
 
     /// Detects an installed >=12-channel BlackHole virtual audio device (`BlackHole 16ch` preferred).
@@ -257,69 +324,37 @@ final class VirtualReceiverManager {
     // MARK: - Live Volume & Mute Mirroring
 
     private func handleVirtualVolumeOrMuteChanged() {
-        guard isEngaged, monitoredVirtualID != kAudioObjectUnknown else { return }
+        let bhID = listenerRegistry.monitoredDeviceID
+        guard isEngaged, bhID != kAudioObjectUnknown else { return }
 
-        let bhID = monitoredVirtualID
         let scalar = CoreAudioHelpers.getOutputVolumeScalar(bhID) ?? 1.0
         let muted = CoreAudioHelpers.getOutputMute(bhID) ?? false
 
-        if physicalHasVolumeControl, savedPhysicalOutputID != kAudioObjectUnknown {
-            CoreAudioHelpers.setOutputVolumeScalar(scalar, on: savedPhysicalOutputID)
-            CoreAudioHelpers.setOutputMute(muted, on: savedPhysicalOutputID)
+        // Re-resolve physical AudioDeviceID via UID if Core Audio reassigned it after reconnect.
+        var targetPhysicalID = savedPhysicalOutputID
+        if targetPhysicalID == kAudioObjectUnknown || (try? CoreAudioHelpers.getDeviceUID(targetPhysicalID)) == nil {
+            if let uid = savedPhysicalOutputUID, let resolved = CoreAudioHelpers.findDeviceID(uid: uid) {
+                savedPhysicalOutputID = resolved
+                targetPhysicalID = resolved
+                physicalHasVolumeControl = (CoreAudioHelpers.getOutputVolumeScalar(resolved) != nil)
+            } else {
+                targetPhysicalID = kAudioObjectUnknown
+            }
+        }
+
+        if physicalHasVolumeControl, targetPhysicalID != kAudioObjectUnknown {
+            CoreAudioHelpers.setOutputVolumeScalar(scalar, on: targetPhysicalID)
+            CoreAudioHelpers.setOutputMute(muted, on: targetPhysicalID)
         }
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {
-        if monitoredVirtualID == virtualID && volumeListenerBlock != nil {
-            return
-        }
-        removeVolumeListeners()
-
-        let volBlock = Self.makeNonisolatedVolumeBlock(owner: self)
-        let muteBlock = Self.makeNonisolatedVolumeBlock(owner: self)
-
-        var volAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
-            mScope: kAudioObjectPropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var muteAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioObjectPropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        _ = AudioObjectAddPropertyListenerBlock(virtualID, &volAddr, listenerQueue, volBlock)
-        _ = AudioObjectAddPropertyListenerBlock(virtualID, &muteAddr, listenerQueue, muteBlock)
-
-        monitoredVirtualID = virtualID
-        volumeListenerBlock = volBlock
-        muteListenerBlock = muteBlock
+        let block = Self.makeNonisolatedVolumeBlock(owner: self)
+        listenerRegistry.attach(to: virtualID, block: block)
     }
 
     private func removeVolumeListeners() {
-        guard monitoredVirtualID != kAudioObjectUnknown else { return }
-
-        if let volBlock = volumeListenerBlock {
-            var volAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioObjectPropertyScopeOutput,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            _ = AudioObjectRemovePropertyListenerBlock(monitoredVirtualID, &volAddr, listenerQueue, volBlock)
-            volumeListenerBlock = nil
-        }
-        if let muteBlock = muteListenerBlock {
-            var muteAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyMute,
-                mScope: kAudioObjectPropertyScopeOutput,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            _ = AudioObjectRemovePropertyListenerBlock(monitoredVirtualID, &muteAddr, listenerQueue, muteBlock)
-            muteListenerBlock = nil
-        }
-
-        monitoredVirtualID = kAudioObjectUnknown
+        listenerRegistry.removeAll()
     }
 
     private nonisolated static func makeNonisolatedVolumeBlock(

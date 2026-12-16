@@ -66,12 +66,14 @@ private struct RTAllPass {
 
     @inline(__always)
     mutating func process(_ x: Float) -> Float {
+        let safeX = x.isFinite ? x : 0.0
         let delayed = buffer[index]
-        let v = x + gain * delayed
-        buffer[index] = abs(v) < 1e-20 ? 0.0 : v
+        let v = safeX + gain * delayed
+        buffer[index] = (abs(v) >= 1e-20) ? v : 0.0
         index += 1
         if index >= length { index = 0 }
-        return delayed - gain * v
+        let out = delayed - gain * v
+        return out.isFinite ? out : 0.0
     }
 }
 
@@ -89,9 +91,10 @@ private struct RTOnePoleLP {
 
     @inline(__always)
     mutating func process(_ x: Float) -> Float {
-        let y = oneMinusAlpha * x + alpha * state
-        state = abs(y) < 1e-20 ? 0.0 : y
-        return y
+        let safeX = x.isFinite ? x : 0.0
+        let y = oneMinusAlpha * safeX + alpha * state
+        state = (abs(y) >= 1e-20) ? y : 0.0
+        return y.isFinite ? y : 0.0
     }
 }
 

@@ -1,12 +1,18 @@
 import AppKit
 import AudioToolbox
 import CoreAudio
+import ServiceManagement
 import UniformTypeIdentifiers
 
 @MainActor
 final class AppController {
     private static let generalTargetSampleRate: Double = 96_000.0
     private static let standbyTimeoutSeconds: Int = 30
+
+    private enum BRIRTarget {
+        case music
+        case atmos
+    }
 
     private let preferences = PreferencesStore()
     private let stateStore = AUStateStore()
@@ -16,6 +22,9 @@ final class AppController {
     private let brirLibrary = BRIRLibrary()
     private lazy var pluginWindowController = PluginWindowController(
         initialPinned: preferences.isPluginWindowPinned
+    )
+    private lazy var signalMonitorController = SignalMonitorWindowController(
+        initialPinned: preferences.isSignalMonitorPinned
     )
     private let streamObserver = AppleMusicStreamObserver()
     private let sampleRateController = SampleRateController()
@@ -32,9 +41,12 @@ final class AppController {
     private var sampleRateSwitchTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var standbyTimerTask: Task<Void, Never>?
+    private var loudnessMatchTask: Task<Void, Never>?
+    private var isMatchingDryLevel = false
     private var isSwitchingSampleRate = false
     private var isSystemSleeping = false
     private var isStandbyActive = false
+    private var activeProfileDeviceUID: String?
     private var virtualRoutingCooldownUntil: Date = .distantPast
 
     private var currentTrackFormat: AppleMusicTrackFormat?
@@ -65,6 +77,33 @@ final class AppController {
             self?.toggleBypass()
         }
 
+        signalMonitorController.stateProvider = { [weak self] in
+            self?.buildSignalMonitorState() ?? SignalMonitorState()
+        }
+        signalMonitorController.onVisibilityChanged = { [weak self] visible in
+            self?.pipeline.isTelemetryEnabled = visible
+            self?.refreshUI()
+        }
+        signalMonitorController.onPinStateChanged = { [weak self] pinned in
+            self?.preferences.isSignalMonitorPinned = pinned
+        }
+        signalMonitorController.onResetClipCount = { [weak self] in
+            self?.resetClipCount()
+        }
+        signalMonitorController.onShortcutToggleBypass = { [weak self] in
+            self?.toggleBypass()
+        }
+
+        pluginManager.onPluginInvalidated = { [weak self] pluginName in
+            self?.handlePluginInvalidated(name: pluginName)
+        }
+
+        pipeline.setOnLiveMultichannelChanged { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshUI()
+            }
+        }
+
         streamObserver.onTrackFormatDetected = { [weak self] format in
             self?.handleDetectedTrackFormat(format)
         }
@@ -73,6 +112,9 @@ final class AppController {
             actions: .init(
                 onMenuWillOpen: { [weak self] in
                     self?.handleMenuWillOpen()
+                },
+                onResetClipCount: { [weak self] in
+                    self?.resetClipCount()
                 },
                 onToggleBypass: { [weak self] in
                     self?.toggleBypass()
@@ -130,6 +172,18 @@ final class AppController {
                 },
                 onSelectAtmosGain: { [weak self] preset in
                     self?.selectAtmosGain(preset)
+                },
+                onSelectOutputGainDB: { [weak self] db in
+                    self?.selectOutputGainDB(db)
+                },
+                onMatchDryLevel: { [weak self] in
+                    self?.matchDryLevel()
+                },
+                onToggleSignalMonitor: { [weak self] in
+                    self?.toggleSignalMonitor()
+                },
+                onToggleLaunchAtLogin: { [weak self] in
+                    self?.toggleLaunchAtLogin()
                 },
                 onToggleAutoStandby: { [weak self] in
                     self?.toggleAutoStandby()
@@ -196,10 +250,16 @@ final class AppController {
 
         pluginManager.refreshAvailablePlugins()
         pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
+
+        if let initialDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs) {
+            applyDeviceProfileIfNeeded(for: initialDevice.uid)
+        }
+
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
+        pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
 
         let processes = CoreAudioHelpers.getAllAudioProcesses()
         let activity = currentActivity(from: processes)
@@ -219,6 +279,7 @@ final class AppController {
         systemMonitor?.stop()
         systemMonitor = nil
 
+        signalMonitorController.hide()
         pluginManager.saveCurrentStateNow()
         releaseVirtualReceiverIfEngaged()
         pipeline.stop()
@@ -235,7 +296,7 @@ final class AppController {
             pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
         }
         availableBRIRPresets = brirLibrary.scanPresets()
-        refreshUI()
+        refreshUI(rebuildSubmenus: true)
     }
 
     private func handleManualReconnect() {
@@ -260,15 +321,82 @@ final class AppController {
         }
     }
 
+    private func resetClipCount() {
+        pipeline.resetClipCount()
+        refreshUI()
+    }
+
     private func toggleBypass() {
         guard case .running = pipeline.state else { return }
         pipeline.isBypassed.toggle()
         refreshUI()
     }
 
+    private func toggleSignalMonitor() {
+        signalMonitorController.toggle()
+    }
+
+    private func toggleLaunchAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Launch at Login Unavailable"
+            alert.informativeText = "Install AudioStage in /Applications to enable Launch at Login."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+        refreshUI()
+    }
+
+    private func selectOutputGainDB(_ db: Float) {
+        let clamped = PreferencesStore.clampOutputGainDB(db)
+        preferences.outputGainDB = clamped
+        pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: clamped))
+        persistCurrentDeviceProfile()
+        refreshUI()
+    }
+
+    private func matchDryLevel() {
+        guard case .running = pipeline.state, !pipeline.isBypassed else { return }
+        loudnessMatchTask?.cancel()
+        isMatchingDryLevel = true
+        pipeline.beginLoudnessMatchMeasurement()
+        refreshUI()
+
+        loudnessMatchTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(2))
+            } catch {
+                self?.pipeline.cancelLoudnessMatchMeasurement()
+                self?.isMatchingDryLevel = false
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            let measurement = self.pipeline.finishLoudnessMatchMeasurement()
+            self.isMatchingDryLevel = false
+            self.loudnessMatchTask = nil
+            if let measurement {
+                let desiredDB = self.preferences.outputGainDB - measurement.gainDeltaDB
+                let maxSafeDB = self.preferences.outputGainDB + (-2.0 - measurement.rawWetPeakDB)
+                let targetDB = PreferencesStore.clampOutputGainDB(min(desiredDB, maxSafeDB))
+                self.selectOutputGainDB(targetDB)
+            } else {
+                self.refreshUI()
+            }
+        }
+    }
+
     private func selectSpatialMode(_ mode: SpatialMode) {
         preferences.spatialMode = mode
         pipeline.setSpatialMode(mode)
+        persistCurrentDeviceProfile()
         refreshUI()
     }
 
@@ -276,6 +404,7 @@ final class AppController {
         guard preferences.spatialMode.usesSurroundHRTF else { return }
         preferences.isWideEnvelopmentEnabled.toggle()
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        persistCurrentDeviceProfile()
         refreshUI()
     }
 
@@ -288,7 +417,71 @@ final class AppController {
         }
         preferences.isCenterFocusEnabled.toggle()
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
+        persistCurrentDeviceProfile()
         refreshUI()
+    }
+
+    // MARK: - Per-Device Profile Persistence
+
+    private func currentSelectedPluginIDForProfile() -> String? {
+        if pluginManager.isExplicitlyNoneSelected {
+            return AUStateStore.nonePluginSentinel
+        }
+        return pluginManager.selectedDescriptor?.id
+    }
+
+    private func persistCurrentDeviceProfile() {
+        guard let uid = activeProfileDeviceUID ?? currentRealOutputDeviceOrFetch()?.uid,
+              preferences.isDeviceEnabled(uid)
+        else {
+            return
+        }
+        let profile = preferences.currentSettingsProfile(selectedPluginID: currentSelectedPluginIDForProfile())
+        preferences.saveDeviceProfile(profile, for: uid)
+    }
+
+    private func applyDeviceProfileIfNeeded(for deviceUID: String) {
+        guard preferences.isDeviceEnabled(deviceUID) else {
+            activeProfileDeviceUID = nil
+            return
+        }
+        guard activeProfileDeviceUID != deviceUID else { return }
+        activeProfileDeviceUID = deviceUID
+
+        guard let profile = preferences.deviceProfile(for: deviceUID) else {
+            persistCurrentDeviceProfile()
+            return
+        }
+
+        preferences.applyDeviceProfileToActivePreferences(profile)
+        pipeline.setSpatialMode(preferences.spatialMode)
+        pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
+        pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
+        pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
+
+        if let savedPluginID = profile.selectedPluginID {
+            if savedPluginID == AUStateStore.nonePluginSentinel {
+                if pluginManager.selectedDescriptor != nil || pluginManager.audioUnit != nil {
+                    activeLoadTask?.cancel()
+                    activeLoadTask = nil
+                    pluginWindowController.hide()
+                    pluginWindowController.invalidateLoadedUnit()
+                    pipeline.setAURenderBlock(nil)
+                    pluginManager.selectNonePlugin()
+                }
+            } else if let desc = pluginManager.availablePlugins.first(where: { $0.id == savedPluginID }),
+                      pluginManager.selectedDescriptor?.id != desc.id
+            {
+                activeLoadTask?.cancel()
+                activeLoadTask = nil
+                pluginManager.saveCurrentStateNow()
+                pipeline.setAURenderBlock(nil)
+                pluginWindowController.invalidateLoadedUnit()
+                pluginManager.unloadInstanceKeepingSelection()
+                pluginManager.selectDescriptorWithoutLoading(desc)
+            }
+        }
     }
 
     // MARK: - BRIR Actions (Independent Music & Atmos 7.1.4 Engines)
@@ -310,20 +503,23 @@ final class AppController {
             }
         }
 
-        swapMusicBRIRSmooth(updatedSpatialMode: deferredSpatialMode)
+        persistCurrentDeviceProfile()
+        swapBRIRSmooth(target: .music, updatedSpatialMode: deferredSpatialMode)
     }
 
     private func selectAtmosBRIR(filename: String?) {
         preferences.atmosBRIRFilename = filename
         brirLoadError = nil
-        swapAtmosBRIRSmooth()
+        persistCurrentDeviceProfile()
+        swapBRIRSmooth(target: .atmos)
     }
 
     private func selectMusicBRIRRoomTail(_ tail: BRIRRoomTail) {
         guard preferences.musicBRIRRoomTail != tail else { return }
         preferences.musicBRIRRoomTail = tail
+        persistCurrentDeviceProfile()
         if preferences.musicBRIRFilename != nil {
-            swapMusicBRIRSmooth()
+            swapBRIRSmooth(target: .music)
         } else {
             refreshUI()
         }
@@ -332,8 +528,9 @@ final class AppController {
     private func selectAtmosBRIRRoomTail(_ tail: BRIRRoomTail) {
         guard preferences.atmosBRIRRoomTail != tail else { return }
         preferences.atmosBRIRRoomTail = tail
+        persistCurrentDeviceProfile()
         if preferences.sourceMode == .atmos714 && preferences.atmosBRIRFilename != nil {
-            swapAtmosBRIRSmooth()
+            swapBRIRSmooth(target: .atmos)
         } else {
             refreshUI()
         }
@@ -442,53 +639,78 @@ final class AppController {
         NSWorkspace.shared.open(brirLibrary.directoryURL)
     }
 
-    private func swapMusicBRIRSmooth(updatedSpatialMode: SpatialMode? = nil) {
+    /// Unified smooth BRIR swap for both Stereo Music and Atmos 7.1.4 chains.
+    private func swapBRIRSmooth(target: BRIRTarget, updatedSpatialMode: SpatialMode? = nil) {
         brirBatchSwapTask?.cancel()
-        musicBRIRSwapTask?.cancel()
+        switch target {
+        case .music:
+            musicBRIRSwapTask?.cancel()
+        case .atmos:
+            atmosBRIRSwapTask?.cancel()
+        }
         brirLoadError = nil
 
-        guard pipeline.isIOProcRunning else {
-            if let updatedSpatialMode {
+        let canSwapLive = pipeline.isIOProcRunning && (target == .music || preferences.sourceMode == .atmos714)
+        guard canSwapLive else {
+            if target == .music, let updatedSpatialMode {
                 pipeline.setSpatialMode(updatedSpatialMode)
             }
             refreshUI()
             return
         }
 
-        let filename = preferences.musicBRIRFilename
-        let roomTail = preferences.musicBRIRRoomTail
+        let filename = (target == .music) ? preferences.musicBRIRFilename : preferences.atmosBRIRFilename
+        let roomTail = (target == .music) ? preferences.musicBRIRRoomTail : preferences.atmosBRIRRoomTail
         let autoLevel = preferences.isBRIRAutoLevelEnabled
         let sampleRate = currentRealOutputDeviceOrFetch()?.sampleRate ?? 48_000.0
 
-        if updatedSpatialMode == nil,
-           pipeline.matchesMusicBRIR(filename: filename, sampleRate: sampleRate, roomTail: roomTail, autoLevel: autoLevel)
-        {
+        let alreadyMatches: Bool
+        switch target {
+        case .music:
+            alreadyMatches = (updatedSpatialMode == nil)
+                && pipeline.matchesMusicBRIR(filename: filename, sampleRate: sampleRate, roomTail: roomTail, autoLevel: autoLevel)
+        case .atmos:
+            alreadyMatches = pipeline.matchesAtmosBRIR(filename: filename, sampleRate: sampleRate, roomTail: roomTail, autoLevel: autoLevel)
+        }
+        if alreadyMatches {
             refreshUI()
             return
         }
 
-        guard let filename else {
-            musicBRIRSwapTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.pipeline.setMusicBRIREngineSmooth(nil, updatedSpatialMode: updatedSpatialMode)
-                self.refreshUI()
+        func commitEngine(_ engine: MIMOConvolverEngine?) async {
+            switch target {
+            case .music:
+                await pipeline.setMusicBRIREngineSmooth(engine, updatedSpatialMode: updatedSpatialMode)
+            case .atmos:
+                await pipeline.setAtmosBRIREngineSmooth(engine)
             }
-            return
         }
 
-        guard let preset = brirLibrary.preset(forFilename: filename) else {
-            preferences.musicBRIRFilename = nil
-            musicBRIRSwapTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.pipeline.setMusicBRIREngineSmooth(nil, updatedSpatialMode: updatedSpatialMode)
-                self.refreshUI()
+        let preset: BRIRPreset?
+        if let filename {
+            if let found = brirLibrary.preset(forFilename: filename) {
+                preset = found
+            } else {
+                if target == .music {
+                    preferences.musicBRIRFilename = nil
+                } else {
+                    preferences.atmosBRIRFilename = nil
+                }
+                preset = nil
             }
-            return
+        } else {
+            preset = nil
         }
 
         let library = brirLibrary
-        musicBRIRSwapTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            guard let preset else {
+                await commitEngine(nil)
+                self.refreshUI()
+                return
+            }
+
             do {
                 let engine: MIMOConvolverEngine? = try await Task.detached(priority: .userInitiated) {
                     let prepared = try library.loadAndPrepare(
@@ -501,85 +723,24 @@ final class AppController {
                 }.value
                 guard !Task.isCancelled else { return }
                 if let engine {
-                    await self.pipeline.setMusicBRIREngineSmooth(engine, updatedSpatialMode: updatedSpatialMode)
+                    await commitEngine(engine)
                 } else {
                     self.brirLoadError = "Failed to initialize BRIR convolver"
-                    await self.pipeline.setMusicBRIREngineSmooth(nil, updatedSpatialMode: updatedSpatialMode)
+                    await commitEngine(nil)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.brirLoadError = error.localizedDescription
-                await self.pipeline.setMusicBRIREngineSmooth(nil, updatedSpatialMode: updatedSpatialMode)
+                await commitEngine(nil)
             }
             self.refreshUI()
         }
-    }
 
-    private func swapAtmosBRIRSmooth() {
-        brirBatchSwapTask?.cancel()
-        atmosBRIRSwapTask?.cancel()
-        brirLoadError = nil
-
-        guard pipeline.isIOProcRunning, preferences.sourceMode == .atmos714 else {
-            refreshUI()
-            return
-        }
-
-        let filename = preferences.atmosBRIRFilename
-        let roomTail = preferences.atmosBRIRRoomTail
-        let autoLevel = preferences.isBRIRAutoLevelEnabled
-        let sampleRate = currentRealOutputDeviceOrFetch()?.sampleRate ?? 48_000.0
-
-        if pipeline.matchesAtmosBRIR(filename: filename, sampleRate: sampleRate, roomTail: roomTail, autoLevel: autoLevel) {
-            refreshUI()
-            return
-        }
-
-        guard let filename else {
-            atmosBRIRSwapTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.pipeline.setAtmosBRIREngineSmooth(nil)
-                self.refreshUI()
-            }
-            return
-        }
-
-        guard let preset = brirLibrary.preset(forFilename: filename) else {
-            preferences.atmosBRIRFilename = nil
-            atmosBRIRSwapTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.pipeline.setAtmosBRIREngineSmooth(nil)
-                self.refreshUI()
-            }
-            return
-        }
-
-        let library = brirLibrary
-        atmosBRIRSwapTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let engine: MIMOConvolverEngine? = try await Task.detached(priority: .userInitiated) {
-                    let prepared = try library.loadAndPrepare(
-                        preset: preset,
-                        targetSampleRate: sampleRate,
-                        roomTail: roomTail,
-                        autoLevel: autoLevel
-                    )
-                    return MIMOConvolverEngine(prepared: prepared)
-                }.value
-                guard !Task.isCancelled else { return }
-                if let engine {
-                    await self.pipeline.setAtmosBRIREngineSmooth(engine)
-                } else {
-                    self.brirLoadError = "Failed to initialize BRIR convolver"
-                    await self.pipeline.setAtmosBRIREngineSmooth(nil)
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.brirLoadError = error.localizedDescription
-                await self.pipeline.setAtmosBRIREngineSmooth(nil)
-            }
-            self.refreshUI()
+        switch target {
+        case .music:
+            musicBRIRSwapTask = task
+        case .atmos:
+            atmosBRIRSwapTask = task
         }
     }
 
@@ -726,9 +887,11 @@ final class AppController {
         preferences.setDeviceEnabled(nowEnabled, for: device.uid)
         if !nowEnabled {
             pipeline.isBypassed = false
+            activeProfileDeviceUID = nil
             cancelStandbyTimer()
             isStandbyActive = false
         } else {
+            applyDeviceProfileIfNeeded(for: device.uid)
             cancelStandbyTimer()
             isStandbyActive = false
         }
@@ -761,6 +924,7 @@ final class AppController {
         guard preferences.atmosGain != preset else { return }
         preferences.atmosGain = preset
         pipeline.setAtmosGainLinear(preset.linearGain)
+        persistCurrentDeviceProfile()
         refreshUI()
     }
 
@@ -801,6 +965,7 @@ final class AppController {
             await self.pipeline.setAURenderBlockSmooth(nil)
             guard !Task.isCancelled else { return }
             self.pluginManager.selectNonePlugin()
+            self.persistCurrentDeviceProfile()
             self.refreshUI()
         }
     }
@@ -820,6 +985,7 @@ final class AppController {
             pluginWindowController.invalidateLoadedUnit()
             pluginManager.unloadInstanceKeepingSelection()
             pluginManager.selectDescriptorWithoutLoading(descriptor)
+            persistCurrentDeviceProfile()
             refreshUI()
         }
     }
@@ -1195,8 +1361,6 @@ final class AppController {
 
         // Handle macOS Default Output pointing at `BlackHole 16ch`:
         if virtualReceiver.isVirtualReceiverUID(sysDefault.uid) {
-            // 1) Echo of our own programmatic handoff while engaged or inside cooldown:
-            //    keep HAL monitor anchored on the real physical DAC and ignore.
             if virtualReceiver.isEngaged || Date() < virtualRoutingCooldownUntil {
                 if let realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(
                     preferredUIDs: preferences.enabledDeviceUIDs
@@ -1206,8 +1370,6 @@ final class AppController {
                 return
             }
 
-            // 2) User manually clicked `BlackHole 16ch` in Control Center while unengaged
-            //    (e.g. switching back to Atmos after using Speakers/D3V).
             cancelStandbyTimer()
             isStandbyActive = false
 
@@ -1218,23 +1380,23 @@ final class AppController {
                let targetPhysical,
                preferences.isDeviceEnabled(targetPhysical.uid)
             {
+                applyDeviceProfileIfNeeded(for: targetPhysical.uid)
                 systemMonitor?.updateMonitoredOutputDevice(targetPhysical.id)
                 reconnectPipeline()
                 return
             }
 
-            // Never leave macOS stranded on silent unengaged `BlackHole 16ch`.
             virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
             if let restored = virtualReceiver.restorePhysicalOutputFromUnengagedVirtual(
                 preferredUIDs: preferences.enabledDeviceUIDs
             ) {
+                applyDeviceProfileIfNeeded(for: restored.uid)
                 systemMonitor?.updateMonitoredOutputDevice(restored.id)
             }
             reconnectPipeline()
             return
         }
 
-        // Ignore echo notifications right after we programmatically restored the physical output.
         if Date() < virtualRoutingCooldownUntil && !virtualReceiver.isEngaged {
             if let current = pipeline.currentOutputDevice,
                current.uid == sysDefault.uid,
@@ -1244,10 +1406,6 @@ final class AppController {
             }
         }
 
-        // User switched macOS Default Output to a real physical device in Control Center:
-        // Scheme A — NEVER silently downgrade `preferences.sourceMode` out of `.atmos714`!
-        // Switching to a non-enabled device (e.g. Speakers/D3V) cleanly disengages & pauses;
-        // switching back to an enabled headphone immediately re-engages Atmos 7.1.4.
         cancelStandbyTimer()
         isStandbyActive = false
 
@@ -1257,16 +1415,19 @@ final class AppController {
 
         systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
 
+        if !preferences.isDeviceEnabled(sysDefault.uid) {
+            pipeline.isBypassed = false
+            activeProfileDeviceUID = nil
+        } else {
+            applyDeviceProfileIfNeeded(for: sysDefault.uid)
+        }
+
         if let current = pipeline.currentOutputDevice,
            current.uid == sysDefault.uid,
            abs(current.sampleRate - sysDefault.sampleRate) < 0.5,
            preferences.sourceMode != .atmos714
         {
             return
-        }
-
-        if !preferences.isDeviceEnabled(sysDefault.uid) {
-            pipeline.isBypassed = false
         }
 
         let activity = currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
@@ -1304,13 +1465,11 @@ final class AppController {
     private func handleDeviceListChanged() {
         guard !isSwitchingSampleRate, !isSystemSleeping else { return }
 
-        // 1) Physical headphone/DAC unplugged while Atmos 7.1.4 kept macOS default on `BlackHole 16ch`:
         if virtualReceiver.isEngaged && !virtualReceiver.isEngagedPhysicalOutputStillPresent() {
             handleMonitoredDeviceDisconnected()
             return
         }
 
-        // 2) System left on unengaged `BlackHole 16ch` when a physical device appeared/disappeared:
         if !virtualReceiver.isEngaged,
            let sysDefault = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
            virtualReceiver.isVirtualReceiverUID(sysDefault.uid)
@@ -1319,7 +1478,6 @@ final class AppController {
             return
         }
 
-        // 3) Re-plugged enabled headphone while in Atmos 7.1.4 mode (macOS auto-switched default to it):
         if preferences.sourceMode == .atmos714,
            !virtualReceiver.isEngaged,
            let sysDefault = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
@@ -1329,6 +1487,7 @@ final class AppController {
         {
             cancelStandbyTimer()
             isStandbyActive = false
+            applyDeviceProfileIfNeeded(for: sysDefault.uid)
             systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
             reconnectPipeline()
         }
@@ -1566,6 +1725,19 @@ final class AppController {
         refreshUI()
     }
 
+    private func handlePluginInvalidated(name: String) {
+        activeLoadTask?.cancel()
+        activeLoadTask = nil
+        pluginWindowController.hide()
+        pluginWindowController.invalidateLoadedUnit()
+        pluginLoadError = "\(name) terminated · Reconnect to reload"
+        activeLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.pipeline.setAURenderBlockSmooth(nil)
+            self.refreshUI()
+        }
+    }
+
     private func loadPlugin(_ descriptor: AUPluginDescriptor, openWindowOnReady: Bool) {
         activeLoadTask?.cancel()
         pluginLoadError = nil
@@ -1580,6 +1752,7 @@ final class AppController {
                 let unit = try await self.pluginManager.loadPlugin(descriptor, sampleRate: targetSampleRate)
                 guard !Task.isCancelled else { return }
                 await self.pipeline.setAURenderBlockSmooth(unit.renderBlock)
+                self.persistCurrentDeviceProfile()
                 if openWindowOnReady {
                     self.pluginWindowController.show(for: unit, title: descriptor.name)
                 } else {
@@ -1645,6 +1818,7 @@ final class AppController {
 
         let realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         if let realDevice {
+            applyDeviceProfileIfNeeded(for: realDevice.uid)
             systemMonitor?.updateMonitoredOutputDevice(realDevice.id)
         }
 
@@ -1664,8 +1838,6 @@ final class AppController {
             wantsVirtualEngaged = true
         case .standby:
             isRunningTarget = false
-            // Keep BlackHole 16ch active as default output while in Atmos 7.1.4 Standby
-            // so players keep seeing 7.1.4 and wake AudioStage immediately on Play.
             wantsVirtualEngaged = (preferences.sourceMode == .atmos714 && virtualReceiver.isEngaged)
             pipeline.isBypassed = false
         case .paused, .waitingForAudio:
@@ -1696,8 +1868,6 @@ final class AppController {
             }
         }
 
-        // Phase 1 (Atmos 7.1.4): Configure BlackHole 16ch layout, sample rate, and 0 dB unity input volume
-        // BEFORE creating and starting the Aggregate Device so Core Audio locks cleanly at the exact rate & 12ch layout!
         if case .runningAtmos714(let physicalOutput, let virtualDevice) = startMode {
             do {
                 try virtualReceiver.prepareVirtualDeviceBeforeAggregate(
@@ -1715,8 +1885,6 @@ final class AppController {
             }
         }
 
-        // Start Atmos 7.1.4 Aggregate Device BEFORE switching Default Output -> BlackHole 16ch
-        // so audio flows seamlessly from the very first frame.
         let resultingState = pipeline.start(
             mode: startMode,
             explicitOutputDevice: realDevice,
@@ -1724,7 +1892,6 @@ final class AppController {
             waitForSignalOnFadeIn: waitForSignalOnFadeIn
         )
 
-        // Phase 2 (Atmos 7.1.4): Switch macOS Default Output -> BlackHole 16ch now that IOProc is running.
         if case .runningAtmos714(let physicalOutput, let virtualDevice) = startMode,
            case .running = resultingState
         {
@@ -1758,6 +1925,10 @@ final class AppController {
         sampleRateSwitchTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        loudnessMatchTask?.cancel()
+        loudnessMatchTask = nil
+        isMatchingDryLevel = false
+        pipeline.cancelLoudnessMatchMeasurement()
         cancelStandbyTimer()
     }
 
@@ -1768,54 +1939,85 @@ final class AppController {
         return pipeline.currentOutputDevice
     }
 
+    // MARK: - Signal Monitor State
+
+    private func buildSignalMonitorState() -> SignalMonitorState {
+        let telemetry = pipeline.readTelemetrySnapshot()
+        let isRunning: Bool
+        if case .running = pipeline.state {
+            isRunning = true
+        } else {
+            isRunning = false
+        }
+
+        let summary: String
+        if !isRunning {
+            switch pipeline.state {
+            case .standby:
+                summary = "Standby · Idle"
+            case .paused:
+                summary = "Passthrough · Direct DAC"
+            case .waitingForAudio:
+                summary = "Waiting for Audio"
+            case .error(_, let msg):
+                summary = msg
+            default:
+                summary = "Idle"
+            }
+        } else if pipeline.isBypassed {
+            summary = "Bypassed → Direct DAC"
+        } else {
+            var nodes: [String] = []
+            if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
+                nodes.append("Tap · 7.1.4")
+                if let brir = pipeline.activeAtmosBRIRPreset?.displayName {
+                    nodes.append(Self.cleanHeaderBRIRName(brir))
+                } else {
+                    nodes.append("Built-in 7.1.4")
+                }
+            } else {
+                nodes.append("Tap · Stereo")
+                if pipeline.effectiveSpatialMode != .off {
+                    if let brir = pipeline.activeMusicBRIRPreset?.displayName {
+                        nodes.append(Self.cleanHeaderBRIRName(brir))
+                    } else {
+                        nodes.append(pipeline.effectiveSpatialMode.menuTitle)
+                    }
+                }
+            }
+
+            if let pluginName = pluginManager.selectedDescriptor?.name, !pluginName.isEmpty {
+                nodes.append(pluginName)
+            }
+
+            if abs(preferences.outputGainDB) >= 0.05 {
+                nodes.append(PreferencesStore.formattedOutputGainDB(preferences.outputGainDB))
+            }
+
+            nodes.append("DAC")
+            summary = nodes.joined(separator: " → ")
+        }
+
+        return SignalMonitorState(
+            isRunning: isRunning,
+            chainSummary: summary,
+            telemetry: telemetry
+        )
+    }
+
     // MARK: - Menu Bar ViewModel
 
-    private func refreshUI() {
+    private func refreshUI(rebuildSubmenus: Bool? = nil) {
+        let shouldRebuild = rebuildSubmenus ?? (statusBarController?.isMenuOpen ?? false)
+
         var model = MenuBarViewModel()
         let activeDevice = pipeline.currentOutputDevice ?? virtualReceiver.resolveRealPhysicalOutputDevice(
             preferredUIDs: preferences.enabledDeviceUIDs
         )
         let isEnabledForDevice = activeDevice.map { preferences.isDeviceEnabled($0.uid) } ?? false
-        let processes = CoreAudioHelpers.getAllAudioProcesses()
-        let musicPreset = availableBRIRPresets.first { $0.filename == preferences.musicBRIRFilename }
-        let atmosPreset = availableBRIRPresets.first { $0.filename == preferences.atmosBRIRFilename }
 
         model.isBypassed = pipeline.isBypassed
-        model.spatialMode = preferences.spatialMode
-        model.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
-        model.isCenterFocusEnabled = preferences.isCenterFocusEnabled
-        model.isAtmos714Active = (preferences.sourceMode == .atmos714)
-        model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
-        model.isAtmos714Available = virtualReceiver.isVirtualReceiverAvailable
-        model.musicBRIRFilename = musicPreset?.filename
-        model.musicBRIRDisplayName = musicPreset?.displayName
-        model.atmosBRIRFilename = atmosPreset?.filename
-        model.atmosBRIRDisplayName = atmosPreset?.displayName
-        model.availableBRIRPresets = availableBRIRPresets
-        model.musicBRIRRoomTail = preferences.musicBRIRRoomTail
-        model.atmosBRIRRoomTail = preferences.atmosBRIRRoomTail
-        model.isBRIRAutoLevelEnabled = preferences.isBRIRAutoLevelEnabled
-        model.musicBRIRSupportsSurround = musicPreset?.format.hasSurroundChannels ?? true
-        model.musicBRIRSupportsCenter = musicPreset?.format.hasCenterChannel ?? false
-        model.sourceMode = preferences.sourceMode
-        model.isExcludeCallsEnabled = preferences.isExcludeCallsEnabled
-        model.selectableApps = AudioSourceCatalog.selectableApps(
-            selectedBundleIDs: preferences.selectedAppBundleIDs,
-            processes: processes
-        )
-        model.isEnabledForDevice = isEnabledForDevice
-        model.isAutoSampleRateEnabled = preferences.isAutoSampleRateEnabled
-        model.atmosMode = preferences.atmosMode
-        model.atmosGain = preferences.atmosGain
-        model.isAutoStandbyEnabled = preferences.isAutoStandbyEnabled
-
-        model.canToggleDeviceTakeover = (activeDevice != nil)
-        model.canToggleSampleRate = true
-        model.canReconnect = true
-        model.availablePluginNames = pluginManager.availablePlugins.map(\.menuTitle)
-        model.selectedPluginName = pluginManager.selectedDescriptor?.menuTitle
-        model.canOpenPluginWindow = (pluginManager.selectedDescriptor != nil)
-        model.showPrivacySettingsAction = false
+        model.clipCount = pipeline.clipCount
 
         switch pipeline.state {
         case .idle:
@@ -1833,7 +2035,7 @@ final class AppController {
         case .standby(let device):
             model.visualState = .standby
             model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-            model.statusSummary = (preferences.sourceMode == .atmos714) ? "Atmos 7.1.4 Standby" : "Standby"
+            model.statusSummary = (preferences.sourceMode == .atmos714) ? "Atmos 7.1.4 · Standby" : "Standby · Idle"
             model.canToggleBypass = false
 
         case .paused(let device):
@@ -1841,7 +2043,7 @@ final class AppController {
             model.canToggleBypass = false
             if isEnabledForDevice && isAtmosFullPassthroughActive {
                 model.visualState = .atmosPassthrough
-                model.statusSummary = "Atmos Passthrough"
+                model.statusSummary = "Atmos · Passthrough"
             } else {
                 model.visualState = .paused
                 model.statusSummary = "Passthrough"
@@ -1861,7 +2063,7 @@ final class AppController {
             } else if pipeline.isBypassed {
                 model.visualState = .bypassed
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-                model.statusSummary = "Bypassed"
+                model.statusSummary = "Bypassed · Direct Output"
                 model.canToggleBypass = true
             } else {
                 if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
@@ -1892,59 +2094,92 @@ final class AppController {
             model.canToggleBypass = false
         }
 
-        statusBarController?.apply(model)
+        if shouldRebuild {
+            let processes = CoreAudioHelpers.getAllAudioProcesses()
+            let musicPreset = availableBRIRPresets.first { $0.filename == preferences.musicBRIRFilename }
+            let atmosPreset = availableBRIRPresets.first { $0.filename == preferences.atmosBRIRFilename }
+
+            model.spatialMode = preferences.spatialMode
+            model.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+            model.isCenterFocusEnabled = preferences.isCenterFocusEnabled
+            model.isAtmos714Active = (preferences.sourceMode == .atmos714)
+            model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
+            model.isAtmos714Available = virtualReceiver.isVirtualReceiverAvailable
+            model.musicBRIRFilename = musicPreset?.filename
+            model.musicBRIRDisplayName = musicPreset?.displayName
+            model.atmosBRIRFilename = atmosPreset?.filename
+            model.atmosBRIRDisplayName = atmosPreset?.displayName
+            model.availableBRIRPresets = availableBRIRPresets
+            model.musicBRIRRoomTail = preferences.musicBRIRRoomTail
+            model.atmosBRIRRoomTail = preferences.atmosBRIRRoomTail
+            model.isBRIRAutoLevelEnabled = preferences.isBRIRAutoLevelEnabled
+            model.musicBRIRSupportsSurround = musicPreset?.format.hasSurroundChannels ?? true
+            model.musicBRIRSupportsCenter = musicPreset?.format.hasCenterChannel ?? false
+            model.sourceMode = preferences.sourceMode
+            model.isExcludeCallsEnabled = preferences.isExcludeCallsEnabled
+            model.selectableApps = AudioSourceCatalog.selectableApps(
+                selectedBundleIDs: preferences.selectedAppBundleIDs,
+                processes: processes
+            )
+            model.isEnabledForDevice = isEnabledForDevice
+            model.isAutoSampleRateEnabled = preferences.isAutoSampleRateEnabled
+            model.atmosMode = preferences.atmosMode
+            model.atmosGain = preferences.atmosGain
+            model.outputGainDB = preferences.outputGainDB
+            model.isMatchingDryLevel = isMatchingDryLevel
+            model.canMatchDryLevel = {
+                if case .running = pipeline.state {
+                    return !pipeline.isBypassed
+                }
+                return false
+            }()
+            model.isAutoStandbyEnabled = preferences.isAutoStandbyEnabled
+            model.isSignalMonitorVisible = signalMonitorController.isVisible
+            model.isLaunchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            model.canToggleDeviceTakeover = (activeDevice != nil)
+            model.canToggleSampleRate = true
+            model.canReconnect = true
+            model.availablePluginNames = pluginManager.availablePlugins.map(\.menuTitle)
+            model.selectedPluginName = pluginManager.selectedDescriptor?.menuTitle
+            model.canOpenPluginWindow = (pluginManager.selectedDescriptor != nil)
+        }
+
+        statusBarController?.apply(model, rebuildSubmenus: shouldRebuild)
     }
 
     private func activeStatusSummary() -> String {
-        let pluginName = pluginManager.selectedDescriptor?.name
+        let hasPlugin = (pluginManager.selectedDescriptor != nil)
 
-        if pipeline.isAtmos714Active {
-            if pipeline.isLiveMultichannelActive {
-                var parts = ["Atmos 7.1.4"]
-                if let brirName = pipeline.activeAtmosBRIRPreset?.displayName {
-                    parts.append(brirName)
-                }
-                if let pluginName {
-                    parts.append(pluginName)
-                }
-                return parts.joined(separator: " · ")
-            } else {
-                var parts = ["Stereo"]
-                if pipeline.effectiveSpatialMode != .off {
-                    parts.append(pipeline.effectiveSpatialMode.menuTitle)
-                    if let brirName = pipeline.activeMusicBRIRPreset?.displayName {
-                        parts.append(brirName)
-                    }
-                } else {
-                    parts.append("Direct")
-                }
-                if let pluginName {
-                    parts.append(pluginName)
-                }
-                return parts.joined(separator: " · ")
+        if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
+            if let brirName = pipeline.activeAtmosBRIRPreset?.displayName {
+                return "Atmos 7.1.4 · \(Self.cleanHeaderBRIRName(brirName))"
             }
+            return "Atmos 7.1.4 · Built-in"
         }
 
         if isAtmosEQOnlyActive {
-            if let pluginName {
-                return "Atmos EQ Only · \(pluginName)"
-            }
-            return "Atmos EQ Only"
+            return "Atmos · EQ Only"
         }
 
-        var parts: [String] = []
         if pipeline.effectiveSpatialMode != .off {
-            parts.append(pipeline.effectiveSpatialMode.menuTitle)
+            var parts = ["Stereo", pipeline.effectiveSpatialMode.menuTitle]
             if let brirName = pipeline.activeMusicBRIRPreset?.displayName {
-                parts.append(brirName)
+                parts.append(Self.cleanHeaderBRIRName(brirName))
+            }
+            return parts.joined(separator: " · ")
+        }
+
+        return hasPlugin ? "Stereo · EQ Only" : "Stereo · Direct"
+    }
+
+    private static func cleanHeaderBRIRName(_ raw: String) -> String {
+        let prefixes = ["Music - ", "Atmos - ", "music - ", "atmos - "]
+        for prefix in prefixes where raw.hasPrefix(prefix) {
+            let trimmed = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty {
+                return trimmed
             }
         }
-        if let pluginName {
-            parts.append(pluginName)
-        }
-        if parts.isEmpty {
-            return "Active · Direct"
-        }
-        return "Active · " + parts.joined(separator: " · ")
+        return raw
     }
 }

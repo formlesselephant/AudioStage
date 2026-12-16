@@ -39,6 +39,8 @@ final class AudioPipelineCoordinator {
     private var pendingMusicBRIREngine: MIMOConvolverEngine?
     private var pendingAtmosBRIREngine: MIMOConvolverEngine?
     private var deferredSurroundDisposeTask: Task<Void, Never>?
+    private var activeSampleRate: Double = 48_000.0
+    private var operationQueueTail: Task<Void, Never>?
 
     private(set) var requestedSpatialMode: SpatialMode = .off
     private(set) var isSpatialSuppressedForAtmos: Bool = false
@@ -69,6 +71,43 @@ final class AudioPipelineCoordinator {
 
     func setAtmosGainLinear(_ gain: Float) {
         renderEngine.setAtmosGainLinear(gain)
+    }
+
+    func setOutputGainLinear(_ gain: Float) {
+        renderEngine.setOutputGainLinear(gain)
+    }
+
+    var isTelemetryEnabled: Bool {
+        get { renderEngine.isTelemetryEnabled }
+        set { renderEngine.isTelemetryEnabled = newValue }
+    }
+
+    var clipCount: UInt64 {
+        renderEngine.clipCount
+    }
+
+    func resetClipCount() {
+        renderEngine.resetClipCount()
+    }
+
+    func readTelemetrySnapshot() -> RenderTelemetrySnapshot {
+        renderEngine.readTelemetrySnapshot()
+    }
+
+    func beginLoudnessMatchMeasurement() {
+        renderEngine.beginLoudnessMatchMeasurement()
+    }
+
+    func finishLoudnessMatchMeasurement() -> LoudnessMatchMeasurement? {
+        renderEngine.finishLoudnessMatchMeasurement()
+    }
+
+    func cancelLoudnessMatchMeasurement() {
+        renderEngine.cancelLoudnessMatchMeasurement()
+    }
+
+    func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
+        renderEngine.setOnLiveMultichannelChanged(handler)
     }
 
     /// Live indicator from the IOProc: `true` when Atmos 7.1.4 mode is currently receiving multichannel audio
@@ -136,13 +175,15 @@ final class AudioPipelineCoordinator {
     /// Smoothly fades out master output (35 ms S-curve), swaps the AU renderBlock while render-suspended
     /// (ZERO AudioDeviceStop!), and fades back in (45 ms S-curve).
     func setAURenderBlockSmooth(_ renderBlock: AURenderBlock?) async {
-        guard isIOProcRunning else {
-            renderEngine.setAURenderBlock(renderBlock)
-            return
-        }
+        await runSerialized {
+            guard self.isIOProcRunning else {
+                self.renderEngine.setAURenderBlock(renderBlock)
+                return
+            }
 
-        await withRenderSuspendedSmooth {
-            self.renderEngine.setAURenderBlock(renderBlock)
+            await self.withRenderSuspendedSmooth {
+                self.renderEngine.setAURenderBlock(renderBlock)
+            }
         }
     }
 
@@ -161,35 +202,37 @@ final class AudioPipelineCoordinator {
         _ engine: MIMOConvolverEngine?,
         updatedSpatialMode: SpatialMode? = nil
     ) async {
-        guard isIOProcRunning else {
-            if let updatedSpatialMode {
-                requestedSpatialMode = updatedSpatialMode
-                renderEngine.spatialMode = effectiveSpatialMode
+        await runSerialized {
+            guard self.isIOProcRunning else {
+                if let updatedSpatialMode {
+                    self.requestedSpatialMode = updatedSpatialMode
+                    self.renderEngine.spatialMode = self.effectiveSpatialMode
+                }
+                self.setMusicBRIREngineWhileStopped(engine)
+                return
             }
-            setMusicBRIREngineWhileStopped(engine)
-            return
-        }
 
-        if let newEngine = engine, musicBRIREngine != nil, updatedSpatialMode == nil {
-            await performMusicBRIRTrueCrossfade(to: newEngine)
-            return
-        }
-
-        let sr = currentOutputDevice?.sampleRate ?? 48_000.0
-        await withRenderSuspendedSmooth {
-            if let updatedSpatialMode {
-                self.requestedSpatialMode = updatedSpatialMode
-                self.renderEngine.spatialMode = self.effectiveSpatialMode
+            if let newEngine = engine, self.musicBRIREngine != nil, updatedSpatialMode == nil {
+                await self.performMusicBRIRTrueCrossfade(to: newEngine)
+                return
             }
-            self.musicBRIREngine = engine
-            self.pendingMusicBRIREngine = nil
-            self.renderEngine.setMusicBRIREngine(engine)
-            if engine != nil {
-                self.disposeSurroundEngineImmediately()
-            } else if self.effectiveSpatialMode.usesSurroundHRTF {
-                self.ensureSurroundEngineStopped(sampleRate: sr)
-            } else {
-                self.disposeSurroundEngineImmediately()
+
+            let sr = self.currentOutputDevice?.sampleRate ?? 48_000.0
+            await self.withRenderSuspendedSmooth {
+                if let updatedSpatialMode {
+                    self.requestedSpatialMode = updatedSpatialMode
+                    self.renderEngine.spatialMode = self.effectiveSpatialMode
+                }
+                self.musicBRIREngine = engine
+                self.pendingMusicBRIREngine = nil
+                self.renderEngine.setMusicBRIREngine(engine)
+                if engine != nil {
+                    self.disposeSurroundEngineImmediately()
+                } else if self.effectiveSpatialMode.usesSurroundHRTF {
+                    self.ensureSurroundEngineStopped(sampleRate: sr)
+                } else {
+                    self.disposeSurroundEngineImmediately()
+                }
             }
         }
     }
@@ -198,26 +241,28 @@ final class AudioPipelineCoordinator {
     /// - BRIR -> BRIR: 45 ms true zero-stop S-curve crossfade (zero silence dip!)
     /// - Built-in 12ch <-> Atmos BRIR: zero-stop mute-swap
     func setAtmosBRIREngineSmooth(_ engine: MIMOConvolverEngine?) async {
-        guard isIOProcRunning else {
-            setAtmosBRIREngineWhileStopped(engine)
-            return
-        }
+        await runSerialized {
+            guard self.isIOProcRunning else {
+                self.setAtmosBRIREngineWhileStopped(engine)
+                return
+            }
 
-        if let newEngine = engine, atmosBRIREngine != nil {
-            await performAtmosBRIRTrueCrossfade(to: newEngine)
-            return
-        }
+            if let newEngine = engine, self.atmosBRIREngine != nil {
+                await self.performAtmosBRIRTrueCrossfade(to: newEngine)
+                return
+            }
 
-        let sr = currentOutputDevice?.sampleRate ?? 48_000.0
-        await withRenderSuspendedSmooth {
-            self.atmosBRIREngine = engine
-            self.pendingAtmosBRIREngine = nil
-            self.renderEngine.setAtmosBRIREngine(engine)
-            if self.isAtmos714Active {
-                if engine == nil {
-                    self.ensureDiscrete71EngineStopped(sampleRate: sr)
-                } else {
-                    self.disposeDiscrete71EngineImmediately(keepDiscreteModeFlag: true)
+            let sr = self.currentOutputDevice?.sampleRate ?? 48_000.0
+            await self.withRenderSuspendedSmooth {
+                self.atmosBRIREngine = engine
+                self.pendingAtmosBRIREngine = nil
+                self.renderEngine.setAtmosBRIREngine(engine)
+                if self.isAtmos714Active {
+                    if engine == nil {
+                        self.ensureDiscrete71EngineStopped(sampleRate: sr)
+                    } else {
+                        self.disposeDiscrete71EngineImmediately(keepDiscreteModeFlag: true)
+                    }
                 }
             }
         }
@@ -232,76 +277,84 @@ final class AudioPipelineCoordinator {
     ) async {
         guard updateMusic || updateAtmos else { return }
 
-        if !isIOProcRunning {
-            if updateMusic { setMusicBRIREngineWhileStopped(music) }
-            if updateAtmos { setAtmosBRIREngineWhileStopped(atmos) }
-            return
-        }
-
-        let canCrossfadeMusic = !updateMusic || (music != nil && musicBRIREngine != nil)
-        let canCrossfadeAtmos = !updateAtmos || (atmos != nil && atmosBRIREngine != nil)
-
-        if canCrossfadeMusic && canCrossfadeAtmos {
-            let oldMusic = updateMusic ? musicBRIREngine : nil
-            let oldAtmos = updateAtmos ? atmosBRIREngine : nil
-
-            if updateMusic, let newMusic = music {
-                pendingMusicBRIREngine = newMusic
-                renderEngine.beginMusicBRIRCrossfade(to: newMusic)
-            }
-            if updateAtmos, let newAtmos = atmos {
-                pendingAtmosBRIREngine = newAtmos
-                renderEngine.beginAtmosBRIRCrossfade(to: newAtmos)
+        await runSerialized {
+            if !self.isIOProcRunning {
+                if updateMusic { self.setMusicBRIREngineWhileStopped(music) }
+                if updateAtmos { self.setAtmosBRIREngineWhileStopped(atmos) }
+                return
             }
 
-            for _ in 0..<18 {
-                let mDone = !updateMusic || renderEngine.isMusicBRIRCrossfadeDone
-                let aDone = !updateAtmos || renderEngine.isAtmosBRIRCrossfadeDone
-                if (mDone && aDone) || !isIOProcRunning {
-                    break
+            let canCrossfadeMusic = !updateMusic || (music != nil && self.musicBRIREngine != nil)
+            let canCrossfadeAtmos = !updateAtmos || (atmos != nil && self.atmosBRIREngine != nil)
+
+            if canCrossfadeMusic && canCrossfadeAtmos {
+                let retainedOldMusic = (updateMusic ? self.musicBRIREngine : nil).map { Unmanaged.passRetained($0) }
+                let retainedOldAtmos = (updateAtmos ? self.atmosBRIREngine : nil).map { Unmanaged.passRetained($0) }
+
+                let musicNeedsCrossfade = updateMusic && self.isMusicBRIRChainCurrentlyActive
+                let atmosNeedsCrossfade = updateAtmos && self.isAtmosBRIRChainCurrentlyActive
+
+                if musicNeedsCrossfade, let newMusic = music {
+                    self.pendingMusicBRIREngine = newMusic
+                    self.renderEngine.beginMusicBRIRCrossfade(to: newMusic)
                 }
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-
-            if updateMusic, let newMusic = music {
-                musicBRIREngine = newMusic
-                renderEngine.commitMusicBRIRCrossfade(to: newMusic)
-                pendingMusicBRIREngine = nil
-            }
-            if updateAtmos, let newAtmos = atmos {
-                atmosBRIREngine = newAtmos
-                renderEngine.commitAtmosBRIRCrossfade(to: newAtmos)
-                pendingAtmosBRIREngine = nil
-            }
-
-            await waitForOneIOCallback()
-            _ = (oldMusic, oldAtmos)
-            return
-        }
-
-        let sr = currentOutputDevice?.sampleRate ?? 48_000.0
-        await withRenderSuspendedSmooth {
-            if updateMusic {
-                self.musicBRIREngine = music
-                self.pendingMusicBRIREngine = nil
-                self.renderEngine.setMusicBRIREngine(music)
-                if music != nil {
-                    self.disposeSurroundEngineImmediately()
-                } else if self.effectiveSpatialMode.usesSurroundHRTF {
-                    self.ensureSurroundEngineStopped(sampleRate: sr)
-                } else {
-                    self.disposeSurroundEngineImmediately()
+                if atmosNeedsCrossfade, let newAtmos = atmos {
+                    self.pendingAtmosBRIREngine = newAtmos
+                    self.renderEngine.beginAtmosBRIRCrossfade(to: newAtmos)
                 }
+
+                if musicNeedsCrossfade || atmosNeedsCrossfade {
+                    for _ in 0..<18 {
+                        let mDone = !musicNeedsCrossfade || self.renderEngine.isMusicBRIRCrossfadeDone
+                        let aDone = !atmosNeedsCrossfade || self.renderEngine.isAtmosBRIRCrossfadeDone
+                        if (mDone && aDone) || !self.isIOProcRunning {
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                }
+
+                if updateMusic, let newMusic = music {
+                    self.musicBRIREngine = newMusic
+                    self.renderEngine.commitMusicBRIRCrossfade(to: newMusic)
+                    self.pendingMusicBRIREngine = nil
+                }
+                if updateAtmos, let newAtmos = atmos {
+                    self.atmosBRIREngine = newAtmos
+                    self.renderEngine.commitAtmosBRIRCrossfade(to: newAtmos)
+                    self.pendingAtmosBRIREngine = nil
+                }
+
+                await self.waitForOneIOCallback()
+                retainedOldMusic?.release()
+                retainedOldAtmos?.release()
+                return
             }
-            if updateAtmos {
-                self.atmosBRIREngine = atmos
-                self.pendingAtmosBRIREngine = nil
-                self.renderEngine.setAtmosBRIREngine(atmos)
-                if self.isAtmos714Active {
-                    if atmos == nil {
-                        self.ensureDiscrete71EngineStopped(sampleRate: sr)
+
+            let sr = self.currentOutputDevice?.sampleRate ?? 48_000.0
+            await self.withRenderSuspendedSmooth {
+                if updateMusic {
+                    self.musicBRIREngine = music
+                    self.pendingMusicBRIREngine = nil
+                    self.renderEngine.setMusicBRIREngine(music)
+                    if music != nil {
+                        self.disposeSurroundEngineImmediately()
+                    } else if self.effectiveSpatialMode.usesSurroundHRTF {
+                        self.ensureSurroundEngineStopped(sampleRate: sr)
                     } else {
-                        self.disposeDiscrete71EngineImmediately(keepDiscreteModeFlag: true)
+                        self.disposeSurroundEngineImmediately()
+                    }
+                }
+                if updateAtmos {
+                    self.atmosBRIREngine = atmos
+                    self.pendingAtmosBRIREngine = nil
+                    self.renderEngine.setAtmosBRIREngine(atmos)
+                    if self.isAtmos714Active {
+                        if atmos == nil {
+                            self.ensureDiscrete71EngineStopped(sampleRate: sr)
+                        } else {
+                            self.disposeDiscrete71EngineImmediately(keepDiscreteModeFlag: true)
+                        }
                     }
                 }
             }
@@ -321,18 +374,20 @@ final class AudioPipelineCoordinator {
         renderEngine.setAtmosBRIREngine(engine)
     }
 
-    /// Smoothly fades master output down to silence over ~25 ms S-curve, stops IOProc and destroys
+    /// Smoothly fades master output down to silence over 35 ms S-curve, stops IOProc and destroys
     /// ONLY the Aggregate Device — intentionally keeping the `.muted` Process Tap AND built-in spatial engines
     /// alive so audio sources never leak raw audio while the DAC re-clocks.
     func suspendForSampleRateSwitch() async {
-        deferredSurroundDisposeTask?.cancel()
-        deferredSurroundDisposeTask = nil
+        await runSerialized {
+            self.deferredSurroundDisposeTask?.cancel()
+            self.deferredSurroundDisposeTask = nil
 
-        if isIOProcRunning {
-            await waitForMasterFadeOut()
+            if self.isIOProcRunning {
+                await self.waitForMasterFadeOut()
+            }
+
+            self.stopIOAndAggregateKeepingTapAndSurround()
         }
-
-        stopIOAndAggregateKeepingTapAndSurround()
     }
 
     /// Updates built-in spatial engines in-place while IOProc is stopped (overlapping with DAC re-clocking).
@@ -365,12 +420,14 @@ final class AudioPipelineCoordinator {
         renderEngine.setAURenderBlock(renderBlock)
     }
 
-    /// Smoothly fades master output down to silence over ~25 ms S-curve before stopping the audio pipeline.
+    /// Smoothly fades master output down to silence over 35 ms S-curve before stopping the audio pipeline.
     func fadeOutAndStop() async {
-        if isIOProcRunning {
-            await waitForMasterFadeOut()
+        await runSerialized {
+            if self.isIOProcRunning {
+                await self.waitForMasterFadeOut()
+            }
+            self.stop()
         }
-        stop()
     }
 
     @discardableResult
@@ -449,6 +506,7 @@ final class AudioPipelineCoordinator {
                 ioProcID = validIOProcID
 
                 let effective = effectiveSpatialMode
+                activeSampleRate = outputDevice.sampleRate
                 renderEngine.spatialMode = effective
                 renderEngine.setSampleRate(outputDevice.sampleRate)
 
@@ -533,6 +591,7 @@ final class AudioPipelineCoordinator {
                 }
 
                 isAtmos714Active = true
+                activeSampleRate = physicalOutput.sampleRate
                 renderEngine.setSampleRate(physicalOutput.sampleRate)
                 renderEngine.prepareForFadeIn(waitForSignal: waitForSignalOnFadeIn)
                 renderEngine.isActive = true
@@ -693,16 +752,38 @@ final class AudioPipelineCoordinator {
         renderEngine.setRenderSuspended(false)
     }
 
-    private func performMusicBRIRTrueCrossfade(to newEngine: MIMOConvolverEngine) async {
-        let oldEngine = musicBRIREngine
-        pendingMusicBRIREngine = newEngine
-        renderEngine.beginMusicBRIRCrossfade(to: newEngine)
+    /// Serializes async pipeline mutations so concurrent tasks never interleave `withRenderSuspendedSmooth`,
+    /// `waitForMasterFadeOut`, or BRIR crossfade state transitions.
+    private func runSerialized(_ operation: @escaping @MainActor () async -> Void) async {
+        let previous = operationQueueTail
+        let task = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+        operationQueueTail = task
+        await task.value
+    }
 
-        for _ in 0..<18 {
-            if renderEngine.isMusicBRIRCrossfadeDone || !isIOProcRunning {
-                break
+    private var isMusicBRIRChainCurrentlyActive: Bool {
+        !renderEngine.isBypassed && effectiveSpatialMode != .off && (!isAtmos714Active || !isLiveMultichannelActive)
+    }
+
+    private var isAtmosBRIRChainCurrentlyActive: Bool {
+        !renderEngine.isBypassed && isAtmos714Active && isLiveMultichannelActive
+    }
+
+    private func performMusicBRIRTrueCrossfade(to newEngine: MIMOConvolverEngine) async {
+        let retainedOld = musicBRIREngine.map { Unmanaged.passRetained($0) }
+        if isMusicBRIRChainCurrentlyActive {
+            pendingMusicBRIREngine = newEngine
+            renderEngine.beginMusicBRIRCrossfade(to: newEngine)
+
+            for _ in 0..<18 {
+                if renderEngine.isMusicBRIRCrossfadeDone || !isIOProcRunning {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(5))
             }
-            try? await Task.sleep(for: .milliseconds(5))
         }
 
         musicBRIREngine = newEngine
@@ -710,19 +791,21 @@ final class AudioPipelineCoordinator {
         pendingMusicBRIREngine = nil
 
         await waitForOneIOCallback()
-        _ = oldEngine
+        retainedOld?.release()
     }
 
     private func performAtmosBRIRTrueCrossfade(to newEngine: MIMOConvolverEngine) async {
-        let oldEngine = atmosBRIREngine
-        pendingAtmosBRIREngine = newEngine
-        renderEngine.beginAtmosBRIRCrossfade(to: newEngine)
+        let retainedOld = atmosBRIREngine.map { Unmanaged.passRetained($0) }
+        if isAtmosBRIRChainCurrentlyActive {
+            pendingAtmosBRIREngine = newEngine
+            renderEngine.beginAtmosBRIRCrossfade(to: newEngine)
 
-        for _ in 0..<18 {
-            if renderEngine.isAtmosBRIRCrossfadeDone || !isIOProcRunning {
-                break
+            for _ in 0..<18 {
+                if renderEngine.isAtmosBRIRCrossfadeDone || !isIOProcRunning {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(5))
             }
-            try? await Task.sleep(for: .milliseconds(5))
         }
 
         atmosBRIREngine = newEngine
@@ -730,15 +813,19 @@ final class AudioPipelineCoordinator {
         pendingAtmosBRIREngine = nil
 
         await waitForOneIOCallback()
-        _ = oldEngine
+        retainedOld?.release()
     }
 
     /// Waits for at least one full IOProc cycle (or render-body exit) so previously unretained engines
-    /// are guaranteed unreachable from the RT thread before ARC releases them on MainActor.
+    /// are guaranteed unreachable from the RT thread before explicit release on MainActor.
     private func waitForOneIOCallback() async {
         guard isIOProcRunning else { return }
         let startCount = renderEngine.currentIOCallbackCount
-        for _ in 0..<10 {
+        let sr = max(8_000.0, activeSampleRate)
+        // Cover at least two 2048-frame callbacks plus scheduling margin across all sample rates.
+        let maxWaitMs = max(60, Int(ceil((2048.0 / sr) * 2000.0)) + 20)
+        let iterations = max(15, (maxWaitMs + 3) / 4)
+        for _ in 0..<iterations {
             if !isIOProcRunning || renderEngine.currentIOCallbackCount != startCount {
                 break
             }

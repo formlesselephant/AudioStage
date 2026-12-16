@@ -69,6 +69,7 @@ struct MenuBarViewModel {
     var visualState: MenuBarVisualState = .waitingForAudio
     var outputDeviceSummary: String = "Not Connected"
     var statusSummary: String = "Idle"
+    var clipCount: UInt64 = 0
     var isBypassed: Bool = false
     var spatialMode: SpatialMode = .off
     var isWideEnvelopmentEnabled: Bool = false
@@ -92,8 +93,13 @@ struct MenuBarViewModel {
     var isEnabledForDevice: Bool = false
     var isAutoSampleRateEnabled: Bool = true
     var atmosMode: AtmosMode = .eqOnly
-    var atmosGain: AtmosGainPreset = .plus2
+    var atmosGain: AtmosGainPreset = .zero
+    var outputGainDB: Float = 0.0
+    var isMatchingDryLevel: Bool = false
+    var canMatchDryLevel: Bool = false
     var isAutoStandbyEnabled: Bool = true
+    var isSignalMonitorVisible: Bool = false
+    var isLaunchAtLoginEnabled: Bool = false
     var selectedPluginName: String? = nil
     var availablePluginNames: [String] = []
     var canToggleBypass: Bool = false
@@ -107,8 +113,11 @@ struct MenuBarViewModel {
 @MainActor
 private final class MenuStatusHeaderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
+    private let clipBadgeButton = NSButton(title: "Clip", target: nil, action: nil)
     private let dotView = NSView()
     private let subtitleLabel = NSTextField(labelWithString: "")
+
+    var onClearClipBadge: () -> Void = {}
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -117,7 +126,21 @@ private final class MenuStatusHeaderView: NSView {
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        clipBadgeButton.target = self
+        clipBadgeButton.action = #selector(handleClearClip)
+        clipBadgeButton.isBordered = false
+        clipBadgeButton.font = .systemFont(ofSize: 9.5, weight: .semibold)
+        clipBadgeButton.contentTintColor = .systemOrange
+        clipBadgeButton.wantsLayer = true
+        clipBadgeButton.layer?.cornerRadius = 4
+        clipBadgeButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.18).cgColor
+        clipBadgeButton.toolTip = "Click to clear clip indicator"
+        clipBadgeButton.isHidden = true
+        clipBadgeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        clipBadgeButton.translatesAutoresizingMaskIntoConstraints = false
 
         dotView.wantsLayer = true
         dotView.layer?.cornerRadius = 3.5
@@ -129,13 +152,19 @@ private final class MenuStatusHeaderView: NSView {
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(titleLabel)
+        addSubview(clipBadgeButton)
         addSubview(dotView)
         addSubview(subtitleLabel)
 
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: clipBadgeButton.leadingAnchor, constant: -8),
+
+            clipBadgeButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            clipBadgeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            clipBadgeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            clipBadgeButton.heightAnchor.constraint(equalToConstant: 16),
 
             dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             dotView.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
@@ -154,10 +183,16 @@ private final class MenuStatusHeaderView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(title: String, subtitle: String, dotColor: NSColor) {
+    func update(title: String, subtitle: String, dotColor: NSColor, hasClip: Bool) {
         titleLabel.stringValue = title
         subtitleLabel.stringValue = subtitle
         dotView.layer?.backgroundColor = dotColor.cgColor
+        clipBadgeButton.isHidden = !hasClip
+    }
+
+    @objc private func handleClearClip() {
+        clipBadgeButton.isHidden = true
+        onClearClipBadge()
     }
 }
 
@@ -165,6 +200,7 @@ private final class MenuStatusHeaderView: NSView {
 final class StatusBarController: NSObject, NSMenuDelegate {
     struct Actions {
         var onMenuWillOpen: () -> Void = {}
+        var onResetClipCount: () -> Void = {}
         var onToggleBypass: () -> Void = {}
         var onSelectSpatialMode: (SpatialMode) -> Void = { _ in }
         var onToggleWideEnvelopment: () -> Void = {}
@@ -184,6 +220,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onToggleAutoSampleRate: () -> Void = {}
         var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
         var onSelectAtmosGain: (AtmosGainPreset) -> Void = { _ in }
+        var onSelectOutputGainDB: (Float) -> Void = { _ in }
+        var onMatchDryLevel: () -> Void = {}
+        var onToggleSignalMonitor: () -> Void = {}
+        var onToggleLaunchAtLogin: () -> Void = {}
         var onToggleAutoStandby: () -> Void = {}
         var onOpenPluginWindow: () -> Void = {}
         var onSelectNonePlugin: () -> Void = {}
@@ -197,6 +237,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var actions: Actions
     private var viewModel = MenuBarViewModel()
+    private(set) var isMenuOpen: Bool = false
 
     private let headerItem = NSMenuItem()
     private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 268, height: 46))
@@ -217,6 +258,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private let settingsSubmenuParentItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
     private let settingsSubmenu = NSMenu(title: "Settings")
+    private let signalMonitorItem = NSMenuItem(title: "Signal Monitor", action: #selector(handleToggleSignalMonitor), keyEquivalent: "m")
+    private let outputGainParentItem = NSMenuItem(title: "Output Gain · 0.0 dB", action: nil, keyEquivalent: "")
+    private let outputGainSubmenu = NSMenu(title: "Output Gain")
     private let autoRateItem = NSMenuItem(title: "Auto Sample Rate", action: #selector(handleToggleAutoSampleRate), keyEquivalent: "")
     private let autoStandbyItem = NSMenuItem(title: "Auto Standby", action: #selector(handleToggleAutoStandby), keyEquivalent: "")
     private let brirAutoLevelItem = NSMenuItem(title: "BRIR Auto Level", action: #selector(handleToggleBRIRAutoLevel), keyEquivalent: "")
@@ -224,9 +268,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let stereoAtmosParentItem = NSMenuItem(title: "Stereo Atmos", action: nil, keyEquivalent: "")
     private let stereoAtmosSubmenu = NSMenu(title: "Stereo Atmos")
     private var stereoAtmosItems: [(AtmosMode, NSMenuItem)] = []
-    private let atmosGainParentItem = NSMenuItem(title: "Atmos Gain · +2 dB", action: nil, keyEquivalent: "")
+    private let atmosGainParentItem = NSMenuItem(title: "Atmos Gain · 0 dB", action: nil, keyEquivalent: "")
     private let atmosGainSubmenu = NSMenu(title: "Atmos Gain")
     private var atmosGainItems: [(AtmosGainPreset, NSMenuItem)] = []
+    private let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(handleToggleLaunchAtLogin), keyEquivalent: "")
     private let reconnectItem = NSMenuItem(title: "Reconnect", action: #selector(handleReconnect), keyEquivalent: "r")
 
     private let quitItem = NSMenuItem(title: "Quit AudioStage", action: #selector(handleQuit), keyEquivalent: "q")
@@ -235,12 +280,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         self.actions = actions
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
+        headerView.onClearClipBadge = { [weak self] in
+            self?.actions.onResetClipCount()
+        }
         configureStatusButton()
         configureMenu()
-        apply(viewModel)
+        apply(viewModel, rebuildSubmenus: true)
     }
 
-    func apply(_ newModel: MenuBarViewModel) {
+    func apply(_ newModel: MenuBarViewModel, rebuildSubmenus: Bool = true) {
         viewModel = newModel
 
         if let button = statusItem.button {
@@ -249,10 +297,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.image?.accessibilityDescription = newModel.visualState.accessibilityDescription
         }
 
+        // Skip menu header/submenu rebuilds while menu is closed to eliminate idle main-thread work.
+        guard rebuildSubmenus else { return }
+
         headerView.update(
             title: newModel.outputDeviceSummary,
             subtitle: newModel.statusSummary,
-            dotColor: newModel.visualState.dotColor
+            dotColor: newModel.visualState.dotColor,
+            hasClip: newModel.clipCount > 0
         )
 
         privacySettingsItem.isHidden = !newModel.showPrivacySettingsAction
@@ -283,6 +335,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             selectedName: newModel.selectedPluginName
         )
 
+        signalMonitorItem.state = newModel.isSignalMonitorVisible ? .on : .off
+        rebuildOutputGainSubmenu(
+            currentDB: newModel.outputGainDB,
+            isMatching: newModel.isMatchingDryLevel,
+            canMatch: newModel.canMatchDryLevel
+        )
+
         autoRateItem.isEnabled = newModel.canToggleSampleRate
         autoRateItem.state = newModel.isAutoSampleRateEnabled ? .on : .off
 
@@ -308,12 +367,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             item.state = (preset == newModel.atmosGain) ? .on : .off
         }
 
+        launchAtLoginItem.state = newModel.isLaunchAtLoginEnabled ? .on : .off
         reconnectItem.isEnabled = newModel.canReconnect
     }
 
     // MARK: - NSMenuDelegate
 
     func menuDidClose(_ menu: NSMenu) {
+        isMenuOpen = false
         statusItem.menu = nil
     }
 
@@ -362,6 +423,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         stageSubmenu.autoenablesItems = false
         pluginSubmenu.autoenablesItems = false
         settingsSubmenu.autoenablesItems = false
+        outputGainSubmenu.autoenablesItems = false
         stereoAtmosSubmenu.autoenablesItems = false
         atmosGainSubmenu.autoenablesItems = false
         headerItem.view = headerView
@@ -371,10 +433,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             deviceTakeoverItem,
             bypassItem,
             openPluginItem,
+            signalMonitorItem,
             autoRateItem,
             autoStandbyItem,
             brirAutoLevelItem,
             excludeCallsItem,
+            launchAtLoginItem,
             reconnectItem,
             quitItem
         ] {
@@ -386,6 +450,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         sourceSubmenuParentItem.submenu = sourceSubmenu
         stageSubmenuParentItem.submenu = stageSubmenu
         pluginSubmenuParentItem.submenu = pluginSubmenu
+        outputGainParentItem.submenu = outputGainSubmenu
 
         stereoAtmosItems = AtmosMode.allCases.map { mode in
             let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleSelectAtmosMode(_:)), keyEquivalent: "")
@@ -405,6 +470,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         atmosGainParentItem.submenu = atmosGainSubmenu
 
+        settingsSubmenu.addItem(signalMonitorItem)
+        settingsSubmenu.addItem(outputGainParentItem)
+        settingsSubmenu.addItem(.separator())
         settingsSubmenu.addItem(autoRateItem)
         settingsSubmenu.addItem(autoStandbyItem)
         settingsSubmenu.addItem(brirAutoLevelItem)
@@ -412,6 +480,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         settingsSubmenu.addItem(excludeCallsItem)
         settingsSubmenu.addItem(stereoAtmosParentItem)
         settingsSubmenu.addItem(.separator())
+        settingsSubmenu.addItem(launchAtLoginItem)
         settingsSubmenu.addItem(reconnectItem)
         settingsSubmenuParentItem.submenu = settingsSubmenu
 
@@ -430,6 +499,60 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(settingsSubmenuParentItem)
         menu.addItem(quitItem)
+    }
+
+    private func rebuildOutputGainSubmenu(currentDB: Float, isMatching: Bool, canMatch: Bool) {
+        let clamped = PreferencesStore.clampOutputGainDB(currentDB)
+        outputGainParentItem.title = "Output Gain · \(PreferencesStore.formattedOutputGainDB(clamped))"
+        outputGainSubmenu.removeAllItems()
+
+        let matchTitle = isMatching ? "Matching Dry Level..." : "Match Dry Level"
+        let matchItem = NSMenuItem(
+            title: matchTitle,
+            action: #selector(handleMatchDryLevel),
+            keyEquivalent: ""
+        )
+        matchItem.target = self
+        matchItem.isEnabled = canMatch && !isMatching
+        outputGainSubmenu.addItem(matchItem)
+
+        let resetItem = NSMenuItem(
+            title: "Reset · 0.0 dB",
+            action: #selector(handleResetOutputGain),
+            keyEquivalent: ""
+        )
+        resetItem.target = self
+        resetItem.isEnabled = abs(clamped) >= 0.05
+        outputGainSubmenu.addItem(resetItem)
+
+        outputGainSubmenu.addItem(.separator())
+
+        var matchedPreset = false
+        for presetDB in PreferencesStore.outputGainMenuPresets {
+            let item = NSMenuItem(
+                title: PreferencesStore.formattedOutputGainDB(presetDB),
+                action: #selector(handleSelectOutputGainPreset(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = NSNumber(value: presetDB)
+            let isSelected = abs(clamped - presetDB) < 0.05
+            if isSelected { matchedPreset = true }
+            item.state = isSelected ? .on : .off
+            outputGainSubmenu.addItem(item)
+        }
+
+        if !matchedPreset {
+            outputGainSubmenu.addItem(.separator())
+            let customItem = NSMenuItem(
+                title: "Matched · \(PreferencesStore.formattedOutputGainDB(clamped))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            customItem.state = .on
+            customItem.isEnabled = false
+            outputGainSubmenu.addItem(customItem)
+        }
     }
 
     private func rebuildSourceSubmenu(
@@ -720,10 +843,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         }
 
+        isMenuOpen = true
         actions.onMenuWillOpen()
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
+        isMenuOpen = false
     }
 
     @objc private func handleToggleBypass() {
@@ -818,6 +943,27 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleSelectAtmosGain(_ sender: NSMenuItem) {
         actions.onSelectAtmosGain(AtmosGainPreset(rawIndex: sender.tag))
+    }
+
+    @objc private func handleSelectOutputGainPreset(_ sender: NSMenuItem) {
+        guard let number = sender.representedObject as? NSNumber else { return }
+        actions.onSelectOutputGainDB(number.floatValue)
+    }
+
+    @objc private func handleMatchDryLevel() {
+        actions.onMatchDryLevel()
+    }
+
+    @objc private func handleResetOutputGain() {
+        actions.onSelectOutputGainDB(0.0)
+    }
+
+    @objc private func handleToggleSignalMonitor() {
+        actions.onToggleSignalMonitor()
+    }
+
+    @objc private func handleToggleLaunchAtLogin() {
+        actions.onToggleLaunchAtLogin()
     }
 
     @objc private func handleToggleAutoStandby() {

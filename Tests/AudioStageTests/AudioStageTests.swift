@@ -1,0 +1,250 @@
+import Foundation
+import Testing
+@testable import AudioStage
+
+@Suite("AudioStage Core Tests")
+struct AudioStageTests {
+    @MainActor
+    @Test("SampleRateController exact match and integer-divisor fallback")
+    func sampleRateSelectionExactAndFallback() {
+        let supported = [44_100.0, 48_000.0, 88_200.0, 96_000.0]
+        #expect(SampleRateController.selectBestSupportedSampleRate(target: 96_000.0, supported: supported) == 96_000.0)
+        #expect(SampleRateController.selectBestSupportedSampleRate(target: 44_100.0, supported: supported) == 44_100.0)
+        #expect(SampleRateController.selectBestSupportedSampleRate(target: 192_000.0, supported: supported) == 96_000.0)
+        #expect(SampleRateController.selectBestSupportedSampleRate(target: 176_400.0, supported: supported) == 88_200.0)
+    }
+
+    @Test("BRIRLibrary canonical 22ch channel remapping")
+    func brirCanonicalRemapFormats() {
+        let raw4: [[Float]] = [[1], [2], [3], [4]]
+        let mapped4 = BRIRLibrary.remapToCanonical22(rawChannels: raw4, format: .stereo4ch)
+        #expect(mapped4.count == 22)
+        #expect(mapped4[0] == [1])
+        #expect(mapped4[1] == [2])
+        #expect(mapped4[2] == [3])
+        #expect(mapped4[3] == [4])
+        #expect(mapped4[4].isEmpty)
+
+        let raw7: [[Float]] = [[1], [2], [3], [4], [5], [6], [7]]
+        let mapped7 = BRIRLibrary.remapToCanonical22(rawChannels: raw7, format: .hesuvi7ch)
+        #expect(mapped7[0] == [1])
+        #expect(mapped7[1] == [2])
+        #expect(mapped7[2] == [2])
+        #expect(mapped7[3] == [1])
+        #expect(mapped7[4] == [7])
+        #expect(mapped7[5] == [7])
+        #expect(mapped7[6] == [3])
+        #expect(mapped7[7] == [4])
+        #expect(mapped7[8] == [4])
+        #expect(mapped7[9] == [3])
+    }
+
+    @Test("BRIRLibrary resample preserves impulse integral within 0.05 dB")
+    func brirResamplePreservesImpulseIntegral() throws {
+        var impulse = [Float](repeating: 0, count: 4800)
+        impulse[120] = 1.0
+        let resampled = try BRIRLibrary.resampleAndTrim(
+            impulse,
+            from: 48_000.0,
+            to: 96_000.0,
+            maxFrames: 9600,
+            fadeOutFrames: 200
+        )
+        #expect(resampled.count == 9600)
+        let integral = resampled.reduce(0.0) { $0 + Double($1) }
+        let errDB = abs(20.0 * log10(abs(integral)))
+        #expect(errDB < 0.05)
+    }
+
+    @MainActor
+    @Test("LogStreamParser detects Lossless 96 kHz and gapless Dolby Atmos transitions")
+    func logStreamParserLosslessAndAtmos() {
+        var parser = LogStreamParser()
+        let buildLossless = "2026-12-15 20:00:01.100 Df Music subaq_buildCAAudioQueue: RP/abc123 sampleRate:96000 format:'lpcm' channelsPerFrame:2"
+        let startLossless = "2026-12-15 20:00:01.150 Df Music figAudioQueueStartCommon: RP/abc123 starting active audio queue hostTimeNow:100.0 + 0.05"
+        #expect(parser.consume(line: buildLossless) == nil)
+        let fmt1 = parser.consume(line: startLossless)
+        #expect(fmt1?.sampleRate == 96_000.0)
+        #expect(fmt1?.isAtmos == false)
+
+        let buildAtmos = "2026-12-15 20:03:00.000 Df Music subaq_buildCAAudioQueue: RP/def456 sampleRate:48000 format:'ec+3' channelsPerFrame:16"
+        let startFuture = "2026-12-15 20:03:00.050 Df Music figAudioQueueStartCommon: RP/def456 starting active audio queue hostTimeNow:280.0 + 12.5"
+        let renderNext = "2026-12-15 20:03:12.550 Df Music firstFrameWillRenderForItem"
+        #expect(parser.consume(line: buildAtmos) == nil)
+        #expect(parser.consume(line: startFuture) == nil)
+        let fmt2 = parser.consume(line: renderNext)
+        #expect(fmt2?.sampleRate == 48_000.0)
+        #expect(fmt2?.isAtmos == true)
+    }
+
+    @MainActor
+    @Test("PreferencesStore Per-Device Profile, Atmos Gain, and Output Gain round-trip")
+    func deviceProfileAndOutputGainPersistence() throws {
+        let suiteName = "AudioStageTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = PreferencesStore(defaults: defaults)
+        #expect(store.outputGainDB == 0.0)
+        #expect(store.atmosGain == .zero)
+        #expect(store.atmosGain.linearGain == 1.0)
+        #expect(AtmosGainPreset.allCases.map(\.decibels) == [-6.0, -4.0, -2.0, 0.0, 2.0, 4.0])
+        #expect(PreferencesStore.linearGain(fromDB: 0.0) == 1.0)
+        #expect(PreferencesStore.clampOutputGainDB(25.0) == 12.0)
+        #expect(PreferencesStore.clampOutputGainDB(-25.0) == -12.0)
+
+        store.spatialMode = .surround6
+        store.musicBRIRFilename = "Music - Calypso Studio.wav"
+        store.atmosGain = .minus2
+        store.outputGainDB = -1.5
+        let profile = store.currentSettingsProfile(selectedPluginID: "aufx-eqmc-aiai")
+        store.saveDeviceProfile(profile, for: "BuiltInHeadphoneUID")
+
+        store.spatialMode = .off
+        store.musicBRIRFilename = nil
+        store.atmosGain = .zero
+        store.outputGainDB = 0.0
+
+        let loaded = try #require(store.deviceProfile(for: "BuiltInHeadphoneUID"))
+        #expect(loaded == profile)
+        store.applyDeviceProfileToActivePreferences(loaded)
+        #expect(store.spatialMode == .surround6)
+        #expect(store.musicBRIRFilename == "Music - Calypso Studio.wav")
+        #expect(store.atmosGain == .minus2)
+        #expect(store.outputGainDB == -1.5)
+    }
+
+    @Test("MIMOConvolverEngine 96 kHz UPOLS impulse unity")
+    func mimoConvolverImpulseUnityAt96kHz() throws {
+        var ir = [Float](repeating: 0, count: 2048)
+        ir[64] = 1.0
+        var speakerIRs = [[Float]](repeating: [], count: 22)
+        speakerIRs[0] = ir
+        speakerIRs[1] = [Float](repeating: 0, count: 2048)
+        speakerIRs[2] = [Float](repeating: 0, count: 2048)
+        speakerIRs[3] = ir
+        var active = [Bool](repeating: false, count: 11)
+        active[0] = true
+        active[1] = true
+
+        let dummyPreset = BRIRPreset(
+            filename: "unit.wav",
+            displayName: "Unit",
+            url: URL(fileURLWithPath: "/tmp/unit.wav"),
+            channelCount: 4,
+            format: .stereo4ch,
+            sourceSampleRate: 96_000.0,
+            durationSeconds: Double(ir.count) / 96_000.0
+        )
+        let prepared = PreparedBRIR(
+            preset: dummyPreset,
+            sampleRate: 96_000.0,
+            roomTail: .control,
+            autoLevelApplied: false,
+            appliedAutoGainDB: 0.0,
+            directPeakDelaySamples: 64,
+            format: .stereo4ch,
+            speakerIRs: speakerIRs,
+            activeSpeakers: active,
+            maxIRLength: ir.count
+        )
+
+        let convolver = try #require(MIMOConvolverEngine(prepared: prepared))
+        let n = 512
+        var inL = [Float](repeating: 0, count: n)
+        var inR = [Float](repeating: 0, count: n)
+        inL[0] = 1.0
+        inR[0] = -0.5
+        var outL = [Float](repeating: 0, count: n)
+        var outR = [Float](repeating: 0, count: n)
+
+        convolver.renderStereo(
+            inLeft: inL,
+            inRight: inR,
+            frames: n,
+            modeRaw: SpatialMode.nearfield.rawIndex,
+            wideEnvelopment: false,
+            centerFocus: false,
+            destLeft: &outL,
+            destRight: &outR
+        )
+
+        #expect(abs(outL[64] - 1.0) < 1e-6)
+        #expect(abs(outR[64] - (-0.5)) < 1e-6)
+    }
+
+    @Test("MIMOConvolverEngine post-120 Hz LPF LFE telemetry passes 60 Hz and rejects 1 kHz")
+    func mimoConvolverFilteredLFEMeter() throws {
+        var ir = [Float](repeating: 0, count: 2048)
+        ir[64] = 1.0
+        var speakerIRs = [[Float]](repeating: [], count: 22)
+        speakerIRs[0] = ir
+        speakerIRs[1] = [Float](repeating: 0, count: 2048)
+        speakerIRs[2] = [Float](repeating: 0, count: 2048)
+        speakerIRs[3] = ir
+        var active = [Bool](repeating: false, count: 11)
+        active[0] = true
+        active[1] = true
+
+        let sr = 96_000.0
+        let dummyPreset = BRIRPreset(
+            filename: "unit_lfe.wav",
+            displayName: "UnitLFE",
+            url: URL(fileURLWithPath: "/tmp/unit_lfe.wav"),
+            channelCount: 4,
+            format: .stereo4ch,
+            sourceSampleRate: sr,
+            durationSeconds: Double(ir.count) / sr
+        )
+        let prepared = PreparedBRIR(
+            preset: dummyPreset,
+            sampleRate: sr,
+            roomTail: .control,
+            autoLevelApplied: false,
+            appliedAutoGainDB: 0.0,
+            directPeakDelaySamples: 64,
+            format: .stereo4ch,
+            speakerIRs: speakerIRs,
+            activeSpeakers: active,
+            maxIRLength: ir.count
+        )
+
+        let convolver = try #require(MIMOConvolverEngine(prepared: prepared))
+        let frames = 512
+        let zeros = [Float](repeating: 0, count: frames)
+        var outL = [Float](repeating: 0, count: frames)
+        var outR = [Float](repeating: 0, count: frames)
+
+        func runTone(freq: Double, measureLFE: Bool) -> Float {
+            convolver.resetState()
+            var lastRMS: Float = 0
+            for block in 0..<8 {
+                var lfeBuf = [Float](repeating: 0, count: frames)
+                for i in 0..<frames {
+                    let t = Double(block * frames + i) / sr
+                    lfeBuf[i] = 0.5 * Float(sin(2.0 * .pi * freq * t))
+                }
+                convolver.renderAtmos714(
+                    chL: zeros, chR: zeros, chC: zeros, chLFE: lfeBuf,
+                    chLs: zeros, chRs: zeros, chLb: zeros, chRb: zeros,
+                    chTfl: zeros, chTfr: zeros, chTrl: zeros, chTrr: zeros,
+                    frames: frames,
+                    destLeft: &outL,
+                    destRight: &outR,
+                    measureLFE: measureLFE
+                )
+                lastRMS = convolver.lastFilteredLFERMS
+            }
+            return lastRMS
+        }
+
+        let rmsDisabled = runTone(freq: 60.0, measureLFE: false)
+        #expect(rmsDisabled == 0.0)
+
+        let rms60Hz = runTone(freq: 60.0, measureLFE: true)
+        let rms1kHz = runTone(freq: 1000.0, measureLFE: true)
+        #expect(rms60Hz > 0.25)
+        let rejectionDB = 20.0 * log10(Double(rms60Hz) / max(Double(rms1kHz), 1e-9))
+        #expect(rejectionDB > 30.0)
+    }
+}

@@ -4,7 +4,7 @@
 
 面向 Apple Silicon 的极简原生 macOS 菜单栏空间音频引擎、MIMO BRIR 房间卷积器与 Audio Unit 宿主，支持**全系统音频**、**Apple Music** 与**原生 12 声道 Dolby Atmos 7.1.4**。
 
-100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`SwiftUI`）构建，零第三方依赖。
+100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，零第三方依赖。
 
 ---
 
@@ -26,12 +26,13 @@
 - **无损直通音量镜像与护耳机制**：
   - `Atmos 7.1.4` 模式下 Process Tap 在驱动衰减前直接截获原幅 0 dBFS 浮点信号，同时键盘音量键/静音键实时镜像到物理 DAC；绝不将物理耳机音量拉满到 100%，异常退出也绝对安全。
 - **解耦 Audio Unit 插槽（`Plugin ▸`）**：
-  - 支持 `None`（零插件开销）或任意已安装的 `aufx` 插件（如 **AIAIAI: TMA-2 EQ Machine**、**Apple: AUNBandEQ**），自动持久化参数状态并提供可置顶独立窗口（`⌘E`）。
-- **智能采样率、响度平衡与休眠（`Settings ▸`）**：
-  - `Auto Sample Rate`：Apple Music 无损逐曲精确匹配采样率，视频/常规媒体自动采用 `96 → 48 kHz` 阶梯。
-  - `BRIR Auto Level`：全局 `150 Hz–6 kHz` 粉红噪声宽带响度对齐，100% 保持原始频响与 ILD/ITD。
-  - `Atmos Gain`（`-3 dB` ~ `+8 dB`，默认 `+2 dB`）：平衡杜比全景声与立体声响度差。
-  - `Auto Standby`（静音 30 秒后 `0.0% CPU`）+ 按设备独立 `Enable` 白名单 + 耳机热插拔与控制中心切设备自动恢复。
+  - 支持 `None`（零插件开销）或任意已安装的 `aufx` 插件（如 **AIAIAI: TMA-2 EQ Machine**、**Apple: AUNBandEQ**），参数独立落盘持久化、支持插件进程异常崩溃自动旁路恢复，并提供可置顶独立窗口（`⌘E`）。
+- **增益架构、按设备记忆与实时信号监测（`Settings ▸`）**：
+  - **Pre-EQ `Atmos Gain`**（`-6 dB` ~ `+4 dB`，默认 `0 dB`）：精准平衡杜比全景声与立体声响度差，不影响 Bypass 干声参考。
+  - **Post-EQ `Output Gain`**（`-6.0 dB` ~ `+6.0 dB`，`0.0 dB` 无损直通）：Stereo 与 Atmos 共享统一输出裕量，内置峰值防爆 **`Match Dry Level`**（`-2.0 dBFS` 安全上限）。
+  - **实时 `Signal Monitor` 浮窗（`⌘M`）**：可自由缩放、默认置顶，完整展示活跃 DSP 链路、采样率与缓冲延迟、30 Hz VU 阻尼声场监测（Atmos 7.1.4 类圆 7 柱 + 内圈 4 光学呼吸圆点 + `120 Hz` 滤波后 `LFE` 独立柱，Stereo 自动切换近场双柱）、输出双声道峰值表（`1.5 s` Peak-Hold）、`Gain Delta`、`DSP Load` 与防抖 `Clean / Clip` 指示（关闭浮窗时 `0.0%` 空闲开销）。
+  - **按设备独立配置档案 & `Launch at Login`**：为每台已启用输出设备独立记忆 AU 插件、Stereo/Atmos 声场、`Atmos Gain` 与 `Output Gain`，并支持原生 `SMAppService` 开机自启。
+  - `Auto Sample Rate`（Apple Music 无损逐曲精确匹配采样率，常规媒体 `96 → 48 kHz` 阶梯）、`BRIR Auto Level` 与 `Auto Standby`（静音 30 秒后 `0.0% CPU`）。
 
 ---
 
@@ -44,7 +45,8 @@ flowchart LR
     R --> E2["Atmos 7.1.4 声场: Engine + Room Tail + Atmos Gain"]
     E1 --> AU["Audio Unit 插槽: None 或 aufx 插件"]
     E2 --> AU
-    AU --> SC["-0.3 dBFS 软限幅保护与 S-Curve 包络"]
+    AU --> OG["Output Gain: 0 dB 直通或线性微调"]
+    OG --> SC["-0.3 dBFS 软限幅保护与 S-Curve 包络"]
     SC --> OUT["物理 DAC / 耳机输出"]
 ```
 
@@ -64,7 +66,7 @@ flowchart LR
 ### 一、安装 AudioStage
 
 #### 方式 1：直接下载预编译版本（推荐）
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.5.1-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.6.0-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 由于开源版本采用本地自签名（未经过 Apple 公证），首次打开前需在终端执行一次解除隔离命令：
    ```bash
@@ -125,7 +127,7 @@ open /Applications/AudioStage.app
 3. **系统音频捕获权限**：首次启用时系统会弹出 **仅系统音频录制** 权限请求，点击允许即可（立体声与 `Atmos 7.1.4` 共用该权限，无需任何麦克风权限）。
 4. **快捷操作与指示灯**：
    - `Option + 左键` 或 `右键` 点击菜单栏图标：一键快速切换 **Bypass** 做 A/B 对比。
-   - 快捷键：`⌘B` Bypass、`⌘E` 打开插件窗口、`⌘R` 重新连接、`⌘Q` 退出。
+   - 快捷键：`⌘B` Bypass、`⌘E` 打开插件窗口、`⌘M` 信号监测浮窗、`⌘R` 重新连接、`⌘Q` 退出。
    - 状态圆点颜色：**绿色**（立体声运行中）、**青色**（Atmos 活跃）、**橙色**（Bypass 直通对比）、**蓝色**（自动休眠）、**灰色**（直通/等待音频）、**红色**（错误/缺少权限）。
 
 ---

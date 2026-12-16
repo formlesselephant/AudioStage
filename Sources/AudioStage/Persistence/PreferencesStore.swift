@@ -70,64 +70,98 @@ enum AudioSourceMode: String, Sendable, Equatable {
 }
 
 enum AtmosGainPreset: String, Sendable, CaseIterable {
-    case minus3
+    case minus6
+    case minus4
+    case minus2
     case zero
     case plus2
     case plus4
-    case plus6
-    case plus8
 
     var rawIndex: Int {
         switch self {
-        case .minus3: return 0
-        case .zero: return 1
-        case .plus2: return 2
-        case .plus4: return 3
-        case .plus6: return 4
-        case .plus8: return 5
+        case .minus6: return 0
+        case .minus4: return 1
+        case .minus2: return 2
+        case .zero: return 3
+        case .plus2: return 4
+        case .plus4: return 5
         }
     }
 
     init(rawIndex: Int) {
         switch rawIndex {
-        case 0: self = .minus3
-        case 1: self = .zero
-        case 3: self = .plus4
-        case 4: self = .plus6
-        case 5: self = .plus8
-        default: self = .plus2
+        case 0: self = .minus6
+        case 1: self = .minus4
+        case 2: self = .minus2
+        case 4: self = .plus2
+        case 5: self = .plus4
+        default: self = .zero
         }
     }
 
     var decibels: Float {
         switch self {
-        case .minus3: return -3.0
+        case .minus6: return -6.0
+        case .minus4: return -4.0
+        case .minus2: return -2.0
         case .zero: return 0.0
         case .plus2: return 2.0
         case .plus4: return 4.0
-        case .plus6: return 6.0
-        case .plus8: return 8.0
         }
     }
 
     var linearGain: Float {
-        powf(10.0, decibels / 20.0)
+        if self == .zero { return 1.0 }
+        return powf(10.0, decibels / 20.0)
     }
 
     var menuTitle: String {
         switch self {
-        case .minus3: return "-3 dB"
+        case .minus6: return "-6 dB"
+        case .minus4: return "-4 dB"
+        case .minus2: return "-2 dB"
         case .zero: return "0 dB"
         case .plus2: return "+2 dB"
         case .plus4: return "+4 dB"
-        case .plus6: return "+6 dB"
-        case .plus8: return "+8 dB"
         }
+    }
+}
+
+/// Complete per-output-device audio profile persisted per device UID.
+struct DeviceAudioProfile: Codable, Sendable, Equatable {
+    var selectedPluginID: String?
+    var spatialModeRaw: String
+    var isWideEnvelopmentEnabled: Bool
+    var isCenterFocusEnabled: Bool
+    var musicBRIRFilename: String?
+    var atmosBRIRFilename: String?
+    var musicBRIRRoomTailRaw: String
+    var atmosBRIRRoomTailRaw: String
+    var atmosGainRaw: String
+    var outputGainDB: Float
+
+    var spatialMode: SpatialMode {
+        SpatialMode(rawValue: spatialModeRaw) ?? .off
+    }
+
+    var musicBRIRRoomTail: BRIRRoomTail {
+        BRIRRoomTail(rawValue: musicBRIRRoomTailRaw) ?? .control
+    }
+
+    var atmosBRIRRoomTail: BRIRRoomTail {
+        BRIRRoomTail(rawValue: atmosBRIRRoomTailRaw) ?? .full
+    }
+
+    var atmosGain: AtmosGainPreset {
+        AtmosGainPreset(rawValue: atmosGainRaw) ?? .zero
     }
 }
 
 @MainActor
 final class PreferencesStore {
+    static let outputGainRange: ClosedRange<Float> = -12.0...12.0
+    static let outputGainMenuPresets: [Float] = [6.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -6.0]
+
     private let defaults: UserDefaults
 
     private let enabledDevicesKey = "AudioStage.enabledDeviceUIDs"
@@ -138,6 +172,7 @@ final class PreferencesStore {
     private let excludeCallsKey = "AudioStage.excludeCallsEnabled"
     private let selectedAppsKey = "AudioStage.selectedAppBundleIDs"
     private let pluginWindowPinnedKey = "AudioStage.pluginWindowPinned"
+    private let signalMonitorPinnedKey = "AudioStage.signalMonitorPinned"
     private let spatialModeKey = "AudioStage.spatialMode"
     private let wideEnvelopmentKey = "AudioStage.wideEnvelopmentEnabled"
     private let centerFocusKey = "AudioStage.centerFocusEnabled"
@@ -147,7 +182,9 @@ final class PreferencesStore {
     private let musicBRIRRoomTailKey = "AudioStage.musicBRIRRoomTail"
     private let atmosBRIRRoomTailKey = "AudioStage.atmosBRIRRoomTail"
     private let brirAutoLevelKey = "AudioStage.brirAutoLevelEnabled"
-    private let atmosGainKey = "AudioStage.atmosGain"
+    private let atmosGainKey = "AudioStage.atmosGainV2"
+    private let outputGainDBKey = "AudioStage.outputGainDBV2"
+    private let deviceProfilesKey = "AudioStage.deviceProfilesV2"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -266,6 +303,18 @@ final class PreferencesStore {
         }
         set {
             defaults.set(newValue, forKey: pluginWindowPinnedKey)
+        }
+    }
+
+    var isSignalMonitorPinned: Bool {
+        get {
+            if defaults.object(forKey: signalMonitorPinnedKey) == nil {
+                return true
+            }
+            return defaults.bool(forKey: signalMonitorPinnedKey)
+        }
+        set {
+            defaults.set(newValue, forKey: signalMonitorPinnedKey)
         }
     }
 
@@ -391,11 +440,97 @@ final class PreferencesStore {
             {
                 return parsed
             }
-            return .plus2
+            return .zero
         }
         set {
             defaults.set(newValue.rawValue, forKey: atmosGainKey)
         }
+    }
+
+    /// Static Wet-chain Output Gain in dB (`0.0 dB` = bit-perfect bypass).
+    var outputGainDB: Float {
+        get {
+            guard defaults.object(forKey: outputGainDBKey) != nil else { return 0.0 }
+            let raw = defaults.float(forKey: outputGainDBKey)
+            guard raw.isFinite else { return 0.0 }
+            return Self.clampOutputGainDB(raw)
+        }
+        set {
+            let clamped = Self.clampOutputGainDB(newValue)
+            defaults.set(clamped, forKey: outputGainDBKey)
+        }
+    }
+
+    static func clampOutputGainDB(_ db: Float) -> Float {
+        guard db.isFinite else { return 0.0 }
+        let rounded = (db * 10.0).rounded() / 10.0
+        let clamped = min(max(rounded, outputGainRange.lowerBound), outputGainRange.upperBound)
+        return abs(clamped) < 0.05 ? 0.0 : clamped
+    }
+
+    static func linearGain(fromDB db: Float) -> Float {
+        let clamped = clampOutputGainDB(db)
+        if clamped == 0.0 { return 1.0 }
+        return powf(10.0, clamped / 20.0)
+    }
+
+    static func formattedOutputGainDB(_ db: Float) -> String {
+        let clamped = clampOutputGainDB(db)
+        if clamped == 0.0 {
+            return "0.0 dB"
+        }
+        return String(format: "%+.1f dB", clamped)
+    }
+
+    // MARK: - Per-Device Audio Profiles
+
+    func deviceProfile(for deviceUID: String) -> DeviceAudioProfile? {
+        allDeviceProfiles()[deviceUID]
+    }
+
+    func saveDeviceProfile(_ profile: DeviceAudioProfile, for deviceUID: String) {
+        guard !deviceUID.isEmpty else { return }
+        var profiles = allDeviceProfiles()
+        profiles[deviceUID] = profile
+        if let data = try? JSONEncoder().encode(profiles) {
+            defaults.set(data, forKey: deviceProfilesKey)
+        }
+    }
+
+    func currentSettingsProfile(selectedPluginID: String?) -> DeviceAudioProfile {
+        DeviceAudioProfile(
+            selectedPluginID: selectedPluginID,
+            spatialModeRaw: spatialMode.rawValue,
+            isWideEnvelopmentEnabled: isWideEnvelopmentEnabled,
+            isCenterFocusEnabled: isCenterFocusEnabled,
+            musicBRIRFilename: musicBRIRFilename,
+            atmosBRIRFilename: atmosBRIRFilename,
+            musicBRIRRoomTailRaw: musicBRIRRoomTail.rawValue,
+            atmosBRIRRoomTailRaw: atmosBRIRRoomTail.rawValue,
+            atmosGainRaw: atmosGain.rawValue,
+            outputGainDB: outputGainDB
+        )
+    }
+
+    func applyDeviceProfileToActivePreferences(_ profile: DeviceAudioProfile) {
+        spatialMode = profile.spatialMode
+        isWideEnvelopmentEnabled = profile.isWideEnvelopmentEnabled
+        isCenterFocusEnabled = profile.isCenterFocusEnabled
+        musicBRIRFilename = profile.musicBRIRFilename
+        atmosBRIRFilename = profile.atmosBRIRFilename
+        musicBRIRRoomTail = profile.musicBRIRRoomTail
+        atmosBRIRRoomTail = profile.atmosBRIRRoomTail
+        atmosGain = profile.atmosGain
+        outputGainDB = profile.outputGainDB
+    }
+
+    private func allDeviceProfiles() -> [String: DeviceAudioProfile] {
+        guard let data = defaults.data(forKey: deviceProfilesKey),
+              let decoded = try? JSONDecoder().decode([String: DeviceAudioProfile].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
     }
 
     func activeBRIRFilename(for sourceMode: AudioSourceMode) -> String? {

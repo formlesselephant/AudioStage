@@ -62,9 +62,10 @@ private struct BRIROnePoleLP {
 
     @inline(__always)
     mutating func process(_ x: Float) -> Float {
-        let y = oneMinusAlpha * x + alpha * state
-        state = abs(y) < 1e-20 ? 0.0 : y
-        return y
+        let safeX = x.isFinite ? x : 0.0
+        let y = oneMinusAlpha * safeX + alpha * state
+        state = (abs(y) >= 1e-20) ? y : 0.0
+        return y.isFinite ? y : 0.0
     }
 }
 
@@ -172,9 +173,10 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var lfeA2: Float = 0.0
     private var lfeZ1: Float = 0.0
     private var lfeZ2: Float = 0.0
+    private(set) var lastFilteredLFERMS: Float = 0.0
 
     init?(prepared: PreparedBRIR, maxFrames: Int = RealtimeRenderEngine.maxFrames) {
-        let block = (prepared.sampleRate >= 176_400.0) ? 512 : 256
+        let block = (prepared.sampleRate >= 88_200.0) ? 512 : 256
         let fft = block * 2
         let half = block
 
@@ -315,6 +317,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         lfeDelay.reset()
         lfeZ1 = 0.0
         lfeZ2 = 0.0
+        lastFilteredLFERMS = 0.0
     }
 
     // MARK: - Real-Time Stereo / Music Unified Virtual Room Render
@@ -477,7 +480,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         chTrr: UnsafePointer<Float>,
         frames: Int,
         destLeft: UnsafeMutablePointer<Float>,
-        destRight: UnsafeMutablePointer<Float>
+        destRight: UnsafeMutablePointer<Float>,
+        measureLFE: Bool = false
     ) {
         let count = min(frames, maxFrames)
         guard count > 0 else { return }
@@ -543,20 +547,37 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         var z1 = lfeZ1
         var z2 = lfeZ2
 
-        for i in 0..<count {
-            let lfe = chLFE[i]
-            let lfeFiltered = b0 * lfe + z1
-            z1 = b1 * lfe - a1 * lfeFiltered + z2
-            z2 = b2 * lfe - a2 * lfeFiltered
+        if measureLFE {
+            var lfeSq: Float = 0.0
+            for i in 0..<count {
+                let lfe = chLFE[i]
+                let lfeFiltered = b0 * lfe + z1
+                z1 = b1 * lfe - a1 * lfeFiltered + z2
+                z2 = b2 * lfe - a2 * lfeFiltered
+                lfeSq += lfeFiltered * lfeFiltered
 
-            let lfeAligned = lfeDelay.process(lfeFiltered)
-            let lfeAdd = lfeAligned * lfeGain
-            destLeft[i] += lfeAdd
-            destRight[i] += lfeAdd
+                let lfeAligned = lfeDelay.process(lfeFiltered)
+                let lfeAdd = lfeAligned * lfeGain
+                destLeft[i] += lfeAdd
+                destRight[i] += lfeAdd
+            }
+            lastFilteredLFERMS = sqrtf(lfeSq / Float(count))
+        } else {
+            for i in 0..<count {
+                let lfe = chLFE[i]
+                let lfeFiltered = b0 * lfe + z1
+                z1 = b1 * lfe - a1 * lfeFiltered + z2
+                z2 = b2 * lfe - a2 * lfeFiltered
+
+                let lfeAligned = lfeDelay.process(lfeFiltered)
+                let lfeAdd = lfeAligned * lfeGain
+                destLeft[i] += lfeAdd
+                destRight[i] += lfeAdd
+            }
         }
 
-        lfeZ1 = abs(z1) < 1e-20 ? 0.0 : z1
-        lfeZ2 = abs(z2) < 1e-20 ? 0.0 : z2
+        lfeZ1 = (abs(z1) >= 1e-20) ? z1 : 0.0
+        lfeZ2 = (abs(z2) >= 1e-20) ? z2 : 0.0
     }
 
     // MARK: - Core Zero-Latency UPOLS Partitioned Convolver

@@ -63,6 +63,8 @@ enum AUPluginError: LocalizedError, Sendable {
 
 @MainActor
 final class AUPluginManager {
+    var onPluginInvalidated: (String) -> Void = { _ in }
+
     private let stateStore: AUStateStore
 
     private(set) var availablePlugins: [AUPluginDescriptor] = []
@@ -71,11 +73,13 @@ final class AUPluginManager {
     private(set) var currentSampleRate: Double = 48_000
 
     private var parameterObserverToken: AUParameterObserverToken?
+    private var invalidationObserver: NSObjectProtocol?
     private var debouncedSaveTask: Task<Void, Never>?
 
     init(stateStore: AUStateStore) {
         self.stateStore = stateStore
         refreshAvailablePlugins()
+        installInvalidationObserver()
     }
 
     func refreshAvailablePlugins() {
@@ -244,6 +248,36 @@ final class AUPluginManager {
         }
 
         try unit.allocateRenderResources()
+    }
+
+    private func installInvalidationObserver() {
+        let name = NSNotification.Name(rawValue: String(kAudioComponentInstanceInvalidationNotification))
+        invalidationObserver = NotificationCenter.default.addObserver(
+            forName: name,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let invalidatedID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
+            Task { @MainActor [weak self] in
+                self?.handleComponentInvalidation(invalidatedID)
+            }
+        }
+    }
+
+    private func handleComponentInvalidation(_ invalidatedID: ObjectIdentifier?) {
+        guard let activeUnit = audioUnit else { return }
+        if let invalidatedID, invalidatedID != ObjectIdentifier(activeUnit) {
+            return
+        }
+        let crashedName = selectedDescriptor?.name ?? "Audio Unit"
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        if let token = parameterObserverToken {
+            activeUnit.parameterTree?.removeParameterObserver(token)
+            parameterObserverToken = nil
+        }
+        audioUnit = nil
+        onPluginInvalidated(crashedName)
     }
 
     private func installParameterObserver(for unit: AUAudioUnit) {

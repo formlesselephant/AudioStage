@@ -161,28 +161,78 @@ final class AppleMusicStreamObserver {
         """
     }
 
+    private final class BootstrapProcessBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var pipe: Pipe?
+        private var cancelled = false
+
+        func set(_ proc: Process, pipe: Pipe) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled { return false }
+            self.process = proc
+            self.pipe = pipe
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let proc = process
+            let outPipe = pipe
+            process = nil
+            pipe = nil
+            lock.unlock()
+
+            try? outPipe?.fileHandleForReading.close()
+            if let proc, proc.isRunning {
+                proc.terminate()
+            }
+        }
+
+        func clear() {
+            lock.lock()
+            process = nil
+            pipe = nil
+            lock.unlock()
+        }
+    }
+
     private nonisolated static func fetchRecentHistoryLines(predicate: String) async -> [String] {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-                proc.arguments = ["show", "--last", "20m", "--style", "compact", "--predicate", predicate]
+        let box = BootstrapProcessBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+                    proc.arguments = ["show", "--last", "20m", "--style", "compact", "--predicate", predicate]
 
-                let pipe = Pipe()
-                proc.standardOutput = pipe
-                proc.standardError = FileHandle.nullDevice
+                    let pipe = Pipe()
+                    proc.standardOutput = pipe
+                    proc.standardError = FileHandle.nullDevice
 
-                do {
-                    try proc.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    proc.waitUntilExit()
-                    let text = String(data: data, encoding: .utf8) ?? ""
-                    let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-                    continuation.resume(returning: lines)
-                } catch {
-                    continuation.resume(returning: [])
+                    guard box.set(proc, pipe: pipe) else {
+                        continuation.resume(returning: [])
+                        return
+                    }
+
+                    do {
+                        try proc.run()
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        proc.waitUntilExit()
+                        box.clear()
+                        let text = String(data: data, encoding: .utf8) ?? ""
+                        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+                        continuation.resume(returning: lines)
+                    } catch {
+                        box.clear()
+                        continuation.resume(returning: [])
+                    }
                 }
             }
+        } onCancel: {
+            box.cancel()
         }
     }
 }
@@ -282,12 +332,20 @@ private final class ProcessHolder: @unchecked Sendable {
     private func appendAndEmitLines(_ chunk: Data, onLine: @escaping @Sendable (String) -> Void) {
         lineBuffer.append(chunk)
         let newline: UInt8 = 0x0A
-        while let range = lineBuffer.firstRange(of: Data([newline])) {
-            let lineData = lineBuffer.subdata(in: 0..<range.lowerBound)
-            lineBuffer.removeSubrange(0..<range.upperBound)
-            if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
+        var cursor = lineBuffer.startIndex
+        while let nlIndex = lineBuffer[cursor...].firstIndex(of: newline) {
+            if nlIndex > cursor,
+               let line = String(data: lineBuffer[cursor..<nlIndex], encoding: .utf8),
+               !line.isEmpty
+            {
                 onLine(line)
             }
+            cursor = lineBuffer.index(after: nlIndex)
+        }
+        if cursor == lineBuffer.endIndex {
+            lineBuffer.removeAll(keepingCapacity: true)
+        } else if cursor > lineBuffer.startIndex {
+            lineBuffer.removeSubrange(lineBuffer.startIndex..<cursor)
         }
         if lineBuffer.count > 65_536 {
             lineBuffer.removeAll(keepingCapacity: false)
@@ -298,7 +356,7 @@ private final class ProcessHolder: @unchecked Sendable {
 // MARK: - macOS 27 Apple Music Log Parser
 
 @MainActor
-private struct LogStreamParser {
+struct LogStreamParser {
     private static let atmosCodecIDs: Set<String> = [
         "qc+3", "ec+3", "ec-3", "ac-3", "qac3", "apac"
     ]
@@ -425,13 +483,13 @@ private struct LogStreamParser {
             activePipelineID = pipelineID
             scheduledNextPipelineID = nil
         }
-        lastImmediateEmitTimestamp = logTimestamp ?? Date().timeIntervalSinceReferenceDate
+        lastImmediateEmitTimestamp = logTimestamp ?? Date().timeIntervalSince1970
         lastEmittedFormat = format
         return format
     }
 
     private mutating func handleFirstFrameWillRender(logTimestamp: TimeInterval?) -> AppleMusicTrackFormat? {
-        let nowTS = logTimestamp ?? Date().timeIntervalSinceReferenceDate
+        let nowTS = logTimestamp ?? Date().timeIntervalSince1970
         if let lastTS = lastImmediateEmitTimestamp, abs(nowTS - lastTS) < 0.75 {
             return nil
         }

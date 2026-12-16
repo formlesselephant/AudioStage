@@ -4,7 +4,7 @@ English | [简体中文](README_CN.md)
 
 A minimalist native macOS menu bar spatial audio engine, MIMO BRIR room convolver, and Audio Unit host for **all system audio**, **Apple Music**, and **Dolby Atmos 7.1.4** on Apple Silicon.
 
-Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `SwiftUI`) and zero third-party package dependencies.
+Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) and zero third-party package dependencies.
 
 ---
 
@@ -26,12 +26,13 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
 - **Zero-Double-Attenuation Volume Mirroring & Ear-Safe Design**:
   - In `Atmos 7.1.4` mode, the 16-channel Process Tap captures pre-attenuation 0 dBFS audio directly while macOS keyboard volume/mute keys on `BlackHole 16ch` mirror live onto your physical DAC—never raising physical headphone volume to 100%.
 - **Decoupled Audio Unit Slot (`Plugin ▸`)**:
-  - Run `None` (0 plugin overhead) or any installed macOS `aufx` Audio Unit (e.g. **AIAIAI: TMA-2 EQ Machine**, **Apple: AUNBandEQ**) with `fullState` persistence and a pinnable floating UI (`⌘E`).
-- **Smart Sample Rate, Loudness & Standby (`Settings ▸`)**:
-  - `Auto Sample Rate` (bit-accurate Apple Music lossless rate tracking + `96 → 48 kHz` ladder for general media).
-  - `BRIR Auto Level` (global `150 Hz–6 kHz` pink-noise broadband normalization preserving exact ILD/ITD and frequency response).
-  - `Atmos Gain` (`-3 dB` to `+8 dB`, default `+2 dB`) for balancing Dolby Atmos loudness against Stereo tracks.
-  - `Auto Standby` (`0.0% CPU` after 30 s of silence) + per-device `Enable` allowlist + automatic hot-plug & Control Center device-switching recovery.
+  - Run `None` (0 plugin overhead) or any installed macOS `aufx` Audio Unit (e.g. **AIAIAI: TMA-2 EQ Machine**, **Apple: AUNBandEQ**) with dedicated file-backed `fullState` persistence, crash-invalidation auto-bypass, and a pinnable floating UI (`⌘E`).
+- **Gain Staging, Per-Device Profiles & Signal Monitor (`Settings ▸`)**:
+  - **Pre-EQ `Atmos Gain`** (`-6 dB` to `+4 dB`, default `0 dB`) for balancing Dolby Atmos loudness against Stereo tracks without affecting Bypass reference.
+  - **Post-EQ `Output Gain`** (`-6.0 dB` to `+6.0 dB`, `0.0 dB` bit-perfect bypass) with one-click peak-protected **`Match Dry Level`** (`-2.0 dBFS` safety ceiling) shared consistently across Stereo and Atmos.
+  - **Live `Signal Monitor` (`⌘M`)**: resizable floating panel showing the active DSP chain, sample rate & buffer latency, a 30 Hz VU-smoothed spatial stage (`7.1.4` near-circular Bed bars, concentric optical Height orbs, and `120 Hz` post-LPF `LFE` bar; or nearfield Stereo `L / R`), stereo output peak meter with `1.5 s` peak hold, `Gain Delta`, `DSP Load`, and debounced `Clean / Clip` badge (`0.0%` idle overhead when closed).
+  - **Per-Device Profiles & `Launch at Login`**: remembers AU plugin, Stereo/Atmos Stage settings, `Atmos Gain`, and `Output Gain` independently for each enabled output device, plus native `SMAppService` login-item support.
+  - `Auto Sample Rate` (bit-accurate Apple Music lossless rate tracking + `96 → 48 kHz` ladder for general media), `BRIR Auto Level`, and `Auto Standby` (`0.0% CPU` after 30 s of silence).
 
 ---
 
@@ -44,7 +45,8 @@ flowchart LR
     R --> E2["Atmos 7.1.4 Stage: Engine + Room Tail + Atmos Gain"]
     E1 --> AU["Audio Unit Slot: None or aufx Plugin"]
     E2 --> AU
-    AU --> SC["Soft-Clip Safety -0.3 dBFS and S-Curve Envelope"]
+    AU --> OG["Output Gain: 0 dB Bypass or Linear Trim"]
+    OG --> SC["Soft-Clip Safety -0.3 dBFS and S-Curve Envelope"]
     SC --> OUT["Physical DAC / Headphones"]
 ```
 
@@ -64,7 +66,7 @@ flowchart LR
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.5.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.6.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Because this open-source build is ad-hoc signed, remove the macOS quarantine flag once:
    ```bash
@@ -125,7 +127,7 @@ Release `v3.5.1` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage
 3. **Audio Capture Permission**: On first activation, approve macOS **System Audio Recording Only** (used for both Stereo Capture and `Atmos 7.1.4`—no microphone permission is required).
 4. **Quick Controls**:
    - `Option + Left-Click` or `Right-Click` on the menu bar icon: instant **Bypass** A/B toggle.
-   - Shortcuts: `⌘B` Bypass, `⌘E` Open Plugin UI, `⌘R` Reconnect, `⌘Q` Quit.
+   - Shortcuts: `⌘B` Bypass, `⌘E` Open Plugin UI, `⌘M` Signal Monitor, `⌘R` Reconnect, `⌘Q` Quit.
    - Status dot colors: **Green** (Stereo Active), **Teal** (Atmos Active), **Orange** (Bypassed), **Blue** (Standby), **Gray** (Passthrough / Waiting), **Red** (Error / Permission Required).
 
 ---

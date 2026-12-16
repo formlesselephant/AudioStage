@@ -23,8 +23,13 @@ let package = Package(
                 .linkedFramework("AVFAudio"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("CoreAudioKit"),
-                .linkedFramework("SwiftUI")
+                .linkedFramework("ServiceManagement")
             ]
+        ),
+        .testTarget(
+            name: "AudioStageTests",
+            dependencies: ["AudioStage"],
+            path: "Tests/AudioStageTests"
         )
     ]
 )
