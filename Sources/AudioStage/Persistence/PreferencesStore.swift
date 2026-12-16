@@ -337,7 +337,7 @@ final class PreferencesStore {
         }
     }
 
-    /// Independent Room Tail tier for Stereo / Music BRIR engine (default `Control · 140 ms`).
+    /// Independent Room Tail tier for Stereo / Music BRIR engine (default `Control · 180 ms`).
     var musicBRIRRoomTail: BRIRRoomTail {
         get {
             if let raw = defaults.string(forKey: musicBRIRRoomTailKey),
@@ -357,7 +357,7 @@ final class PreferencesStore {
         }
     }
 
-    /// Independent Room Tail tier for Atmos 7.1.4 BRIR engine (default `Full · 300 ms`).
+    /// Independent Room Tail tier for Atmos 7.1.4 BRIR engine (default `Full · 500 ms`).
     var atmosBRIRRoomTail: BRIRRoomTail {
         get {
             if let raw = defaults.string(forKey: atmosBRIRRoomTailKey),

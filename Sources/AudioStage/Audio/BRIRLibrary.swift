@@ -44,26 +44,26 @@ enum BRIRRoomTail: String, Sendable, CaseIterable {
     var menuTitle: String {
         switch self {
         case .dry: return "Dry · 32 ms"
-        case .tight: return "Tight · 80 ms"
-        case .control: return "Control · 140 ms"
-        case .studio: return "Studio · 220 ms"
-        case .full: return "Full · 300 ms"
+        case .tight: return "Tight · 90 ms"
+        case .control: return "Control · 180 ms"
+        case .studio: return "Studio · 340 ms"
+        case .full: return "Full · 500 ms"
         }
     }
 
-    /// Psychoacoustically tiered impulse duration retained on load, aligned to 32 ms dry & 300 ms room BRIRs:
+    /// Psychoacoustically tiered impulse duration retained on load, aligned to 32 ms dry, 336 ms studio, & 500 ms room BRIRs:
     /// - `dry` (32 ms): exact match for dry reference HRTF / direct sound + earliest micro-reflection.
-    /// - `tight` (80 ms): compact early reflections only; punchy bass & clean externalization.
-    /// - `control` (140 ms): treated mastering / control room decay.
-    /// - `studio` (220 ms): natural broadcast studio / small screening room decay.
-    /// - `full` (300 ms): full room / cinema BRIR decay without truncation for <=300 ms presets.
+    /// - `tight` (90 ms): compact early reflections only; punchy bass & clean externalization.
+    /// - `control` (180 ms): treated mastering / control room main decay body.
+    /// - `studio` (340 ms): preserves up to 336 ms studio BRIRs uncropped and deep early ambience.
+    /// - `full` (500 ms): full room / cinema BRIR decay without truncation for <=500 ms presets.
     var maxSeconds: Double {
         switch self {
         case .dry: return 0.032
-        case .tight: return 0.080
-        case .control: return 0.140
-        case .studio: return 0.220
-        case .full: return 0.300
+        case .tight: return 0.090
+        case .control: return 0.180
+        case .studio: return 0.340
+        case .full: return 0.500
         }
     }
 

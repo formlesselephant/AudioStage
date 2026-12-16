@@ -17,7 +17,7 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
   - Powered by Apple Accelerate `vDSP_DFT_zrop` uniform partitioned overlap-save (UPOLS) convolution.
   - Supports `4ch` (2.0), `7ch` / `14ch` (HeSuVi 7.1), and `22ch` (Atmos 7.1.4) `.wav`, `.aiff`, and `.caf` BRIR files with high-precision `AVAudioConverter` resampling and automatic Front-to-LFE direct-peak time alignment.
   - **`Center Focus`** (default on for 14ch/22ch Stereo BRIRs): coherently anchors `> 200 Hz` center vocals to the BRIR's real `0°` center speaker while keeping `< 200 Hz` bass 100% locked in `FL / FR`, eliminating the `1–2.5 kHz` phantom-center comb-filter dip with loudness matching (`±0.3 dB`).
-  - Independent **Stereo** and **Atmos 7.1.4** `Engine` and 5-tier `Room Tail` controls (`Dry · 32 ms`, `Tight · 80 ms`, `Control · 140 ms`, `Studio · 220 ms`, `Full · 300 ms`).
+  - Independent **Stereo** and **Atmos 7.1.4** `Engine` and 5-tier `Room Tail` controls (`Dry · 32 ms`, `Tight · 90 ms`, `Control · 180 ms`, `Studio · 340 ms`, `Full · 500 ms`).
   - Built-in zero-dependency engines included: **BS2B + Apple `AUSpatialMixer` (`HRTFHQ`)** for Stereo (`Nearfield`, `Surround 4.0`, `Surround 6.0`, `Wide Envelopment`) and **12-channel Hybrid HRTF** for Atmos 7.1.4.
 - **Click-Free Zero-Stop Transitions**:
   - `45 ms` lock-free true crossfade when switching BRIR rooms, `Room Tail`, or `BRIR Auto Level` (zero silence gap, zero `AudioDeviceStop`).
@@ -64,7 +64,7 @@ flowchart LR
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.5.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.5.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Because this open-source build is ad-hoc signed, remove the macOS quarantine flag once:
    ```bash
@@ -101,18 +101,18 @@ To unlock native 12-channel discrete **Dolby Atmos 7.1.4** decoding from Apple M
 
 ### 3. Install Curated BRIR Presets (Optional)
 
-Release `v3.5.0` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage-BRIR-Presets-v3.5.0.zip`):
+Release `v3.5.1` includes a ready-to-use pack of 5 tuned BRIR rooms (`AudioStage-BRIR-Presets-v3.5.1.zip`):
 
 | Preset File | Channels | Duration | Recommended Use |
 |---|---|---|---|
 | `Music - Dry Reference.wav` | 22ch (7.1.4) | 32 ms | Ultra-clean reference externalization with zero room tail |
-| `Music - Calypso Studio.wav` | 14ch (7.1) | 300 ms | Musical studio room for Stereo (`Control · 140 ms` recommended) |
-| `Music - WDR Control Room.wav` | 14ch (7.1) | 300 ms | Tight broadcast control room for Stereo (`Tight` / `Control`) |
-| `Atmos - ASH Cinema Room.wav` | 22ch (7.1.4) | 300 ms | Cinema room with full height channels for Atmos 7.1.4 (`Full · 300 ms`) |
-| `Atmos - BBC Reference Studio.wav` | 22ch (7.1.4) | 300 ms | Reference studio room with full height channels for Atmos 7.1.4 (`Studio` / `Full`) |
+| `Music - Calypso Studio.wav` | 14ch (7.1) | 500 ms | Musical studio room for Stereo (`Control · 180 ms` recommended) |
+| `Music - WDR Control Room.wav` | 14ch (7.1) | 500 ms | Tight broadcast control room for Stereo (`Tight` / `Control`) |
+| `Atmos - ASH Cinema Room.wav` | 22ch (7.1.4) | 500 ms | Cinema room with full height channels for Atmos 7.1.4 (`Full · 500 ms`) |
+| `Atmos - BBC Reference Studio.wav` | 22ch (7.1.4) | 336 ms | Reference studio room with full height channels for Atmos 7.1.4 (`Studio` / `Full`) |
 
 **How to install:**
-1. Download and unzip `AudioStage-BRIR-Presets-v3.5.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download and unzip `AudioStage-BRIR-Presets-v3.5.1.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Click the **AudioStage** menu bar icon → `Stage ▸ Open BRIR Folder` (opens `~/Library/Application Support/AudioStage/BRIRs/`).
 3. Copy the `.wav` files into that folder—they appear immediately under `Stage ▸ Engine`.
 
