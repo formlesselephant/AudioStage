@@ -1,0 +1,46 @@
+# AudioStage Documentation Hub
+
+English | [简体中文](#文档总导航)
+
+Welcome to the AudioStage documentation (`v3.7.0`). All guides, acoustic standards, measurement reports, and historical engineering plans are organized below by reader goal.
+
+## Documentation Map
+
+### User Guides (`guides/`)
+| Document | Description |
+| :--- | :--- |
+| [Complete User Guide (EN)](guides/COMPLETE_USER_GUIDE.md) | End-to-end setup & usage walkthrough: installation, Stereo & Atmos 7.1.4, 9 BRIR presets, Layer 2 EQ, Signal Monitor, and FAQ |
+| [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md) | 从 0 到 1 全流程保姆级教程：安装配置、双模式路由、9 套 BRIR 选型、ZL Equalizer 2 校准、Signal Monitor 与常见问题 |
+| [Headphone EQ AI Prompt Guide](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md) | Prompts & engineering guardrails for fitting minimum-phase B&K 5128 `ZL Equalizer 2` presets with AI |
+| [Headphone A/B Matcher Guide](guides/HEADPHONE_AB_MATCHER_GUIDE.md) | Real-time phase-coherent dual-headphone A/B tuning SOP, 15-band Delta EQ, shortcuts, and refit workflow |
+
+### Acoustic Standards & Engineering (`standards/`)
+| Document | Description |
+| :--- | :--- |
+| [Acoustic Calibration & BRIR Standard (v1.2-final)](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) | Two-layer Route B architecture, B&K 5128 target curve, 8 objective BRIR acceptance checks, and 9 production presets |
+| [BRIR Production Spec (v3.3.3 Archive + v3.7.0 Notes)](standards/BRIR_PRODUCTION_SPEC.md) | Deterministic MIMO BRIR DSP pipeline, HeSuVi 14ch / Atmos 22ch channel maps, and acoustic measurement archive |
+| [Project Playbook](standards/PROJECT_PLAYBOOK.md) | Developer architecture handbook, RT-safety rules, build/sign/install SOP, and release checklist |
+
+### Experimental Reports (`reports/`)
+| Document | Description |
+| :--- | :--- |
+| [Phase 1 Headphone Calibration Log](reports/PHASE1_HEADPHONE_CALIBRATION_LOG.md) | Full TMA-2 (`E08` / `E04`) vs. `APM2` calibration log, final PEQ parameters, and physical acoustics analysis |
+| [Step 2 BRIR Blind Test Guide](reports/STEP2_BRIR_BLIND_TEST_GUIDE.md) | Cross-headphone single-blind A/B evaluation protocol for Stereo & Dolby Atmos 7.1.4 BRIRs |
+| [Step 2 BRIR Blind Test Report](reports/STEP2_BRIR_BLIND_TEST_REPORT.md) | Unanimous 4/4 single-blind listening results that finalized the production BRIR standard |
+
+### Historical Design Plans (`plans/`)
+| Document | Scope |
+| :--- | :--- |
+| [PLAN.md](plans/PLAN.md) | Initial v1 architecture and Core Audio Process Tap design |
+| [PLAN_V2.md](plans/PLAN_V2.md) | v2 spatial rendering, surround HRTF, and plugin hosting |
+| [PLAN_V3.md](plans/PLAN_V3.md) | v3 MIMO BRIR convolver and discrete Atmos 7.1.4 routing |
+| [PLAN_V3_6.md](plans/PLAN_V3_6.md) | v3.6 gain staging, Signal Monitor, and per-device profiles |
+| [PLAN_V3_X.md](plans/PLAN_V3_X.md) | v3.x iterative DSP polish and transition smoothing |
+| [PLAN_ATMOS_SILENCE.md](plans/PLAN_ATMOS_SILENCE.md) | Atmos silence/auto-switching diagnostics and resolution |
+
+## 文档总导航
+
+- **新手初次上手**：直接阅读 [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md)（或 [English Complete Guide](guides/COMPLETE_USER_GUIDE.md)）。
+- **想为自己的耳机制作精准校准 EQ**：阅读 [耳机校准 EQ AI 制作指南](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md)，有参考耳机时可配合 [Headphone A/B Matcher 使用指南](guides/HEADPHONE_AB_MATCHER_GUIDE.md) 进行双机同步实耳微调。
+- **深入了解声学标准与 BRIR 制作**：查阅 [声学校准与 BRIR 标准](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) 与 [BRIR 制作工程规范](standards/BRIR_PRODUCTION_SPEC.md)。
+- **参与开发与构建**：查阅 [项目开发手册](standards/PROJECT_PLAYBOOK.md) 与 `plans/` 中的历史演进方案。

@@ -33,37 +33,37 @@ enum BRIRRoomTail: String, Sendable, CaseIterable {
 
     var shortTitle: String {
         switch self {
-        case .dry: return "Dry"
-        case .tight: return "Tight"
-        case .control: return "Control"
-        case .studio: return "Studio"
+        case .dry: return "Min"
+        case .tight: return "Short"
+        case .control: return "Medium"
+        case .studio: return "Long"
         case .full: return "Full"
         }
     }
 
     var menuTitle: String {
         switch self {
-        case .dry: return "Dry · 32 ms"
-        case .tight: return "Tight · 90 ms"
-        case .control: return "Control · 180 ms"
-        case .studio: return "Studio · 340 ms"
-        case .full: return "Full · 500 ms"
+        case .dry: return "Min · 32 ms"
+        case .tight: return "Short · 100 ms"
+        case .control: return "Medium · 220 ms"
+        case .studio: return "Long · 450 ms"
+        case .full: return "Full · 1.0 s"
         }
     }
 
-    /// Psychoacoustically tiered impulse duration retained on load, aligned to 32 ms dry, 336 ms studio, & 500 ms room BRIRs:
+    /// Psychoacoustically tiered impulse duration retained on load, aligned to 32 ms dry, 336–500 ms studio/cinema, & 800–1000 ms hall BRIRs:
     /// - `dry` (32 ms): exact match for dry reference HRTF / direct sound + earliest micro-reflection.
-    /// - `tight` (90 ms): compact early reflections only; punchy bass & clean externalization.
-    /// - `control` (180 ms): treated mastering / control room main decay body.
-    /// - `studio` (340 ms): preserves up to 336 ms studio BRIRs uncropped and deep early ambience.
-    /// - `full` (500 ms): full room / cinema BRIR decay without truncation for <=500 ms presets.
+    /// - `tight` (100 ms): compact early reflections only; punchy bass & clean externalization.
+    /// - `control` (220 ms): treated mastering / control room main decay body.
+    /// - `studio` (450 ms): covers -60 dB decay of studio & cinema BRIRs without tail bloat.
+    /// - `full` (1.0 s): full concert hall & personal BRIR decay without truncation (short files are never zero-padded).
     var maxSeconds: Double {
         switch self {
         case .dry: return 0.032
-        case .tight: return 0.090
-        case .control: return 0.180
-        case .studio: return 0.340
-        case .full: return 0.500
+        case .tight: return 0.100
+        case .control: return 0.220
+        case .studio: return 0.450
+        case .full: return 1.000
         }
     }
 
@@ -111,6 +111,11 @@ enum BRIRChannelFormat: Sendable, Equatable {
     }
 }
 
+enum BRIRCategory: String, Sendable, Equatable {
+    case preset
+    case personal
+}
+
 struct BRIRPreset: Sendable, Equatable, Identifiable {
     var id: String { filename }
     let filename: String
@@ -120,6 +125,27 @@ struct BRIRPreset: Sendable, Equatable, Identifiable {
     let format: BRIRChannelFormat
     let sourceSampleRate: Double
     let durationSeconds: Double
+    let category: BRIRCategory
+
+    init(
+        filename: String,
+        displayName: String,
+        url: URL,
+        channelCount: Int,
+        format: BRIRChannelFormat,
+        sourceSampleRate: Double,
+        durationSeconds: Double,
+        category: BRIRCategory = .preset
+    ) {
+        self.filename = filename
+        self.displayName = displayName
+        self.url = url
+        self.channelCount = channelCount
+        self.format = format
+        self.sourceSampleRate = sourceSampleRate
+        self.durationSeconds = durationSeconds
+        self.category = category
+    }
 
     var menuTitle: String {
         "\(displayName) · \(format.layoutBadge)"
@@ -181,8 +207,15 @@ final class BRIRLibrary: @unchecked Sendable {
     private static let microTaperSeconds: Double = 0.002
     private static let autoLevelMinHz: Double = 150.0
     private static let autoLevelMaxHz: Double = 6_000.0
+    /// -3.5 dB BRIR convolution headroom so coherent mono drum transients never trip clip/soft-clip.
+    private static let autoLevelHeadroomLinear: Double = 0.6683439175686146
+
+    static let personalSubdirectoryName = "Personal"
 
     let directoryURL: URL
+    var personalDirectoryURL: URL {
+        directoryURL.appendingPathComponent(Self.personalSubdirectoryName, isDirectory: true)
+    }
 
     init(directoryURL: URL? = nil) {
         if let directoryURL {
@@ -198,54 +231,124 @@ final class BRIRLibrary: @unchecked Sendable {
 
     func ensureDirectoryExists() {
         try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: personalDirectoryURL, withIntermediateDirectories: true)
     }
 
     func scanPresets() -> [BRIRPreset] {
         ensureDirectoryExists()
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
         var presets: [BRIRPreset] = []
-        for url in urls {
-            guard Self.supportedExtensions.contains(url.pathExtension.lowercased()) else { continue }
-            if let preset = try? inspectPreset(at: url) {
-                presets.append(preset)
+
+        if let urls = try? FileManager.default.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in urls {
+                guard Self.supportedExtensions.contains(url.pathExtension.lowercased()) else { continue }
+                if let preset = try? inspectPreset(at: url, category: .preset, relativeFilename: url.lastPathComponent) {
+                    presets.append(preset)
+                }
             }
         }
-        presets.sort {
-            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+
+        if let personalURLs = try? FileManager.default.contentsOfDirectory(
+            at: personalDirectoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in personalURLs {
+                guard Self.supportedExtensions.contains(url.pathExtension.lowercased()) else { continue }
+                let relName = "\(Self.personalSubdirectoryName)/\(url.lastPathComponent)"
+                if let preset = try? inspectPreset(at: url, category: .personal, relativeFilename: relName) {
+                    presets.append(preset)
+                }
+            }
+        }
+
+        presets.sort { lhs, rhs in
+            if lhs.category != rhs.category {
+                return lhs.category == .preset
+            }
+            if lhs.category == .preset {
+                let lr = Self.presetSortRank(lhs.displayName)
+                let rr = Self.presetSortRank(rhs.displayName)
+                if lr != rr { return lr < rr }
+            }
+            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
         }
         return presets
     }
 
-    func preset(forFilename filename: String?) -> BRIRPreset? {
-        guard let filename, !filename.isEmpty else { return nil }
-        let url = directoryURL.appendingPathComponent(filename)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try? inspectPreset(at: url)
+    private static func presetSortRank(_ displayName: String) -> (Int, Int) {
+        let lower = displayName.lowercased()
+        if lower.hasPrefix("reference - ") {
+            return (0, 0)
+        }
+        if lower.hasPrefix("studio - ") {
+            if lower == "studio - calypso" { return (1, 0) }
+            if lower == "studio - bbc" { return (1, 1) }
+            if lower == "studio - wdr" { return (1, 2) }
+            if lower == "studio - salford" { return (1, 3) }
+            return (1, 9)
+        }
+        if lower.hasPrefix("cinema - ") {
+            if lower == "cinema - ash focus" { return (2, 0) }
+            if lower == "cinema - ash hall" { return (2, 1) }
+            if lower == "cinema - ash wide" { return (2, 2) }
+            return (2, 9)
+        }
+        if lower.hasPrefix("hall - ") {
+            return (3, 0)
+        }
+        return (4, 0)
     }
 
-    /// Validates a BRIR audio file and copies it into `~/Library/Application Support/AudioStage/BRIRs/`.
+    private static let legacyFilenameMap: [String: String] = [
+        "Music - Dry Reference.wav": "Reference - Dry.wav",
+        "Music - Calypso Studio.wav": "Studio - Calypso.wav",
+        "Atmos - BBC Reference Studio.wav": "Studio - BBC.wav",
+        "Music - WDR Control Room.wav": "Studio - WDR.wav",
+        "Atmos - ASH Cinema.wav": "Cinema - ASH Focus.wav",
+        "Atmos - ASH Cinema Room.wav": "Cinema - ASH Hall.wav",
+    ]
+
+    func preset(forFilename filename: String?) -> BRIRPreset? {
+        guard let filename, !filename.isEmpty else { return nil }
+        let isPersonal = filename.hasPrefix("\(Self.personalSubdirectoryName)/")
+        let url = directoryURL.appendingPathComponent(filename)
+        if FileManager.default.fileExists(atPath: url.path) {
+            return try? inspectPreset(at: url, category: isPersonal ? .personal : .preset, relativeFilename: filename)
+        }
+        if let migrated = Self.legacyFilenameMap[filename] {
+            let migratedURL = directoryURL.appendingPathComponent(migrated)
+            if FileManager.default.fileExists(atPath: migratedURL.path) {
+                return try? inspectPreset(at: migratedURL, category: .preset, relativeFilename: migrated)
+            }
+        }
+        return nil
+    }
+
+    /// Validates a BRIR audio file and copies it into `~/Library/Application Support/AudioStage/BRIRs/Personal/`.
     func importBRIR(from sourceURL: URL) throws -> BRIRPreset {
         ensureDirectoryExists()
         _ = try inspectPreset(at: sourceURL)
 
-        let destinationURL = directoryURL.appendingPathComponent(sourceURL.lastPathComponent)
+        let destinationURL = personalDirectoryURL.appendingPathComponent(sourceURL.lastPathComponent)
         if sourceURL.standardizedFileURL != destinationURL.standardizedFileURL {
             if FileManager.default.fileExists(atPath: destinationURL.path) {
                 try FileManager.default.removeItem(at: destinationURL)
             }
             try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
         }
-        return try inspectPreset(at: destinationURL)
+        let relName = "\(Self.personalSubdirectoryName)/\(destinationURL.lastPathComponent)"
+        return try inspectPreset(at: destinationURL, category: .personal, relativeFilename: relName)
     }
 
-    func inspectPreset(at url: URL) throws -> BRIRPreset {
+    func inspectPreset(
+        at url: URL,
+        category: BRIRCategory = .preset,
+        relativeFilename: String? = nil
+    ) throws -> BRIRPreset {
         let file: AVAudioFile
         do {
             file = try AVAudioFile(forReading: url)
@@ -265,13 +368,14 @@ final class BRIRLibrary: @unchecked Sendable {
         let cleanName = baseName.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
 
         return BRIRPreset(
-            filename: url.lastPathComponent,
+            filename: relativeFilename ?? url.lastPathComponent,
             displayName: cleanName.isEmpty ? baseName : cleanName,
             url: url,
             channelCount: channelCount,
             format: format,
             sourceSampleRate: sr,
-            durationSeconds: duration
+            durationSeconds: duration,
+            category: category
         )
     }
 
@@ -557,7 +661,7 @@ final class BRIRLibrary: @unchecked Sendable {
 
         guard totalWeight > 0, weightedPower > 1e-12 else { return 1.0 }
         let avgFrontPower = weightedPower / totalWeight
-        let gain = Float(1.0 / sqrt(avgFrontPower))
+        let gain = Float(Self.autoLevelHeadroomLinear / sqrt(avgFrontPower))
         // Safe clamp (-20 dB .. +12 dB)
         return max(0.1, min(4.0, gain))
     }

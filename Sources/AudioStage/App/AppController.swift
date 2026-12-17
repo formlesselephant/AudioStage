@@ -76,6 +76,9 @@ final class AppController {
         pluginWindowController.onShortcutToggleBypass = { [weak self] in
             self?.toggleBypass()
         }
+        pluginWindowController.onShortcutToggleSignalMonitor = { [weak self] in
+            self?.toggleSignalMonitor()
+        }
 
         signalMonitorController.stateProvider = { [weak self] in
             self?.buildSignalMonitorState() ?? SignalMonitorState()
@@ -92,6 +95,9 @@ final class AppController {
         }
         signalMonitorController.onShortcutToggleBypass = { [weak self] in
             self?.toggleBypass()
+        }
+        signalMonitorController.onShortcutOpenPluginWindow = { [weak self] in
+            self?.openPluginWindow()
         }
 
         pluginManager.onPluginInvalidated = { [weak self] pluginName in
@@ -252,6 +258,7 @@ final class AppController {
         pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
 
         if let initialDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs) {
+            applySafeInitialVolumeIfNewDevice(initialDevice)
             applyDeviceProfileIfNeeded(for: initialDevice.uid)
         }
 
@@ -423,6 +430,22 @@ final class AppController {
 
     // MARK: - Per-Device Profile Persistence
 
+    /// Initializes any first-time-seen physical output device to a safe 42% volume
+    /// so newly connected speakers/headphones never ear-blast at 100% (especially under 7.1.4 routing).
+    private func applySafeInitialVolumeIfNewDevice(_ device: OutputDeviceInfo) {
+        guard !device.uid.isEmpty,
+              !virtualReceiver.isVirtualReceiverUID(device.uid),
+              !device.uid.contains("AudioStage.aggregate")
+        else {
+            return
+        }
+        guard !preferences.isDeviceKnown(device.uid) else { return }
+        preferences.markDeviceKnown(device.uid)
+        if CoreAudioHelpers.getOutputVolumeScalar(device.id) != nil {
+            CoreAudioHelpers.setOutputVolumeScalar(PreferencesStore.safeNewDeviceVolumeScalar, on: device.id)
+        }
+    }
+
     private func currentSelectedPluginIDForProfile() -> String? {
         if pluginManager.isExplicitlyNoneSelected {
             return AUStateStore.nonePluginSentinel
@@ -442,14 +465,27 @@ final class AppController {
 
     private func applyDeviceProfileIfNeeded(for deviceUID: String) {
         guard preferences.isDeviceEnabled(deviceUID) else {
-            activeProfileDeviceUID = nil
+            if activeProfileDeviceUID != nil {
+                pluginManager.saveCurrentStateNow()
+                pluginManager.setActiveDeviceUID(nil)
+                activeProfileDeviceUID = nil
+            }
             return
         }
         guard activeProfileDeviceUID != deviceUID else { return }
+
+        // Persist outgoing device's live plugin state before switching device context.
+        if activeProfileDeviceUID != nil {
+            pluginManager.saveCurrentStateNow()
+        }
         activeProfileDeviceUID = deviceUID
+        pluginManager.setActiveDeviceUID(deviceUID)
 
         guard let profile = preferences.deviceProfile(for: deviceUID) else {
             persistCurrentDeviceProfile()
+            if !pipeline.isIOProcRunning {
+                pluginManager.applyPendingDeviceStateIfNeeded()
+            }
             return
         }
 
@@ -468,19 +504,22 @@ final class AppController {
                     pluginWindowController.hide()
                     pluginWindowController.invalidateLoadedUnit()
                     pipeline.setAURenderBlock(nil)
-                    pluginManager.selectNonePlugin()
+                    pluginManager.selectNonePlugin(saveCurrent: false)
                 }
             } else if let desc = pluginManager.availablePlugins.first(where: { $0.id == savedPluginID }),
                       pluginManager.selectedDescriptor?.id != desc.id
             {
                 activeLoadTask?.cancel()
                 activeLoadTask = nil
-                pluginManager.saveCurrentStateNow()
                 pipeline.setAURenderBlock(nil)
                 pluginWindowController.invalidateLoadedUnit()
                 pluginManager.unloadInstanceKeepingSelection()
                 pluginManager.selectDescriptorWithoutLoading(desc)
+            } else if !pipeline.isIOProcRunning {
+                pluginManager.applyPendingDeviceStateIfNeeded()
             }
+        } else if !pipeline.isIOProcRunning {
+            pluginManager.applyPendingDeviceStateIfNeeded()
         }
     }
 
@@ -883,9 +922,12 @@ final class AppController {
 
     private func toggleDeviceTakeover() {
         guard let device = currentRealOutputDeviceOrFetch() else { return }
+        applySafeInitialVolumeIfNewDevice(device)
         let nowEnabled = !preferences.isDeviceEnabled(device.uid)
         preferences.setDeviceEnabled(nowEnabled, for: device.uid)
         if !nowEnabled {
+            pluginManager.saveCurrentStateNow()
+            pluginManager.setActiveDeviceUID(nil)
             pipeline.isBypassed = false
             activeProfileDeviceUID = nil
             cancelStandbyTimer()
@@ -1413,9 +1455,14 @@ final class AppController {
             virtualReceiver.disengageWithoutRestoringDefault()
         }
 
+        applySafeInitialVolumeIfNewDevice(sysDefault)
         systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
 
         if !preferences.isDeviceEnabled(sysDefault.uid) {
+            if activeProfileDeviceUID != nil {
+                pluginManager.saveCurrentStateNow()
+                pluginManager.setActiveDeviceUID(nil)
+            }
             pipeline.isBypassed = false
             activeProfileDeviceUID = nil
         } else {
@@ -1818,6 +1865,7 @@ final class AppController {
 
         let realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         if let realDevice {
+            applySafeInitialVolumeIfNewDevice(realDevice)
             applyDeviceProfileIfNeeded(for: realDevice.uid)
             systemMonitor?.updateMonitoredOutputDevice(realDevice.id)
         }
@@ -1858,6 +1906,7 @@ final class AppController {
             prepareActiveBRIRsWhileStopped(sampleRate: realDevice.sampleRate)
 
             if pluginManager.audioUnit != nil {
+                pluginManager.applyPendingDeviceStateIfNeeded()
                 do {
                     let updatedBlock = try pluginManager.updateSampleRate(realDevice.sampleRate)
                     pipeline.setAURenderBlockWhileStopped(updatedBlock)
@@ -1954,9 +2003,9 @@ final class AppController {
         if !isRunning {
             switch pipeline.state {
             case .standby:
-                summary = "Standby · Idle"
+                summary = "Standby"
             case .paused:
-                summary = "Passthrough · Direct DAC"
+                summary = "Passthrough"
             case .waitingForAudio:
                 summary = "Waiting for Audio"
             case .error(_, let msg):
@@ -1965,18 +2014,18 @@ final class AppController {
                 summary = "Idle"
             }
         } else if pipeline.isBypassed {
-            summary = "Bypassed → Direct DAC"
+            summary = "Bypassed"
         } else {
             var nodes: [String] = []
             if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
-                nodes.append("Tap · 7.1.4")
+                nodes.append("7.1.4 Receiver")
                 if let brir = pipeline.activeAtmosBRIRPreset?.displayName {
                     nodes.append(Self.cleanHeaderBRIRName(brir))
                 } else {
                     nodes.append("Built-in 7.1.4")
                 }
             } else {
-                nodes.append("Tap · Stereo")
+                nodes.append("Stereo")
                 if pipeline.effectiveSpatialMode != .off {
                     if let brir = pipeline.activeMusicBRIRPreset?.displayName {
                         nodes.append(Self.cleanHeaderBRIRName(brir))
@@ -2035,7 +2084,7 @@ final class AppController {
         case .standby(let device):
             model.visualState = .standby
             model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-            model.statusSummary = (preferences.sourceMode == .atmos714) ? "Atmos 7.1.4 · Standby" : "Standby · Idle"
+            model.statusSummary = (preferences.sourceMode == .atmos714) ? "Atmos 7.1.4 · Standby" : "Standby"
             model.canToggleBypass = false
 
         case .paused(let device):
@@ -2063,7 +2112,7 @@ final class AppController {
             } else if pipeline.isBypassed {
                 model.visualState = .bypassed
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-                model.statusSummary = "Bypassed · Direct Output"
+                model.statusSummary = "Bypassed"
                 model.canToggleBypass = true
             } else {
                 if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
@@ -2106,9 +2155,9 @@ final class AppController {
             model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
             model.isAtmos714Available = virtualReceiver.isVirtualReceiverAvailable
             model.musicBRIRFilename = musicPreset?.filename
-            model.musicBRIRDisplayName = musicPreset?.displayName
+            model.musicBRIRDisplayName = musicPreset.map { Self.cleanHeaderBRIRName($0.displayName) }
             model.atmosBRIRFilename = atmosPreset?.filename
-            model.atmosBRIRDisplayName = atmosPreset?.displayName
+            model.atmosBRIRDisplayName = atmosPreset.map { Self.cleanHeaderBRIRName($0.displayName) }
             model.availableBRIRPresets = availableBRIRPresets
             model.musicBRIRRoomTail = preferences.musicBRIRRoomTail
             model.atmosBRIRRoomTail = preferences.atmosBRIRRoomTail
@@ -2158,7 +2207,7 @@ final class AppController {
         }
 
         if isAtmosEQOnlyActive {
-            return "Atmos · EQ Only"
+            return "Atmos · Plugin Only"
         }
 
         if pipeline.effectiveSpatialMode != .off {
@@ -2169,7 +2218,7 @@ final class AppController {
             return parts.joined(separator: " · ")
         }
 
-        return hasPlugin ? "Stereo · EQ Only" : "Stereo · Direct"
+        return hasPlugin ? "Stereo · Plugin Only" : "Stereo · Active"
     }
 
     private static func cleanHeaderBRIRName(_ raw: String) -> String {

@@ -239,7 +239,7 @@ final class VirtualReceiverManager {
         physicalHasVolumeControl = (physicalVol != nil)
 
         if !isEngaged || savedPhysicalOutputUID != physicalOutput.uid {
-            let seedVol = physicalVol ?? 1.0
+            let seedVol = physicalVol ?? PreferencesStore.safeNewDeviceVolumeScalar
             CoreAudioHelpers.setOutputVolumeScalar(seedVol, on: virtualDevice.id)
             CoreAudioHelpers.setOutputMute(physicalMute, on: virtualDevice.id)
         }
@@ -327,7 +327,7 @@ final class VirtualReceiverManager {
         let bhID = listenerRegistry.monitoredDeviceID
         guard isEngaged, bhID != kAudioObjectUnknown else { return }
 
-        let scalar = CoreAudioHelpers.getOutputVolumeScalar(bhID) ?? 1.0
+        let scalar = CoreAudioHelpers.getOutputVolumeScalar(bhID) ?? PreferencesStore.safeNewDeviceVolumeScalar
         let muted = CoreAudioHelpers.getOutputMute(bhID) ?? false
 
         // Re-resolve physical AudioDeviceID via UID if Core Audio reassigned it after reconnect.

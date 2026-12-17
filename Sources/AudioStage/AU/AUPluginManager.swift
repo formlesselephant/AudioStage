@@ -15,11 +15,6 @@ struct AUPluginDescriptor: Sendable, Equatable, Identifiable {
         return "\(manufacturer): \(name)"
     }
 
-    var isPreferredEQMachine: Bool {
-        let combined = "\(manufacturer) \(name)"
-        return combined.localizedCaseInsensitiveContains("EQ Machine")
-            || combined.localizedCaseInsensitiveContains("AIAIAI")
-    }
 
     var isAppleBuiltIn: Bool {
         componentDescription.componentManufacturer == kAudioUnitManufacturer_Apple
@@ -71,7 +66,11 @@ final class AUPluginManager {
     private(set) var selectedDescriptor: AUPluginDescriptor?
     private(set) var audioUnit: AUAudioUnit?
     private(set) var currentSampleRate: Double = 48_000
+    private(set) var activeDeviceUID: String?
 
+    private var factoryDefaultStates: [String: [String: Any]] = [:]
+    private var isRestoringState = false
+    private var needsDeviceStateRestore = false
     private var parameterObserverToken: AUParameterObserverToken?
     private var invalidationObserver: NSObjectProtocol?
     private var debouncedSaveTask: Task<Void, Never>?
@@ -109,11 +108,8 @@ final class AUPluginManager {
             )
         }
 
-        // Preferred EQ Machine first, then third-party effects, then Apple built-in effects.
+        // Third-party Audio Units first, then Apple built-in effects, alphabetically.
         descriptors.sort { lhs, rhs in
-            if lhs.isPreferredEQMachine != rhs.isPreferredEQMachine {
-                return lhs.isPreferredEQMachine
-            }
             if lhs.isAppleBuiltIn != rhs.isAppleBuiltIn {
                 return !lhs.isAppleBuiltIn
             }
@@ -136,7 +132,7 @@ final class AUPluginManager {
         {
             return saved
         }
-        return availablePlugins.first(where: { $0.isPreferredEQMachine })
+        return nil
     }
 
     func selectDescriptorWithoutLoading(_ descriptor: AUPluginDescriptor?) {
@@ -146,8 +142,32 @@ final class AUPluginManager {
         }
     }
 
-    func selectNonePlugin() {
-        saveCurrentStateNow()
+    /// Updates the active device context for per-device plugin state persistence.
+    /// Call `saveCurrentStateNow()` for the outgoing device BEFORE calling this method.
+    func setActiveDeviceUID(_ deviceUID: String?) {
+        guard activeDeviceUID != deviceUID else { return }
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        activeDeviceUID = deviceUID
+        if audioUnit != nil {
+            needsDeviceStateRestore = true
+        }
+    }
+
+    /// Applies the saved per-device state (or factory Flat default under Plan A) to an
+    /// already-loaded AU instance. Call only while the audio IOProc is stopped/suspended.
+    func applyPendingDeviceStateIfNeeded() {
+        guard needsDeviceStateRestore else { return }
+        needsDeviceStateRestore = false
+        guard let unit = audioUnit, let descriptor = selectedDescriptor else { return }
+        restoreState(for: unit, pluginID: descriptor.id)
+    }
+
+    func selectNonePlugin(saveCurrent: Bool = true) {
+        if saveCurrent {
+            saveCurrentStateNow()
+        }
+        needsDeviceStateRestore = false
         unloadInstanceKeepingSelection()
         selectedDescriptor = nil
         stateStore.lastSelectedPluginID = AUStateStore.nonePluginSentinel
@@ -162,11 +182,16 @@ final class AUPluginManager {
             options: []
         )
 
+        if factoryDefaultStates[descriptor.id] == nil, let defaultState = instantiated.fullState {
+            factoryDefaultStates[descriptor.id] = defaultState
+        }
+
         try configureFormatAndAllocate(instantiated, sampleRate: sampleRate, restorePluginID: descriptor.id)
 
         audioUnit = instantiated
         selectedDescriptor = descriptor
         currentSampleRate = sampleRate
+        needsDeviceStateRestore = false
         stateStore.lastSelectedPluginID = descriptor.id
 
         installParameterObserver(for: instantiated)
@@ -179,6 +204,10 @@ final class AUPluginManager {
         guard let unit = audioUnit, let descriptor = selectedDescriptor else {
             currentSampleRate = newSampleRate
             return nil
+        }
+
+        if needsDeviceStateRestore {
+            applyPendingDeviceStateIfNeeded()
         }
 
         if abs(currentSampleRate - newSampleRate) < 0.5, unit.renderResourcesAllocated {
@@ -195,9 +224,10 @@ final class AUPluginManager {
     func saveCurrentStateNow() {
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
+        guard !isRestoringState, !needsDeviceStateRestore else { return }
         guard let unit = audioUnit, let descriptor = selectedDescriptor else { return }
         if let fullState = unit.fullState {
-            stateStore.saveState(fullState, forPluginID: descriptor.id)
+            stateStore.saveState(fullState, forPluginID: descriptor.id, deviceUID: activeDeviceUID)
         }
     }
 
@@ -243,11 +273,18 @@ final class AUPluginManager {
         unit.outputBusses[0].isEnabled = true
         unit.maximumFramesToRender = AUAudioFrameCount(RealtimeRenderEngine.maxFrames)
 
-        if let savedState = stateStore.loadState(forPluginID: restorePluginID) {
-            unit.fullState = savedState
-        }
+        restoreState(for: unit, pluginID: restorePluginID)
 
         try unit.allocateRenderResources()
+    }
+
+    private func restoreState(for unit: AUAudioUnit, pluginID: String) {
+        let targetState = stateStore.loadState(forPluginID: pluginID, deviceUID: activeDeviceUID)
+            ?? factoryDefaultStates[pluginID]
+        guard let targetState else { return }
+        isRestoringState = true
+        defer { isRestoringState = false }
+        unit.fullState = targetState
     }
 
     private func installInvalidationObserver() {
@@ -301,6 +338,7 @@ final class AUPluginManager {
     }
 
     private func scheduleDebouncedSave() {
+        guard !isRestoringState, !needsDeviceStateRestore else { return }
         debouncedSaveTask?.cancel()
         debouncedSaveTask = Task { @MainActor [weak self] in
             do {

@@ -56,7 +56,7 @@ enum AtmosMode: String, Sendable, CaseIterable {
 
     var menuTitle: String {
         switch self {
-        case .eqOnly: return "EQ Only"
+        case .eqOnly: return "Plugin Only"
         case .fullPassthrough: return "Full Passthrough"
         case .fullProcessing: return "Full Processing"
         }
@@ -161,10 +161,12 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
 final class PreferencesStore {
     static let outputGainRange: ClosedRange<Float> = -12.0...12.0
     static let outputGainMenuPresets: [Float] = [6.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -6.0]
+    static let safeNewDeviceVolumeScalar: Float32 = 0.42
 
     private let defaults: UserDefaults
 
     private let enabledDevicesKey = "AudioStage.enabledDeviceUIDs"
+    private let knownDevicesKey = "AudioStage.knownDeviceUIDs"
     private let autoSampleRateKey = "AudioStage.autoSampleRateEnabled"
     private let atmosModeKey = "AudioStage.atmosMode"
     private let autoStandbyKey = "AudioStage.autoStandbyEnabled"
@@ -213,6 +215,37 @@ final class PreferencesStore {
             set.remove(deviceUID)
         }
         enabledDeviceUIDs = set
+    }
+
+    /// Persistent set of physical output device UIDs already seen by AudioStage.
+    /// First-time-seen devices are initialized to a safe 42% volume instead of 100%.
+    var knownDeviceUIDs: Set<String> {
+        get {
+            if let saved = defaults.stringArray(forKey: knownDevicesKey) {
+                return Set(saved)
+            }
+            // Seed existing enabled/profiled devices on first migration so they keep their current volume.
+            let seeded = enabledDeviceUIDs.union(allDeviceProfiles().keys)
+            if !seeded.isEmpty {
+                defaults.set(Array(seeded).sorted(), forKey: knownDevicesKey)
+            }
+            return seeded
+        }
+        set {
+            defaults.set(Array(newValue).sorted(), forKey: knownDevicesKey)
+        }
+    }
+
+    func isDeviceKnown(_ deviceUID: String) -> Bool {
+        knownDeviceUIDs.contains(deviceUID)
+    }
+
+    func markDeviceKnown(_ deviceUID: String) {
+        guard !deviceUID.isEmpty else { return }
+        var set = knownDeviceUIDs
+        if set.insert(deviceUID).inserted {
+            knownDeviceUIDs = set
+        }
     }
 
     var sourceMode: AudioSourceMode {

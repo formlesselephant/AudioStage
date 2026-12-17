@@ -9,6 +9,10 @@ struct RenderTelemetrySnapshot: Sendable {
     var isDiscreteAtmos: Bool = false
     var isLiveMultichannel: Bool = false
     var isBypassed: Bool = false
+    /// True when Stereo audio is actively routed through virtual speakers (Nearfield / Surround 4.0 / Surround 6.0).
+    var isStereoSpatialized: Bool = false
+    /// Bitmask of active virtual speakers in Stereo mode: bit0=L, bit1=R, bit2=C, bit3=Ls, bit4=Rs, bit5=Lb, bit6=Rb.
+    var stereoSpeakerMask: UInt8 = 0b0000_0011
     var sampleRate: Double = 48_000.0
     var bufferFrames: Int = 512
     /// 12 channels in canonical Atmos 7.1.4 order: L, R, C, LFE, Ls, Rs, Lb, Rb, Tfl, Tfr, Trl, Trr.
@@ -131,6 +135,20 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let chRMS9Bits = Atomic<UInt32>(0)
     private let chRMS10Bits = Atomic<UInt32>(0)
     private let chRMS11Bits = Atomic<UInt32>(0)
+    private let stereoSpeakerMaskAtomic = Atomic<UInt8>(0b0000_0011)
+    private let stereoSpatializedAtomic = Atomic<Bool>(false)
+
+    private struct StereoMeteringSample {
+        var mask: UInt8 = 0b0000_0011
+        var isSpatialized: Bool = false
+        var rmsL: Float = 0.0
+        var rmsR: Float = 0.0
+        var rmsC: Float = 0.0
+        var rmsLs: Float = 0.0
+        var rmsRs: Float = 0.0
+        var rmsLb: Float = 0.0
+        var rmsRb: Float = 0.0
+    }
 
     /// Lock-free unretained pointers to Stereo Music & Atmos 7.1.4 `MIMOConvolverEngine` instances
     /// (strongly owned by `AudioPipelineCoordinator`), plus incoming slots for zero-stop 45 ms true crossfades.
@@ -438,6 +456,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             isDiscreteAtmos: discreteAtmosActiveFlag.load(ordering: .relaxed),
             isLiveMultichannel: liveMultichannelFlag.load(ordering: .relaxed),
             isBypassed: bypassed,
+            isStereoSpatialized: stereoSpatializedAtomic.load(ordering: .relaxed),
+            stereoSpeakerMask: stereoSpeakerMaskAtomic.load(ordering: .relaxed),
             sampleRate: Double(bitPattern: lastSampleRateBits.load(ordering: .relaxed)),
             bufferFrames: max(1, lastBufferFramesAtomic.load(ordering: .relaxed)),
             channelRMS: [
@@ -775,6 +795,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         var didClipInCallback = false
         var callbackRawWetPeak: Float = 0.0
         var callbackFilteredLFERMS: Float? = nil
+        var callbackStereoMeter: StereoMeteringSample? = nil
 
         let targetOutputGain = Float(bitPattern: outputGainBits.load(ordering: .acquiring))
         if targetOutputGain != outputGainTargetCached {
@@ -802,14 +823,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         }
                         atmosBRIRNeedsReset = false
                     }
-                    renderStereoChain(
+                    callbackStereoMeter = renderStereoChain(
                         srcLeft: UnsafePointer(discreteCh0),
                         srcRight: UnsafePointer(discreteCh1),
                         frames: frames,
                         modeRaw: modeRaw,
                         targetNearfield: targetNearfield,
                         destLeft: spatialLeft,
-                        destRight: spatialRight
+                        destRight: spatialRight,
+                        measureSpeakers: telemetryEnabled
                     )
                 } else if needMC && !needStereo {
                     // Steady-state Multichannel Atmos / 5.1 / 7.1 track (0% CPU on Stereo chain!)
@@ -828,14 +850,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     )
                 } else {
                     // 40 ms Raised-Cosine S-curve crossfade between Stereo chain and Multichannel chain!
-                    renderStereoChain(
+                    callbackStereoMeter = renderStereoChain(
                         srcLeft: UnsafePointer(discreteCh0),
                         srcRight: UnsafePointer(discreteCh1),
                         frames: frames,
                         modeRaw: modeRaw,
                         targetNearfield: targetNearfield,
                         destLeft: spatialLeft,
-                        destRight: spatialRight
+                        destRight: spatialRight,
+                        measureSpeakers: telemetryEnabled && !targetIsMultichannel
                     )
                     callbackFilteredLFERMS = renderMultichannelChain(
                         frames: frames,
@@ -861,14 +884,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 }
             } else {
                 // Stage 1 (Stereo Capture Mode): Music/Stereo chain directly on `inLeft / inRight`.
-                renderStereoChain(
+                callbackStereoMeter = renderStereoChain(
                     srcLeft: UnsafePointer(inLeft),
                     srcRight: UnsafePointer(inRight),
                     frames: frames,
                     modeRaw: modeRaw,
                     targetNearfield: targetNearfield,
                     destLeft: spatialLeft,
-                    destRight: spatialRight
+                    destRight: spatialRight,
+                    measureSpeakers: telemetryEnabled
                 )
             }
 
@@ -1104,11 +1128,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             updateTelemetry(
                 frames: frames,
                 isDiscreteAtmos: isDiscreteAtmos,
+                isLiveMultichannel: targetIsMultichannel,
                 isSteadyWet: (targetWet >= 1.0 && wetProgress >= 1.0),
                 renderedLeft: renderedLeft,
                 renderedRight: renderedRight,
                 callbackRawWetPeak: callbackRawWetPeak,
                 filteredLFERMS: callbackFilteredLFERMS,
+                stereoMeter: callbackStereoMeter,
                 telemetryEnabled: telemetryEnabled,
                 loudnessMeasureActive: loudnessMeasureActive,
                 startNsec: startNsec
@@ -1124,11 +1150,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private func updateTelemetry(
         frames: Int,
         isDiscreteAtmos: Bool,
+        isLiveMultichannel: Bool,
         isSteadyWet: Bool,
         renderedLeft: UnsafePointer<Float>,
         renderedRight: UnsafePointer<Float>,
         callbackRawWetPeak: Float,
         filteredLFERMS: Float?,
+        stereoMeter: StereoMeteringSample?,
         telemetryEnabled: Bool,
         loudnessMeasureActive: Bool,
         startNsec: UInt64
@@ -1217,7 +1245,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return max(rms, prev * chDecay)
         }
 
-        if isDiscreteAtmos {
+        if isDiscreteAtmos && isLiveMultichannel {
             rtChRMS.0 = measureRMS(UnsafePointer(discreteCh0), prev: rtChRMS.0)
             rtChRMS.1 = measureRMS(UnsafePointer(discreteCh1), prev: rtChRMS.1)
             rtChRMS.2 = measureRMS(UnsafePointer(discreteCh2), prev: rtChRMS.2)
@@ -1234,12 +1262,30 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             rtChRMS.9 = measureRMS(UnsafePointer(discreteCh9), prev: rtChRMS.9)
             rtChRMS.10 = measureRMS(UnsafePointer(discreteCh10), prev: rtChRMS.10)
             rtChRMS.11 = measureRMS(UnsafePointer(discreteCh11), prev: rtChRMS.11)
+            stereoSpeakerMaskAtomic.store(0b0000_0011, ordering: .relaxed)
+            stereoSpatializedAtomic.store(false, ordering: .relaxed)
+        } else if let sm = stereoMeter {
+            rtChRMS.0 = max(sm.rmsL, rtChRMS.0 * chDecay)
+            rtChRMS.1 = max(sm.rmsR, rtChRMS.1 * chDecay)
+            rtChRMS.2 = max(sm.rmsC, rtChRMS.2 * chDecay)
+            rtChRMS.3 = 0
+            rtChRMS.4 = max(sm.rmsLs, rtChRMS.4 * chDecay)
+            rtChRMS.5 = max(sm.rmsRs, rtChRMS.5 * chDecay)
+            rtChRMS.6 = max(sm.rmsLb, rtChRMS.6 * chDecay)
+            rtChRMS.7 = max(sm.rmsRb, rtChRMS.7 * chDecay)
+            rtChRMS.8 = 0; rtChRMS.9 = 0; rtChRMS.10 = 0; rtChRMS.11 = 0
+            stereoSpeakerMaskAtomic.store(sm.mask, ordering: .relaxed)
+            stereoSpatializedAtomic.store(sm.isSpatialized, ordering: .relaxed)
         } else {
-            rtChRMS.0 = measureRMS(UnsafePointer(inLeft), prev: rtChRMS.0)
-            rtChRMS.1 = measureRMS(UnsafePointer(inRight), prev: rtChRMS.1)
+            let rawL = isDiscreteAtmos ? UnsafePointer(discreteCh0) : UnsafePointer(inLeft)
+            let rawR = isDiscreteAtmos ? UnsafePointer(discreteCh1) : UnsafePointer(inRight)
+            rtChRMS.0 = measureRMS(rawL, prev: rtChRMS.0)
+            rtChRMS.1 = measureRMS(rawR, prev: rtChRMS.1)
             rtChRMS.2 = 0; rtChRMS.3 = 0; rtChRMS.4 = 0; rtChRMS.5 = 0
             rtChRMS.6 = 0; rtChRMS.7 = 0; rtChRMS.8 = 0; rtChRMS.9 = 0
             rtChRMS.10 = 0; rtChRMS.11 = 0
+            stereoSpeakerMaskAtomic.store(0b0000_0011, ordering: .relaxed)
+            stereoSpatializedAtomic.store(false, ordering: .relaxed)
         }
 
         chRMS0Bits.store(rtChRMS.0.bitPattern, ordering: .relaxed)
@@ -1435,8 +1481,22 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         modeRaw: UInt8,
         targetNearfield: Float,
         destLeft: UnsafeMutablePointer<Float>,
-        destRight: UnsafeMutablePointer<Float>
-    ) {
+        destRight: UnsafeMutablePointer<Float>,
+        measureSpeakers: Bool = false
+    ) -> StereoMeteringSample? {
+        @inline(__always)
+        func computePairRMS(_ l: UnsafePointer<Float>, _ r: UnsafePointer<Float>) -> (Float, Float) {
+            let inv = 1.0 / Float(frames)
+            var sumL: Float = 0.0
+            var sumR: Float = 0.0
+            for i in 0..<frames {
+                let lv = l[i]; let rv = r[i]
+                sumL += lv * lv
+                sumR += rv * rv
+            }
+            return (sqrtf(sumL * inv), sqrtf(sumR * inv))
+        }
+
         // Load incoming BEFORE active to pair lock-free with commitMusicBRIRCrossfade (which writes active then clears incoming).
         let incomingBits = incomingMusicBRIRPtr.load(ordering: .acquiring)
         let activeBits = musicBRIRPtr.load(ordering: .acquiring)
@@ -1446,6 +1506,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             let centerFocus = centerFocusFlag.load(ordering: .relaxed)
 
             if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
+                var meteredBRIR: MIMOConvolverEngine = activeBRIR
                 if incomingBits != 0, incomingBits != activeBits, let incomingOpaque = UnsafeRawPointer(bitPattern: incomingBits) {
                     let incomingBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(incomingOpaque).takeUnretainedValue()
                     if musicBRIRCrossfadeProgress >= 1.0 {
@@ -1457,8 +1518,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             wideEnvelopment: wide,
                             centerFocus: centerFocus,
                             destLeft: destLeft,
-                            destRight: destRight
+                            destRight: destRight,
+                            measureSpeakers: measureSpeakers
                         )
+                        meteredBRIR = incomingBRIR
                         musicBRIRSwapDoneFlag.store(true, ordering: .releasing)
                     } else {
                         activeBRIR.renderStereo(
@@ -1469,7 +1532,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             wideEnvelopment: wide,
                             centerFocus: centerFocus,
                             destLeft: destLeft,
-                            destRight: destRight
+                            destRight: destRight,
+                            measureSpeakers: measureSpeakers
                         )
                         incomingBRIR.renderStereo(
                             inLeft: srcLeft,
@@ -1479,7 +1543,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             wideEnvelopment: wide,
                             centerFocus: centerFocus,
                             destLeft: xfadeLeft,
-                            destRight: xfadeRight
+                            destRight: xfadeRight,
+                            measureSpeakers: false
                         )
                         let step = brirCrossfadeStep
                         var prog = musicBRIRCrossfadeProgress
@@ -1505,7 +1570,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         wideEnvelopment: wide,
                         centerFocus: centerFocus,
                         destLeft: destLeft,
-                        destRight: destRight
+                        destRight: destRight,
+                        measureSpeakers: measureSpeakers
                     )
                 }
                 musicBRIRNeedsReset = true
@@ -1526,6 +1592,19 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     }
                     nearfieldProgress = nfProg
                 }
+
+                guard measureSpeakers else { return nil }
+                if modeRaw == 0 {
+                    let (rl, rr) = computePairRMS(srcLeft, srcRight)
+                    return StereoMeteringSample(mask: 0b0000_0011, isSpatialized: false, rmsL: rl, rmsR: rr)
+                }
+                let sp = meteredBRIR.lastStereoSpeakerRMS
+                return StereoMeteringSample(
+                    mask: meteredBRIR.lastStereoActiveMask,
+                    isSpatialized: true,
+                    rmsL: sp.0, rmsR: sp.1, rmsC: sp.2,
+                    rmsLs: sp.3, rmsRs: sp.4, rmsLb: sp.5, rmsRb: sp.6
+                )
             } else {
                 if incomingBits != 0 {
                     musicBRIRCrossfadeProgress = 1.0
@@ -1539,8 +1618,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 }
                 destLeft.update(from: srcLeft, count: frames)
                 destRight.update(from: srcRight, count: frames)
+                guard measureSpeakers else { return nil }
+                let (rl, rr) = computePairRMS(srcLeft, srcRight)
+                return StereoMeteringSample(mask: 0b0000_0011, isSpatialized: false, rmsL: rl, rmsR: rr)
             }
-            return
         }
 
         // Built-in Stereo: Front BS2B Nearfield (0.000 dB flat mono/bass, 40 ms S-curve).
@@ -1581,6 +1662,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
 
         // Built-in Stereo: Lock-Free Hot-Attached Apple AUSpatialMixer (HRTFHQ) Side/Rear Surround.
+        var surroundBusRMS: (Float, Float, Float, Float) = (0, 0, 0, 0)
         surroundInFlightFlag.store(true, ordering: .sequentiallyConsistent)
         let rawPtr = surroundEnginePtr.load(ordering: .sequentiallyConsistent)
         if rawPtr != 0, let opaque = UnsafeRawPointer(bitPattern: rawPtr) {
@@ -1594,13 +1676,33 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 enableSide: (modeRaw == 3),
                 wideEnvelopment: wideEnvelopmentFlag.load(ordering: .relaxed),
                 destLeft: destLeft,
-                destRight: destRight
+                destRight: destRight,
+                measureBuses: measureSpeakers
             )
+            if measureSpeakers {
+                surroundBusRMS = surround.lastBusRMS
+            }
             if isSilent {
                 surroundFadedOutFlag.store(true, ordering: .releasing)
             }
         }
         surroundInFlightFlag.store(false, ordering: .releasing)
+
+        guard measureSpeakers else { return nil }
+        let (rl, rr) = computePairRMS(srcLeft, srcRight)
+        if modeRaw == 0 {
+            return StereoMeteringSample(mask: 0b0000_0011, isSpatialized: false, rmsL: rl, rmsR: rr)
+        }
+        var mask: UInt8 = 0b0000_0011
+        if modeRaw == 3 { mask |= (1 << 3) | (1 << 4) }
+        if modeRaw == 2 || modeRaw == 3 { mask |= (1 << 5) | (1 << 6) }
+        return StereoMeteringSample(
+            mask: mask,
+            isSpatialized: true,
+            rmsL: rl, rmsR: rr, rmsC: 0.0,
+            rmsLs: surroundBusRMS.0, rmsRs: surroundBusRMS.1,
+            rmsLb: surroundBusRMS.2, rmsRb: surroundBusRMS.3
+        )
     }
 
     @inline(__always)

@@ -25,15 +25,15 @@ enum MenuBarVisualState: Equatable {
 
     var dotColor: NSColor {
         switch self {
-        case .active:
+        case .active, .atmosEQOnly:
             return .systemGreen
-        case .atmosActive, .atmosEQOnly, .atmosPassthrough:
+        case .atmosActive:
             return .systemTeal
         case .bypassed:
             return .systemOrange
         case .standby:
             return .systemBlue
-        case .paused, .waitingForAudio:
+        case .paused, .atmosPassthrough, .waitingForAudio:
             return .tertiaryLabelColor
         case .error:
             return .systemRed
@@ -47,7 +47,7 @@ enum MenuBarVisualState: Equatable {
         case .atmosActive:
             return "AudioStage Atmos 7.1.4 Active"
         case .atmosEQOnly:
-            return "AudioStage Atmos EQ Only"
+            return "AudioStage Atmos Plugin Only"
         case .bypassed:
             return "AudioStage Bypassed"
         case .standby:
@@ -243,7 +243,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 268, height: 46))
 
     private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
-    private let deviceTakeoverItem = NSMenuItem(title: "Enable", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
+    private let deviceTakeoverItem = NSMenuItem(title: "Enable on This Device", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
     private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
 
     private let sourceSubmenuParentItem = NSMenuItem(title: "Source", action: nil, keyEquivalent: "")
@@ -252,7 +252,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let stageSubmenuParentItem = NSMenuItem(title: "Stage", action: nil, keyEquivalent: "")
     private let stageSubmenu = NSMenu(title: "Stage")
 
-    private let openPluginItem = NSMenuItem(title: "Open Plugin UI", action: #selector(handleOpenPluginWindow), keyEquivalent: "e")
+    private let openPluginItem = NSMenuItem(title: "Open Plugin", action: #selector(handleOpenPluginWindow), keyEquivalent: "e")
     private let pluginSubmenuParentItem = NSMenuItem(title: "Plugin", action: nil, keyEquivalent: "")
     private let pluginSubmenu = NSMenu(title: "Plugin")
 
@@ -263,10 +263,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let outputGainSubmenu = NSMenu(title: "Output Gain")
     private let autoRateItem = NSMenuItem(title: "Auto Sample Rate", action: #selector(handleToggleAutoSampleRate), keyEquivalent: "")
     private let autoStandbyItem = NSMenuItem(title: "Auto Standby", action: #selector(handleToggleAutoStandby), keyEquivalent: "")
-    private let brirAutoLevelItem = NSMenuItem(title: "BRIR Auto Level", action: #selector(handleToggleBRIRAutoLevel), keyEquivalent: "")
-    private let excludeCallsItem = NSMenuItem(title: "Exclude Calls", action: #selector(handleToggleExcludeCalls), keyEquivalent: "")
-    private let stereoAtmosParentItem = NSMenuItem(title: "Stereo Atmos", action: nil, keyEquivalent: "")
-    private let stereoAtmosSubmenu = NSMenu(title: "Stereo Atmos")
+    private let stereoAtmosParentItem = NSMenuItem(title: "Atmos in Stereo Mode", action: nil, keyEquivalent: "")
+    private let stereoAtmosSubmenu = NSMenu(title: "Atmos in Stereo Mode")
     private var stereoAtmosItems: [(AtmosMode, NSMenuItem)] = []
     private let atmosGainParentItem = NSMenuItem(title: "Atmos Gain · 0 dB", action: nil, keyEquivalent: "")
     private let atmosGainSubmenu = NSMenu(title: "Atmos Gain")
@@ -293,7 +291,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         if let button = statusItem.button {
             button.alphaValue = newModel.visualState.iconAlpha
-            button.toolTip = newModel.visualState.accessibilityDescription
+            let baseTooltip = "\(newModel.outputDeviceSummary) — \(newModel.statusSummary)"
+            button.toolTip = newModel.canToggleBypass
+                ? "\(baseTooltip)\nRight-click to toggle Bypass"
+                : baseTooltip
             button.image?.accessibilityDescription = newModel.visualState.accessibilityDescription
         }
 
@@ -317,6 +318,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         rebuildSourceSubmenu(
             sourceMode: newModel.sourceMode,
+            isExcludeCallsEnabled: newModel.isExcludeCallsEnabled,
             isAtmos714Available: newModel.isAtmos714Available,
             apps: newModel.selectableApps
         )
@@ -326,7 +328,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if let pluginName = newModel.selectedPluginName, !pluginName.isEmpty {
             openPluginItem.title = "Open \(pluginName)"
         } else {
-            openPluginItem.title = "Open Plugin UI"
+            openPluginItem.title = "Open Plugin"
         }
         openPluginItem.isEnabled = newModel.canOpenPluginWindow
 
@@ -347,13 +349,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         autoStandbyItem.isEnabled = true
         autoStandbyItem.state = newModel.isAutoStandbyEnabled ? .on : .off
-
-        brirAutoLevelItem.isEnabled = true
-        brirAutoLevelItem.state = newModel.isBRIRAutoLevelEnabled ? .on : .off
-
-        let isAllSystem = (newModel.sourceMode == .allSystemAudio)
-        excludeCallsItem.isEnabled = isAllSystem
-        excludeCallsItem.state = (isAllSystem && newModel.isExcludeCallsEnabled) ? .on : .off
 
         stereoAtmosParentItem.isEnabled = !newModel.isAtmos714Active
         for (mode, item) in stereoAtmosItems {
@@ -436,8 +431,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             signalMonitorItem,
             autoRateItem,
             autoStandbyItem,
-            brirAutoLevelItem,
-            excludeCallsItem,
             launchAtLoginItem,
             reconnectItem,
             quitItem
@@ -470,21 +463,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         atmosGainParentItem.submenu = atmosGainSubmenu
 
-        settingsSubmenu.addItem(signalMonitorItem)
         settingsSubmenu.addItem(outputGainParentItem)
         settingsSubmenu.addItem(.separator())
         settingsSubmenu.addItem(autoRateItem)
         settingsSubmenu.addItem(autoStandbyItem)
-        settingsSubmenu.addItem(brirAutoLevelItem)
-        settingsSubmenu.addItem(atmosGainParentItem)
-        settingsSubmenu.addItem(excludeCallsItem)
         settingsSubmenu.addItem(stereoAtmosParentItem)
+        settingsSubmenu.addItem(atmosGainParentItem)
         settingsSubmenu.addItem(.separator())
         settingsSubmenu.addItem(launchAtLoginItem)
         settingsSubmenu.addItem(reconnectItem)
         settingsSubmenuParentItem.submenu = settingsSubmenu
 
-        // Scheme A: 8 clean top-level items grouped strictly by mental model
         menu.addItem(headerItem)
         menu.addItem(privacySettingsItem)
         menu.addItem(.separator())
@@ -496,6 +485,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(openPluginItem)
         menu.addItem(pluginSubmenuParentItem)
+        menu.addItem(signalMonitorItem)
         menu.addItem(.separator())
         menu.addItem(settingsSubmenuParentItem)
         menu.addItem(quitItem)
@@ -557,6 +547,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func rebuildSourceSubmenu(
         sourceMode: AudioSourceMode,
+        isExcludeCallsEnabled: Bool,
         isAtmos714Available: Bool,
         apps: [SelectableAppInfo]
     ) {
@@ -572,6 +563,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         allItem.target = self
         allItem.state = (sourceMode == .allSystemAudio) ? .on : .off
         sourceSubmenu.addItem(allItem)
+
+        let excludeCallsItem = NSMenuItem(
+            title: "Exclude Calls",
+            action: #selector(handleToggleExcludeCalls),
+            keyEquivalent: ""
+        )
+        excludeCallsItem.target = self
+        let isAllSystem = (sourceMode == .allSystemAudio)
+        excludeCallsItem.isEnabled = isAllSystem
+        excludeCallsItem.state = (isAllSystem && isExcludeCallsEnabled) ? .on : .off
+        sourceSubmenu.addItem(excludeCallsItem)
+        sourceSubmenu.addItem(.separator())
 
         if apps.isEmpty {
             let emptyItem = NSMenuItem(title: "No Active Audio Apps", action: nil, keyEquivalent: "")
@@ -757,6 +760,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         stageSubmenu.addItem(.separator())
 
+        let brirAutoLevelItem = NSMenuItem(
+            title: "BRIR Auto Level",
+            action: #selector(handleToggleBRIRAutoLevel),
+            keyEquivalent: ""
+        )
+        brirAutoLevelItem.target = self
+        brirAutoLevelItem.isEnabled = true
+        brirAutoLevelItem.state = model.isBRIRAutoLevelEnabled ? .on : .off
+        stageSubmenu.addItem(brirAutoLevelItem)
+
+        stageSubmenu.addItem(.separator())
+
         let importItem = NSMenuItem(
             title: "Import BRIR...",
             action: #selector(handleImportBRIR),
@@ -790,16 +805,47 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         builtInItem.state = (activeFilename == nil) ? .on : .off
         targetMenu.addItem(builtInItem)
 
-        for preset in presets {
-            let item = NSMenuItem(
-                title: preset.menuTitle,
-                action: presetAction,
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = preset.filename
-            item.state = (activeFilename == preset.filename) ? .on : .off
-            targetMenu.addItem(item)
+        let standardPresets = presets.filter { $0.category == .preset }
+        let personalPresets = presets.filter { $0.category == .personal }
+
+        targetMenu.addItem(.separator())
+        targetMenu.addItem(NSMenuItem.sectionHeader(title: "BRIR Presets"))
+        if standardPresets.isEmpty {
+            let emptyItem = NSMenuItem(title: "No BRIR Presets", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            targetMenu.addItem(emptyItem)
+        } else {
+            for preset in standardPresets {
+                let item = NSMenuItem(
+                    title: preset.menuTitle,
+                    action: presetAction,
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = preset.filename
+                item.state = (activeFilename == preset.filename) ? .on : .off
+                targetMenu.addItem(item)
+            }
+        }
+
+        targetMenu.addItem(.separator())
+        targetMenu.addItem(NSMenuItem.sectionHeader(title: "BRIR Personal"))
+        if personalPresets.isEmpty {
+            let emptyItem = NSMenuItem(title: "No Personal BRIRs", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            targetMenu.addItem(emptyItem)
+        } else {
+            for preset in personalPresets {
+                let item = NSMenuItem(
+                    title: preset.menuTitle,
+                    action: presetAction,
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = preset.filename
+                item.state = (activeFilename == preset.filename) ? .on : .off
+                targetMenu.addItem(item)
+            }
         }
     }
 

@@ -158,6 +158,8 @@ final class SurroundHRTFEngine: @unchecked Sendable {
     private var currentRearGain: Float = 0.0
     private var currentMasterWet: Float = 0.0
     private var sampleTimeCounter: Double = 0.0
+    /// Real-time rendered surround bus RMS (Ls, Rs, Lb, Rb), populated only when `measureBuses` is true.
+    private(set) var lastBusRMS: (Float, Float, Float, Float) = (0, 0, 0, 0)
 
     init(sampleRate: Double, maxFrames: Int = RealtimeRenderEngine.maxFrames) throws {
         self.maxFrames = maxFrames
@@ -217,6 +219,7 @@ final class SurroundHRTFEngine: @unchecked Sendable {
         currentRearGain = 0.0
         currentMasterWet = 0.0
         sampleTimeCounter = 0.0
+        lastBusRMS = (0, 0, 0, 0)
         if let au = audioUnit {
             _ = AudioUnitReset(au, kAudioUnitScope_Global, 0)
         }
@@ -234,7 +237,8 @@ final class SurroundHRTFEngine: @unchecked Sendable {
         enableSide: Bool,
         wideEnvelopment: Bool,
         destLeft: UnsafeMutablePointer<Float>,
-        destRight: UnsafeMutablePointer<Float>
+        destRight: UnsafeMutablePointer<Float>,
+        measureBuses: Bool = false
     ) -> Bool {
         guard let au = audioUnit, frames > 0 else { return true }
 
@@ -243,6 +247,7 @@ final class SurroundHRTFEngine: @unchecked Sendable {
             currentMasterWet = 0.0
             currentSideGain = 0.0
             currentRearGain = 0.0
+            lastBusRMS = (0, 0, 0, 0)
             return true
         }
 
@@ -347,6 +352,26 @@ final class SurroundHRTFEngine: @unchecked Sendable {
             mWet = 1.0
         }
         currentMasterWet = mWet
+
+        if measureBuses {
+            let invFrames = 1.0 / Float(frames)
+            let wetScale = mWet
+            @inline(__always)
+            func busRMS(_ ptr: UnsafeMutablePointer<Float>) -> Float {
+                var sumSq: Float = 0.0
+                for i in 0..<frames {
+                    let v = ptr[i]
+                    sumSq += v * v
+                }
+                return sqrtf(sumSq * invFrames) * wetScale
+            }
+            lastBusRMS = (
+                enableSide ? busRMS(bus0) : 0.0,
+                enableSide ? busRMS(bus1) : 0.0,
+                busRMS(bus2),
+                busRMS(bus3)
+            )
+        }
 
         return (!targetActive && mWet == 0.0)
     }

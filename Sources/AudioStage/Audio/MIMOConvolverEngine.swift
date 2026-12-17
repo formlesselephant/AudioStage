@@ -174,6 +174,9 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var lfeZ1: Float = 0.0
     private var lfeZ2: Float = 0.0
     private(set) var lastFilteredLFERMS: Float = 0.0
+    /// Virtual speaker RMS (L, R, C, Ls, Rs, Lb, Rb) & active mask (bits 0..6) updated only when `measureSpeakers` is true.
+    private(set) var lastStereoSpeakerRMS: (Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0)
+    private(set) var lastStereoActiveMask: UInt8 = 0b0000_0011
 
     init?(prepared: PreparedBRIR, maxFrames: Int = RealtimeRenderEngine.maxFrames) {
         let block = (prepared.sampleRate >= 88_200.0) ? 512 : 256
@@ -318,6 +321,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         lfeZ1 = 0.0
         lfeZ2 = 0.0
         lastFilteredLFERMS = 0.0
+        lastStereoSpeakerRMS = (0, 0, 0, 0, 0, 0, 0)
+        lastStereoActiveMask = 0b0000_0011
     }
 
     // MARK: - Real-Time Stereo / Music Unified Virtual Room Render
@@ -336,7 +341,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         wideEnvelopment: Bool,
         centerFocus: Bool = false,
         destLeft: UnsafeMutablePointer<Float>,
-        destRight: UnsafeMutablePointer<Float>
+        destRight: UnsafeMutablePointer<Float>,
+        measureSpeakers: Bool = false
     ) {
         let count = min(frames, maxFrames)
         guard count > 0 else { return }
@@ -452,6 +458,31 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             if targetRearGain > 0.0 || rGain > 0.0 {
                 activeMask |= (1 << 5) | (1 << 6)
             }
+        }
+
+        if measureSpeakers {
+            var targetMask: UInt8 = 0b0000_0011 // L, R
+            if useCenter { targetMask |= (1 << 2) } // C
+            if allowSurround && modeRaw == 3 { targetMask |= (1 << 3) | (1 << 4) } // Ls, Rs
+            if allowSurround && (modeRaw == 2 || modeRaw == 3) { targetMask |= (1 << 5) | (1 << 6) } // Lb, Rb
+            lastStereoActiveMask = targetMask
+
+            let invCount = 1.0 / Float(count)
+            @inline(__always)
+            func rmsOf(_ idx: Int) -> Float {
+                guard (activeMask & (1 << idx)) != 0 else { return 0.0 }
+                let buf = speakerBufs[idx]
+                var sumSq: Float = 0.0
+                for i in 0..<count {
+                    let v = buf[i]
+                    sumSq += v * v
+                }
+                return sqrtf(sumSq * invCount)
+            }
+            lastStereoSpeakerRMS = (
+                rmsOf(0), rmsOf(1), rmsOf(2),
+                rmsOf(3), rmsOf(4), rmsOf(5), rmsOf(6)
+            )
         }
 
         convolveActiveSpeakers(

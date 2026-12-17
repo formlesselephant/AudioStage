@@ -11,9 +11,9 @@ APP_BUNDLE="${PROJECT_DIR}/build/${APP_NAME}.app"
 cd "${PROJECT_DIR}"
 
 echo "==> Building ${APP_NAME} (${BUILD_CONFIG}, arm64)..."
-swift build -c "${BUILD_CONFIG}" --arch arm64
+swift build -c "${BUILD_CONFIG}" --arch arm64 --disable-sandbox
 
-BIN_PATH="$(swift build -c "${BUILD_CONFIG}" --arch arm64 --show-bin-path)/${APP_NAME}"
+BIN_PATH="$(swift build -c "${BUILD_CONFIG}" --arch arm64 --disable-sandbox --show-bin-path)/${APP_NAME}"
 if [[ ! -f "${BIN_PATH}" ]]; then
     echo "Error: compiled binary not found at ${BIN_PATH}" >&2
     exit 1

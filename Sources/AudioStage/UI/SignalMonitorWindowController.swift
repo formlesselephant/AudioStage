@@ -4,13 +4,14 @@ import Foundation
 @MainActor
 struct SignalMonitorState: Sendable {
     var isRunning: Bool = false
-    var chainSummary: String = "Standby · Idle"
+    var chainSummary: String = "Standby"
     var telemetry: RenderTelemetrySnapshot = RenderTelemetrySnapshot()
 }
 
 @MainActor
 private final class SignalMonitorPanel: NSPanel {
     var onCommandB: () -> Void = {}
+    var onCommandE: () -> Void = {}
     var onCommandM: () -> Void = {}
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -28,6 +29,9 @@ private final class SignalMonitorPanel: NSPanel {
             return true
         case "b":
             onCommandB()
+            return true
+        case "e":
+            onCommandE()
             return true
         case "q":
             NSApp.terminate(nil)
@@ -54,6 +58,8 @@ private final class SpatialStageMonitorView: NSView {
         let label: String
         /// Polar azimuth in degrees (`0°` = front center, `+` = right / clockwise, `-` = left / counter-clockwise).
         let azimuthDeg: CGFloat
+        /// Bit flag matching `RenderTelemetrySnapshot.stereoSpeakerMask`.
+        let stereoMaskBit: UInt8
     }
 
     private struct HeightNodeSpec {
@@ -64,13 +70,19 @@ private final class SpatialStageMonitorView: NSView {
     }
 
     private static let bedNodes: [BedNodeSpec] = [
-        BedNodeSpec(channelIndex: 2, label: "C", azimuthDeg: 0.0),
-        BedNodeSpec(channelIndex: 0, label: "L", azimuthDeg: -42.0),
-        BedNodeSpec(channelIndex: 1, label: "R", azimuthDeg: 42.0),
-        BedNodeSpec(channelIndex: 4, label: "Ls", azimuthDeg: -90.0),
-        BedNodeSpec(channelIndex: 5, label: "Rs", azimuthDeg: 90.0),
-        BedNodeSpec(channelIndex: 6, label: "Lb", azimuthDeg: -138.0),
-        BedNodeSpec(channelIndex: 7, label: "Rb", azimuthDeg: 138.0)
+        BedNodeSpec(channelIndex: 2, label: "C", azimuthDeg: 0.0, stereoMaskBit: 1 << 2),
+        BedNodeSpec(channelIndex: 0, label: "L", azimuthDeg: -42.0, stereoMaskBit: 1 << 0),
+        BedNodeSpec(channelIndex: 1, label: "R", azimuthDeg: 42.0, stereoMaskBit: 1 << 1),
+        BedNodeSpec(channelIndex: 4, label: "Ls", azimuthDeg: -90.0, stereoMaskBit: 1 << 3),
+        BedNodeSpec(channelIndex: 5, label: "Rs", azimuthDeg: 90.0, stereoMaskBit: 1 << 4),
+        BedNodeSpec(channelIndex: 6, label: "Lb", azimuthDeg: -138.0, stereoMaskBit: 1 << 5),
+        BedNodeSpec(channelIndex: 7, label: "Rb", azimuthDeg: 138.0, stereoMaskBit: 1 << 6)
+    ]
+
+    private static let frontArcNodes: [BedNodeSpec] = [
+        BedNodeSpec(channelIndex: 2, label: "C", azimuthDeg: 0.0, stereoMaskBit: 1 << 2),
+        BedNodeSpec(channelIndex: 0, label: "L", azimuthDeg: -38.0, stereoMaskBit: 1 << 0),
+        BedNodeSpec(channelIndex: 1, label: "R", azimuthDeg: 38.0, stereoMaskBit: 1 << 1)
     ]
 
     private static let heightNodes: [HeightNodeSpec] = [
@@ -81,6 +93,8 @@ private final class SpatialStageMonitorView: NSView {
     ]
 
     private var isMultichannel: Bool = false
+    private var isStereoSpatialized: Bool = false
+    private var stereoSpeakerMask: UInt8 = 0b0000_0011
     /// Smoothed normalized display levels `[0, 1]` with VU-style ballistics (85 ms attack / 280 ms release at 30 Hz).
     private var displayedNorm: [CGFloat] = Array(repeating: 0.0, count: 12)
 
@@ -101,8 +115,16 @@ private final class SpatialStageMonitorView: NSView {
         return NSColor(calibratedRed: 0.0, green: 0.62, blue: 0.85, alpha: 1.0)
     }
 
-    func update(isMultichannel: Bool, channelRMS: [Float], dt: CGFloat = 1.0 / 30.0) {
+    func update(
+        isMultichannel: Bool,
+        isStereoSpatialized: Bool,
+        stereoSpeakerMask: UInt8,
+        channelRMS: [Float],
+        dt: CGFloat = 1.0 / 30.0
+    ) {
         self.isMultichannel = isMultichannel
+        self.isStereoSpatialized = isStereoSpatialized
+        self.stereoSpeakerMask = stereoSpeakerMask
         let attackAlpha = 1.0 - exp(-dt / 0.085)
         let releaseAlpha = 1.0 - exp(-dt / 0.280)
 
@@ -127,6 +149,9 @@ private final class SpatialStageMonitorView: NSView {
     }
 
     func reset() {
+        isMultichannel = false
+        isStereoSpatialized = false
+        stereoSpeakerMask = 0b0000_0011
         displayedNorm = Array(repeating: 0.0, count: 12)
         needsDisplay = true
     }
@@ -136,13 +161,15 @@ private final class SpatialStageMonitorView: NSView {
 
         if isMultichannel {
             drawAtmosStage(in: bounds)
+        } else if isStereoSpatialized && stereoSpeakerMask != 0 {
+            drawStereoVirtualStage(in: bounds)
         } else {
-            drawStereoStage(in: bounds)
+            drawStereoPassthroughStage(in: bounds)
         }
     }
 
     private func drawAtmosStage(in rect: NSRect) {
-        let lfeColumnWidth: CGFloat = 48.0
+        let lfeColumnWidth = max(46.0, min(68.0, rect.width * 0.12))
         let dividerX = rect.maxX - lfeColumnWidth
         let stageRect = NSRect(
             x: rect.minX + 4.0,
@@ -151,15 +178,16 @@ private final class SpatialStageMonitorView: NSView {
             height: max(108.0, rect.height - 4.0)
         )
 
-        let barHeight = max(21.0, min(26.0, stageRect.height * 0.18))
-        let barWidth = max(7.5, min(9.0, stageRect.width / 38.0))
-        let labelHeight: CGFloat = 10.5
+        let barHeight = max(20.0, min(46.0, stageRect.height * 0.19))
+        let barWidth = max(7.5, min(13.5, stageRect.width / 34.0))
+        let labelFontSize = max(8.5, min(11.0, stageRect.height * 0.055))
+        let labelHeight = labelFontSize + 2.5
         let nodeTotalHeight = barHeight + 2.0 + labelHeight
 
         // Slightly shift visual center down (+4 pt) so top margin above C equals bottom margin below Lb/Rb.
         let centerX = stageRect.midX
         let centerY = stageRect.midY + 4.0
-        let ry = max(38.0, (stageRect.height - nodeTotalHeight) * 0.49)
+        let ry = max(36.0, (stageRect.height - nodeTotalHeight) * 0.485)
         let rx = max(62.0, min((stageRect.width - 28.0) * 0.44, ry * 1.68))
 
         // Outer 7 Bed speakers along cohesive near-circular surround ring
@@ -177,14 +205,14 @@ private final class SpatialStageMonitorView: NSView {
                 label: node.label,
                 norm: norm,
                 baseColor: .systemTeal,
-                labelFontSize: 8.5
+                labelFontSize: labelFontSize
             )
         }
 
         // Inner 4 Height speakers at symmetric 2x2 corners as fixed-trough concentric optical orbs
         let innerDX = rx * 0.38
         let innerDY = ry * 0.45
-        let dotDiameter = max(11.0, min(12.5, stageRect.height * 0.088))
+        let dotDiameter = max(11.0, min(22.0, stageRect.height * 0.095))
         for node in Self.heightNodes {
             let x = centerX + node.xSign * innerDX
             let y = centerY + node.ySign * innerDY - 2.0
@@ -200,16 +228,18 @@ private final class SpatialStageMonitorView: NSView {
         // Minimal center listener origin
         drawListenerOrigin(at: NSPoint(x: centerX, y: centerY))
 
-        // Right-hand independent L1 LFE column (post-120 Hz Butterworth LPF RMS), vertically centered at ~64% stage height
+        // Right-hand independent L1 LFE column (post-120 Hz Butterworth LPF RMS), vertically centered at ~66% stage height
         let lfeCenterX = dividerX + lfeColumnWidth * 0.5
+        let captionFontSize = max(7.5, min(9.5, stageRect.height * 0.045))
         let topCaptionAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 7.5, weight: .medium),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: captionFontSize, weight: .medium),
             .foregroundColor: NSColor.tertiaryLabelColor
         ]
         let caption = NSString(string: "120 Hz")
         let captionSize = caption.size(withAttributes: topCaptionAttrs)
 
-        let lfeBarHeight = max(46.0, min(96.0, stageRect.height * 0.64))
+        let lfeBarHeight = max(46.0, min(220.0, stageRect.height * 0.66))
+        let lfeBarWidth = max(9.0, min(14.5, lfeColumnWidth * 0.20))
         let lfeTotalHeight = captionSize.height + 4.0 + lfeBarHeight + 2.0 + labelHeight
         let lfeTopY = stageRect.midY - lfeTotalHeight * 0.5
 
@@ -231,26 +261,97 @@ private final class SpatialStageMonitorView: NSView {
         drawVerticalMicroBar(
             centerX: lfeCenterX,
             topY: lfeBarTop,
-            barWidth: 9.5,
+            barWidth: lfeBarWidth,
             barHeight: lfeBarHeight,
             label: "LFE",
             norm: lfeNorm,
             baseColor: .systemIndigo,
-            labelFontSize: 8.5
+            labelFontSize: labelFontSize
         )
     }
 
-    private func drawStereoStage(in rect: NSRect) {
+    private func drawStereoVirtualStage(in rect: NSRect) {
+        let stageRect = rect.insetBy(dx: 8.0, dy: 4.0)
+        let hasSurrounds = (stereoSpeakerMask & 0b0111_1000) != 0
+
+        if hasSurrounds {
+            // Surround 4.0 / Surround 6.0: cohesive polar surround ring showing only active virtual speakers.
+            let barHeight = max(21.0, min(48.0, stageRect.height * 0.21))
+            let barWidth = max(8.0, min(14.5, stageRect.width / 34.0))
+            let labelFontSize = max(8.5, min(11.0, stageRect.height * 0.055))
+            let labelHeight = labelFontSize + 2.5
+            let nodeTotalHeight = barHeight + 2.0 + labelHeight
+
+            let centerX = stageRect.midX
+            let centerY = stageRect.midY + 4.0
+            let ry = max(36.0, (stageRect.height - nodeTotalHeight) * 0.48)
+            let rx = max(62.0, min((stageRect.width - 32.0) * 0.44, ry * 1.68))
+
+            for node in Self.bedNodes where (stereoSpeakerMask & node.stereoMaskBit) != 0 {
+                let rad = node.azimuthDeg * .pi / 180.0
+                let x = centerX + rx * sin(rad)
+                let y = centerY - ry * cos(rad)
+                let norm = node.channelIndex < displayedNorm.count ? displayedNorm[node.channelIndex] : 0.0
+                drawVerticalMicroBar(
+                    centerX: x,
+                    topY: y - nodeTotalHeight * 0.5,
+                    barWidth: barWidth,
+                    barHeight: barHeight,
+                    label: node.label,
+                    norm: norm,
+                    baseColor: .systemTeal,
+                    labelFontSize: labelFontSize
+                )
+            }
+
+            drawListenerOrigin(at: NSPoint(x: centerX, y: centerY))
+        } else {
+            // Nearfield (L/R or L/C/R with Center Focus): balanced front listening arc above lower-centered listener.
+            let barHeight = max(28.0, min(68.0, stageRect.height * 0.34))
+            let barWidth = max(10.0, min(16.5, stageRect.width * 0.032))
+            let labelFontSize = max(9.0, min(11.5, stageRect.height * 0.058))
+            let labelHeight = labelFontSize + 2.5
+            let nodeTotalHeight = barHeight + 2.0 + labelHeight
+
+            let centerX = stageRect.midX
+            let listenerY = stageRect.minY + stageRect.height * 0.72
+            let arcRY = max(36.0, (listenerY - stageRect.minY - nodeTotalHeight * 0.55) * 0.88)
+            let arcRX = max(64.0, min((stageRect.width - 40.0) * 0.40, arcRY * 1.65))
+
+            for node in Self.frontArcNodes where (stereoSpeakerMask & node.stereoMaskBit) != 0 {
+                let rad = node.azimuthDeg * .pi / 180.0
+                let x = centerX + arcRX * sin(rad)
+                let y = listenerY - arcRY * cos(rad)
+                let topY = max(stageRect.minY + 2.0, y - nodeTotalHeight * 0.5)
+                let norm = node.channelIndex < displayedNorm.count ? displayedNorm[node.channelIndex] : 0.0
+                drawVerticalMicroBar(
+                    centerX: x,
+                    topY: topY,
+                    barWidth: barWidth,
+                    barHeight: barHeight,
+                    label: node.label,
+                    norm: norm,
+                    baseColor: .systemTeal,
+                    labelFontSize: labelFontSize
+                )
+            }
+
+            drawListenerOrigin(at: NSPoint(x: centerX, y: listenerY))
+        }
+    }
+
+    private func drawStereoPassthroughStage(in rect: NSRect) {
         let stageRect = rect.insetBy(dx: 10.0, dy: 6.0)
-        let labelHeight: CGFloat = 12.0
-        let barHeight = max(56.0, min(88.0, stageRect.height * 0.60))
+        let labelFontSize = max(9.5, min(12.0, stageRect.height * 0.06))
+        let labelHeight = labelFontSize + 2.5
+        let barHeight = max(54.0, min(180.0, stageRect.height * 0.62))
         let barTop = stageRect.midY - (barHeight + labelHeight + 2.0) * 0.5 - 3.0
-        let barWidth = max(13.0, min(15.5, stageRect.width * 0.038))
+        let barWidth = max(13.0, min(22.0, stageRect.width * 0.038))
 
         let centerX = stageRect.midX
-        // Nudge listener origin slightly behind bar midpoint (+9 pt) for a subtle nearfield stereo triangle feel.
-        let listenerY = barTop + barHeight * 0.5 + 9.0
-        let spread = max(58.0, min(92.0, stageRect.width * 0.21))
+        // Nudge listener origin slightly behind bar midpoint for a subtle nearfield stereo triangle feel.
+        let listenerY = barTop + barHeight * 0.5 + max(9.0, barHeight * 0.12)
+        let spread = max(56.0, min(180.0, stageRect.width * 0.21))
 
         let normL = displayedNorm.count > 0 ? displayedNorm[0] : 0.0
         let normR = displayedNorm.count > 1 ? displayedNorm[1] : 0.0
@@ -263,7 +364,7 @@ private final class SpatialStageMonitorView: NSView {
             label: "L",
             norm: normL,
             baseColor: .systemTeal,
-            labelFontSize: 9.5
+            labelFontSize: labelFontSize
         )
         drawVerticalMicroBar(
             centerX: centerX + spread,
@@ -273,7 +374,7 @@ private final class SpatialStageMonitorView: NSView {
             label: "R",
             norm: normR,
             baseColor: .systemTeal,
-            labelFontSize: 9.5
+            labelFontSize: labelFontSize
         )
 
         drawListenerOrigin(at: NSPoint(x: centerX, y: listenerY))
@@ -546,19 +647,19 @@ private final class StereoPeakMeterView: NSView {
 @MainActor
 final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStageSignalMonitorWindowV3")
-    private static let defaultWidth: CGFloat = 408.0
-    private static let defaultHeight: CGFloat = 228.0
-    private static let minWidth: CGFloat = 364.0
-    private static let minHeight: CGFloat = 212.0
-    private static let maxWidth: CGFloat = 680.0
-    private static let maxHeight: CGFloat = 300.0
+    private static let defaultWidth: CGFloat = 420.0
+    private static let defaultHeight: CGFloat = 244.0
+    private static let minWidth: CGFloat = 348.0
+    private static let minHeight: CGFloat = 216.0
+    private static let maxWidth: CGFloat = 820.0
+    private static let maxHeight: CGFloat = 460.0
 
     private var panel: SignalMonitorPanel?
     private var pinButton: NSButton?
     private var isPinned: Bool
     private var refreshTimer: Timer?
 
-    private let chainLabel = NSTextField(labelWithString: "Standby · Idle")
+    private let chainLabel = NSTextField(labelWithString: "Standby")
     private let rateLatencyLabel = NSTextField(labelWithString: "--")
     private let stageView = SpatialStageMonitorView()
     private let meterView = StereoPeakMeterView()
@@ -572,6 +673,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     var onPinStateChanged: (Bool) -> Void = { _ in }
     var onResetClipCount: () -> Void = {}
     var onShortcutToggleBypass: () -> Void = {}
+    var onShortcutOpenPluginWindow: () -> Void = {}
 
     init(initialPinned: Bool = true) {
         self.isPinned = initialPinned
@@ -654,8 +756,11 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         }
 
         let showMultichannel = state.isRunning && t.isDiscreteAtmos && t.isLiveMultichannel
+        let showStereoVirtual = state.isRunning && !showMultichannel && t.isStereoSpatialized
         stageView.update(
             isMultichannel: showMultichannel,
+            isStereoSpatialized: showStereoVirtual,
+            stereoSpeakerMask: showStereoVirtual ? t.stereoSpeakerMask : 0b0000_0011,
             channelRMS: state.isRunning ? t.channelRMS : Array(repeating: 0.0, count: 12)
         )
 
@@ -678,13 +783,13 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             clipButton.contentTintColor = .systemOrange
             clipButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.16).cgColor
             clipButton.isEnabled = true
-            clipButton.toolTip = "Click to clear overload counter"
+            clipButton.toolTip = "Click to clear clip counter"
         } else {
             clipButton.title = "Clean"
             clipButton.contentTintColor = .tertiaryLabelColor
             clipButton.layer?.backgroundColor = NSColor.clear.cgColor
             clipButton.isEnabled = false
-            clipButton.toolTip = "No output overload detected"
+            clipButton.toolTip = "No output clipping detected"
         }
 
         if state.isRunning, let delta = t.gainDeltaDB {
@@ -737,6 +842,9 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         newPanel.contentMaxSize = NSSize(width: Self.maxWidth, height: Self.maxHeight)
         newPanel.onCommandB = { [weak self] in
             self?.onShortcutToggleBypass()
+        }
+        newPanel.onCommandE = { [weak self] in
+            self?.onShortcutOpenPluginWindow()
         }
         newPanel.onCommandM = { [weak self] in
             self?.hide()

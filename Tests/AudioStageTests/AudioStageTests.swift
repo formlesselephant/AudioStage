@@ -94,7 +94,7 @@ struct AudioStageTests {
         #expect(PreferencesStore.clampOutputGainDB(-25.0) == -12.0)
 
         store.spatialMode = .surround6
-        store.musicBRIRFilename = "Music - Calypso Studio.wav"
+        store.musicBRIRFilename = "Studio - Calypso.wav"
         store.atmosGain = .minus2
         store.outputGainDB = -1.5
         let profile = store.currentSettingsProfile(selectedPluginID: "aufx-eqmc-aiai")
@@ -109,7 +109,7 @@ struct AudioStageTests {
         #expect(loaded == profile)
         store.applyDeviceProfileToActivePreferences(loaded)
         #expect(store.spatialMode == .surround6)
-        #expect(store.musicBRIRFilename == "Music - Calypso Studio.wav")
+        #expect(store.musicBRIRFilename == "Studio - Calypso.wav")
         #expect(store.atmosGain == .minus2)
         #expect(store.outputGainDB == -1.5)
     }
@@ -246,5 +246,105 @@ struct AudioStageTests {
         #expect(rms60Hz > 0.25)
         let rejectionDB = 20.0 * log10(Double(rms60Hz) / max(Double(rms1kHz), 1e-9))
         #expect(rejectionDB > 30.0)
+    }
+
+    @Test("MIMOConvolverEngine stereo virtual speaker metering tracks layout and Center Focus")
+    func mimoConvolverStereoVirtualSpeakerMetering() throws {
+        var ir = [Float](repeating: 0, count: 2048)
+        ir[64] = 1.0
+        var speakerIRs = [[Float]](repeating: [Float](repeating: 0, count: 2048), count: 22)
+        // Activate 7.1 speakers (L, R, C, Ls, Rs, Lb, Rb -> pairs 0..6)
+        for spk in 0..<7 {
+            speakerIRs[spk * 2] = ir
+            speakerIRs[spk * 2 + 1] = ir
+        }
+        var active = [Bool](repeating: false, count: 11)
+        for spk in 0..<7 { active[spk] = true }
+
+        let sr = 48_000.0
+        let dummyPreset = BRIRPreset(
+            filename: "unit_71.wav",
+            displayName: "Unit71",
+            url: URL(fileURLWithPath: "/tmp/unit_71.wav"),
+            channelCount: 14,
+            format: .hesuvi14ch,
+            sourceSampleRate: sr,
+            durationSeconds: Double(ir.count) / sr
+        )
+        let prepared = PreparedBRIR(
+            preset: dummyPreset,
+            sampleRate: sr,
+            roomTail: .control,
+            autoLevelApplied: false,
+            appliedAutoGainDB: 0.0,
+            directPeakDelaySamples: 64,
+            format: .hesuvi14ch,
+            speakerIRs: speakerIRs,
+            activeSpeakers: active,
+            maxIRLength: ir.count
+        )
+
+        let convolver = try #require(MIMOConvolverEngine(prepared: prepared))
+        let frames = 512
+        var inL = [Float](repeating: 0, count: frames)
+        var inR = [Float](repeating: 0, count: frames)
+        for i in 0..<frames {
+            // Correlated + decorrelated stereo content so Mid (C) and Side (Ls/Rs/Lb/Rb) both have energy
+            let t = Double(i) / sr
+            let mid = 0.35 * Float(sin(2.0 * .pi * 440.0 * t))
+            let side = 0.25 * Float(sin(2.0 * .pi * 660.0 * t))
+            inL[i] = mid + side
+            inR[i] = mid - side
+        }
+        var outL = [Float](repeating: 0, count: frames)
+        var outR = [Float](repeating: 0, count: frames)
+
+        // 1. measureSpeakers: false -> zeroed speaker RMS (zero idle overhead)
+        convolver.renderStereo(
+            inLeft: inL, inRight: inR, frames: frames,
+            modeRaw: SpatialMode.surround6.rawIndex,
+            wideEnvelopment: false, centerFocus: true,
+            destLeft: &outL, destRight: &outR,
+            measureSpeakers: false
+        )
+        #expect(convolver.lastStereoSpeakerRMS.0 == 0)
+        #expect(convolver.lastStereoSpeakerRMS.2 == 0)
+
+        func renderSettled(mode: SpatialMode, centerFocus: Bool) {
+            convolver.resetState()
+            for _ in 0..<6 {
+                convolver.renderStereo(
+                    inLeft: inL, inRight: inR, frames: frames,
+                    modeRaw: mode.rawIndex,
+                    wideEnvelopment: false, centerFocus: centerFocus,
+                    destLeft: &outL, destRight: &outR,
+                    measureSpeakers: true
+                )
+            }
+        }
+
+        // 2. Nearfield (L, R only)
+        renderSettled(mode: .nearfield, centerFocus: false)
+        #expect(convolver.lastStereoActiveMask == 0b0000_0011)
+        #expect(convolver.lastStereoSpeakerRMS.0 > 0.1)
+        #expect(convolver.lastStereoSpeakerRMS.1 > 0.1)
+        #expect(convolver.lastStereoSpeakerRMS.2 == 0)
+
+        // 3. Nearfield + Center Focus (L, R, C)
+        renderSettled(mode: .nearfield, centerFocus: true)
+        #expect(convolver.lastStereoActiveMask == 0b0000_0111)
+        #expect(convolver.lastStereoSpeakerRMS.2 > 0.05)
+
+        // 4. Surround 4.0 (L, R, Lb, Rb)
+        renderSettled(mode: .surround4, centerFocus: false)
+        #expect(convolver.lastStereoActiveMask == 0b0110_0011)
+        #expect(convolver.lastStereoSpeakerRMS.3 == 0) // Ls inactive
+        #expect(convolver.lastStereoSpeakerRMS.5 > 0.01) // Lb active
+
+        // 5. Surround 6.0 + Center Focus (all 7 speakers)
+        renderSettled(mode: .surround6, centerFocus: true)
+        #expect(convolver.lastStereoActiveMask == 0b0111_1111)
+        #expect(convolver.lastStereoSpeakerRMS.3 > 0.01) // Ls active
+        #expect(convolver.lastStereoSpeakerRMS.4 > 0.01) // Rs active
     }
 }
