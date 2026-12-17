@@ -6,7 +6,7 @@
 
 100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，零第三方依赖。
 
-## 核心特性（`v3.7.0`）
+## 核心特性（`v3.8.0`）
 
 - **双模式音频源路由（`Source ▸`）**：
   - **立体声捕获（`All System Audio` / `Selected Apps`）**：基于原生 Core Audio Process Tap 零驱动拦截全系统或指定应用音频，支持 `Exclude Calls` 自动排除通话/会议软件。
@@ -14,21 +14,20 @@
 - **原生零延迟 MIMO BRIR 卷积引擎（`Stage ▸`）**：
   - 基于 Apple Accelerate `vDSP_DFT_zrop` 实现均匀分块重叠保留（UPOLS）实时卷积。
   - 支持 `4ch`（2.0）、`7ch / 14ch`（HeSuVi 7.1）、`22ch`（Atmos 7.1.4）的 `.wav / .aiff / .caf` BRIR 文件，高精度 `AVAudioConverter` 重采样、自动对齐前置直达声与 LFE 峰值延迟，并在 `BRIR Auto Level` 内置 `-3.5 dB` 瞬态防削波余量。
-  - **三分区 `Engine` 菜单**：清晰划分为 **`Built-in`**（内置零依赖引擎）、**`BRIR Presets`**（9 套通过 8 项客观指标验收、按空间开阔度递增排序的正式房间预设）与 **`BRIR Personal`**（扫描 `BRIRs/Personal/`，供后续导入个性化 HRTF/BRIR 扩展）。
-  - **`Center Focus`（支持中置的 7.1 / 7.1.4 立体声 BRIR 默认开启）**：保持 `< 200 Hz` 低频 100% 锁在前置 `FL / FR`，将 `> 200 Hz` 人声核心等响度（`±0.3 dB`）锚定至 BRIR 真实 `0°` 中置声道，消除传统双音箱 `1–2.5 kHz` 虚拟中置梳状滤波凹陷。
+  - **加载期全局中置 `0°` 对称化与 `5:3` `Center Focus`**：加载期自动消除 `C→L/C→R` 直达声 ITD/ILD 偏置并对齐 `FL+FR` 极性与相位（零实时 CPU 开销、完整保留 `> 15 ms` 后期混响去相关），搭配升级后的 `5:3`（`0.780 / 0.468`）线性矩阵，让人声结像稳固居中（9 套预设平均响度差 `-0.03 dB`）且保持开阔的立体声声场宽度。
+  - **三分区 `Engine` 菜单**：清晰划分为 **`Built-in`**、**`BRIR Presets`**（9 套通过 8 项客观指标验收、按空间开阔度递增排序的正式房间预设）与 **`BRIR Personal`**（扫描 `BRIRs/Personal/`，供导入个性化 HRTF/BRIR 扩展）。
   - **Stereo** 与 **Atmos 7.1.4** 各自拥有独立的 `Engine` 与纯时间尺度 5 档 `Room Tail`（`Min · 32 ms`、`Short · 100 ms`、`Medium · 220 ms`、`Long · 450 ms`、`Full · 1.0 s`）。
-- **全链路零爆破声（Click-Free）切换**：
-  - 切换 BRIR 房间、调整 `Room Tail` 或开关 `BRIR Auto Level` 时采用 **45 ms 零停机真交叉淡化**（无静音断层、不中断硬件 DAC）。
-  - `Built-in` 与 Custom BRIR 互切、切换 AU 插件采用**零停机静音窗原子切换**。
-  - 重建聚合设备前强制执行 `35 ms` 淡出 + `30 ms` 纯零 DMA 排空。
-- **无损直通音量镜像与护耳机制**：
-  - `Atmos 7.1.4` 模式下 Process Tap 在驱动衰减前直接截获原幅 0 dBFS 浮点信号，同时键盘音量键/静音键实时镜像到物理 DAC。
-  - **首次接入新设备 `42%` 安全初始音量**：首次接管从未记录过的新物理输出设备时，自动将音量安全初始化为 `42%`，杜绝默认 100% 满音压轰耳。
+- **透明前瞻峰值限制器与 `Auto Clip Guard`**：
+  - **`2.0 ms` 前瞻、立体声联动、零过冲透明峰值限制器**（`-1.0 dBFS` ISP 安全上限、`-0.1 dBFS` 兜底、`50–180 ms` 自适应释放、低于上限 Bit-Perfect 零失真直通）。
+  - **`Auto Clip Guard`**（默认开启，位于 `Output Gain ▸`）：当 `Output Gain > 0.0 dB` 且高动态触发限制器衰减超过 `1.5 dB` 时，以 `600 ms` 冷却自适应回退 `0.5–2.0 dB` 至 `0.0 dB` 下限。
+- **全链路零爆破声切换与护耳设计**：
+  - 切换 BRIR 房间、`Room Tail` 或 `BRIR Auto Level` 采用 `45 ms` 零停机真交叉淡化；`Built-in` / 插件切换采用零停机静音窗；重建设备前执行 `35 ms` 淡出 + `30 ms` DMA 排空。
+  - `Atmos 7.1.4` 零双重衰减键盘音量镜像 + 首次接管新设备 **`42%` 安全初始音量**。
 - **解耦 Audio Unit 插槽（`Plugin ▸`）**：
   - 支持 `None`（零插件开销）或任意已安装的 `aufx` 插件（推荐 **ZL Audio: ZL Equalizer 2** 加载 B&K 5128 最小相位耳机校准预设），按物理设备独立持久化参数状态，支持崩溃自动旁路恢复与可置顶独立窗口（`⌘E`）。
 - **增益架构、按设备记忆与实时 `Signal Monitor`（`Settings ▸`）**：
-  - **Pre-EQ `Atmos Gain`**（`-6 dB` ~ `+4 dB`，默认 `0 dB`）与 **Post-EQ `Output Gain`**（`-6.0 dB` ~ `+6.0 dB`，`0.0 dB` 无损直通），内置峰值防爆 **`Match Dry Level`**（`-2.0 dBFS` 安全上限）。
-  - **实时 `Signal Monitor` 浮窗（`⌘M`）**：可自由缩放（`348×216` 至 `820×460`，关闭时 `0.0%` 空闲开销），展示活跃 DSP 链路、采样率与缓冲延迟、30 Hz VU 阻尼声场监测（**Atmos 7.1.4** 类圆 7 柱 + 内圈 4 光学圆点 + `120 Hz` 滤波后 `LFE` 独立柱；**Stereo** 随 `Layout` 与 `Center Focus` 动态显隐真实虚拟扬声器 `L/R`、`L/C/R`、`Surround 4.0` 与 `Surround 6.0`）、输出双声道峰值表（`1.5 s` Peak-Hold）、`Gain Delta`、`DSP Load` 与防抖 `Clean / Clip` 指示。
+  - **Pre-EQ `Atmos Gain`**（`-6 dB` ~ `+4 dB`，默认 `0 dB`）与 **Post-EQ `Output Gain`**（`-6.0 dB` ~ `+6.0 dB`，`0.0 dB` 无损直通），升级加固 **`Match Dry Level`**（`3.5 s` 采样窗 + `-3.5 dBFS` 峰值安全上限）。
+  - **实时 `Signal Monitor` 浮窗（`⌘M`）**：可自由缩放（`348×216` 至 `820×460`，关闭时 `0.0%` 空闲开销），展示活跃 DSP 链路、采样率与总延迟（含非旁路时 `2.0 ms` 前瞻延迟）、30 Hz VU 阻尼声场监测（**Atmos 7.1.4** + 动态 **Stereo** 虚拟扬声器）、输出双声道峰值表（`1.5 s` Peak-Hold）、`Gain Delta`、`DSP Load` 与三态 **`Clean` / `Limit · -X.X dB` / `Clip · N`** 指示徽章。
   - **按设备独立配置档案 & `Launch at Login`**：为每台已启用输出设备独立记忆 AU 插件状态、Stereo/Atmos 声场、`Atmos Gain` 与 `Output Gain`，支持原生 `SMAppService` 开机自启、`Auto Sample Rate` 与 `Auto Standby`（静音 30 秒后 `0.0% CPU`）。
 
 ## 音频处理链路
@@ -36,13 +35,13 @@
 ```mermaid
 flowchart LR
     S1["立体声捕获 或 Atmos 7.1.4"] --> R["实时自动 Stereo / Multichannel 路由"]
-    R --> E1["Stereo 声场: Layout + Engine + Room Tail"]
+    R --> E1["Stereo 声场: Layout + 5:3 Center Focus + Engine + Room Tail"]
     R --> E2["Atmos 7.1.4 声场: Engine + Room Tail + Atmos Gain"]
     E1 --> AU["Audio Unit 插槽: None 或 aufx 插件"]
     E2 --> AU
-    AU --> OG["Output Gain: 0 dB 直通或线性微调"]
-    OG --> SC["-0.3 dBFS 软限幅保护与 S-Curve 包络"]
-    SC --> OUT["物理 DAC / 耳机输出"]
+    AU --> OG["Output Gain: 0 dB 直通 / 线性微调 / Auto Clip Guard"]
+    OG --> LIM["2.0 ms 前瞻透明峰值限制器 (-1.0 dBFS ISP)"]
+    LIM --> OUT["物理 DAC / 耳机输出"]
 ```
 
 ## 运行环境
@@ -54,12 +53,12 @@ flowchart LR
 
 ## 快速开始
 
-完整从 0 到 1 配置、9 套房间听感对比、耳机校准与常见排障，请直接阅读 **[全流程使用与调校教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)**。
+完整 **三层递进教程**（第一层：渲染架构与原理；第二层：基础配置与日常操作；第三层：进阶操作与全选项详解），请直接阅读 **[全流程使用与进阶教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)**。
 
 ### 一、安装 AudioStage
 
 #### 方式 1：直接下载预编译版本（推荐）
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.7.0-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.8.0-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 首次打开前在终端执行一次解除自签名隔离命令：
    ```bash
@@ -88,7 +87,7 @@ open /Applications/AudioStage.app
 
 ### 三、导入 9 套正式 BRIR 房间预设（可选）
 
-`v3.7.0` Release 附带 9 套通过 8 项客观指标验收的正式 BRIR 房间预设（`AudioStage-BRIR-Presets-v3.7.0.zip`），按空间开阔度递增排列：
+配套 BRIR 预设包（`AudioStage-BRIR-Presets-v3.7.0.zip`，与 `v3.8.0` 加载期中置 `0°` 校准完全兼容）收录 9 套通过 8 项客观指标验收的正式房间预设，按空间开阔度递增排列：
 
 | 排序 | 预设文件 | 格式 / 时长 | 推荐使用场景 |
 | :---: | :--- | :---: | :--- |

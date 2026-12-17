@@ -749,7 +749,8 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             } else {
                 srText = String(format: "%.1f kHz", srKHz)
             }
-            let latencyMs = (Double(t.bufferFrames) / max(8_000.0, t.sampleRate)) * 1000.0
+            let totalFrames = t.bufferFrames + (t.isBypassed ? 0 : t.limiterLookaheadFrames)
+            let latencyMs = (Double(totalFrames) / max(8_000.0, t.sampleRate)) * 1000.0
             rateLatencyLabel.stringValue = String(format: "%@ · %.1f ms", srText, latencyMs)
         } else {
             rateLatencyLabel.stringValue = "--"
@@ -784,6 +785,12 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             clipButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.16).cgColor
             clipButton.isEnabled = true
             clipButton.toolTip = "Click to clear clip counter"
+        } else if state.isRunning && !t.isBypassed && t.limiterGRdB <= -0.1 {
+            clipButton.title = String(format: "Limit · %.1f dB", t.limiterGRdB)
+            clipButton.contentTintColor = .systemYellow
+            clipButton.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.16).cgColor
+            clipButton.isEnabled = false
+            clipButton.toolTip = "Lookahead peak limiter active (-1.0 dBFS ceiling)"
         } else {
             clipButton.title = "Clean"
             clipButton.contentTintColor = .tertiaryLabelColor
@@ -934,25 +941,28 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             stageView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             stageView.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
 
-            // Row 3: Stereo Output Peak Bars + Peak dBFS + Clean / Clip badge
+            // Row 3: Stereo Output Peak Bars + fixed-width Peak dBFS (prevents horizontal bar jitter)
             meterView.topAnchor.constraint(equalTo: stageView.bottomAnchor, constant: 8),
             meterView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             meterView.trailingAnchor.constraint(equalTo: peakDBLabel.leadingAnchor, constant: -8),
             meterView.heightAnchor.constraint(equalToConstant: 20),
 
             peakDBLabel.centerYAnchor.constraint(equalTo: meterView.centerYAnchor),
-            peakDBLabel.trailingAnchor.constraint(equalTo: clipButton.leadingAnchor, constant: -6),
+            peakDBLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            peakDBLabel.widthAnchor.constraint(equalToConstant: 62),
 
-            clipButton.centerYAnchor.constraint(equalTo: meterView.centerYAnchor),
-            clipButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            clipButton.heightAnchor.constraint(equalToConstant: 16),
-
-            // Row 4: Gain Delta + DSP Load
+            // Row 4: Gain Delta (left) + Clean/Limit/Clip badge (center) + DSP Load (right)
             gainDeltaLabel.topAnchor.constraint(equalTo: meterView.bottomAnchor, constant: 8),
             gainDeltaLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            gainDeltaLabel.trailingAnchor.constraint(lessThanOrEqualTo: clipButton.leadingAnchor, constant: -8),
             gainDeltaLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
 
+            clipButton.centerYAnchor.constraint(equalTo: gainDeltaLabel.centerYAnchor),
+            clipButton.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            clipButton.heightAnchor.constraint(equalToConstant: 16),
+
             dspLoadLabel.centerYAnchor.constraint(equalTo: gainDeltaLabel.centerYAnchor),
+            dspLoadLabel.leadingAnchor.constraint(greaterThanOrEqualTo: clipButton.trailingAnchor, constant: 8),
             dspLoadLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12)
         ])
 

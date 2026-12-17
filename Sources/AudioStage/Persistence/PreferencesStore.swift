@@ -186,6 +186,7 @@ final class PreferencesStore {
     private let brirAutoLevelKey = "AudioStage.brirAutoLevelEnabled"
     private let atmosGainKey = "AudioStage.atmosGainV2"
     private let outputGainDBKey = "AudioStage.outputGainDBV2"
+    private let autoClipGuardKey = "AudioStage.autoClipGuardEnabled"
     private let deviceProfilesKey = "AudioStage.deviceProfilesV2"
 
     init(defaults: UserDefaults = .standard) {
@@ -491,6 +492,19 @@ final class PreferencesStore {
         set {
             let clamped = Self.clampOutputGainDB(newValue)
             defaults.set(clamped, forKey: outputGainDBKey)
+        }
+    }
+
+    /// Automatically trims positive Output Gain down toward 0.0 dB when sustained limiting (> 1.5 dB GR) occurs.
+    var isAutoClipGuardEnabled: Bool {
+        get {
+            if defaults.object(forKey: autoClipGuardKey) == nil {
+                return true
+            }
+            return defaults.bool(forKey: autoClipGuardKey)
+        }
+        set {
+            defaults.set(newValue, forKey: autoClipGuardKey)
         }
     }
 

@@ -110,6 +110,12 @@ final class AppController {
             }
         }
 
+        pipeline.setOnAutoClipGuardTriggered { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleAutoClipGuardTriggered()
+            }
+        }
+
         streamObserver.onTrackFormatDetected = { [weak self] format in
             self?.handleDetectedTrackFormat(format)
         }
@@ -184,6 +190,9 @@ final class AppController {
                 },
                 onMatchDryLevel: { [weak self] in
                     self?.matchDryLevel()
+                },
+                onToggleAutoClipGuard: { [weak self] in
+                    self?.toggleAutoClipGuard()
                 },
                 onToggleSignalMonitor: { [weak self] in
                     self?.toggleSignalMonitor()
@@ -267,6 +276,7 @@ final class AppController {
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
+        pipeline.isAutoClipGuardEnabled = preferences.isAutoClipGuardEnabled
 
         let processes = CoreAudioHelpers.getAllAudioProcesses()
         let activity = currentActivity(from: processes)
@@ -370,6 +380,25 @@ final class AppController {
         refreshUI()
     }
 
+    private func toggleAutoClipGuard() {
+        preferences.isAutoClipGuardEnabled.toggle()
+        pipeline.isAutoClipGuardEnabled = preferences.isAutoClipGuardEnabled
+        refreshUI()
+    }
+
+    private func handleAutoClipGuardTriggered() {
+        let excessDB = pipeline.consumePendingAutoClipTrimDB()
+        guard preferences.isAutoClipGuardEnabled,
+              preferences.outputGainDB > 0.05,
+              excessDB > 0.0
+        else {
+            return
+        }
+        let step = min(2.0, max(0.5, floor(excessDB * 2.0) / 2.0))
+        let target = max(0.0, preferences.outputGainDB - step)
+        selectOutputGainDB(target)
+    }
+
     private func matchDryLevel() {
         guard case .running = pipeline.state, !pipeline.isBypassed else { return }
         loudnessMatchTask?.cancel()
@@ -379,7 +408,7 @@ final class AppController {
 
         loudnessMatchTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .milliseconds(3500))
             } catch {
                 self?.pipeline.cancelLoudnessMatchMeasurement()
                 self?.isMatchingDryLevel = false
@@ -391,7 +420,7 @@ final class AppController {
             self.loudnessMatchTask = nil
             if let measurement {
                 let desiredDB = self.preferences.outputGainDB - measurement.gainDeltaDB
-                let maxSafeDB = self.preferences.outputGainDB + (-2.0 - measurement.rawWetPeakDB)
+                let maxSafeDB = self.preferences.outputGainDB + (-3.5 - measurement.rawWetPeakDB)
                 let targetDB = PreferencesStore.clampOutputGainDB(min(desiredDB, maxSafeDB))
                 self.selectOutputGainDB(targetDB)
             } else {
@@ -2175,6 +2204,7 @@ final class AppController {
             model.atmosMode = preferences.atmosMode
             model.atmosGain = preferences.atmosGain
             model.outputGainDB = preferences.outputGainDB
+            model.isAutoClipGuardEnabled = preferences.isAutoClipGuardEnabled
             model.isMatchingDryLevel = isMatchingDryLevel
             model.canMatchDryLevel = {
                 if case .running = pipeline.state {

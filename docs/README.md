@@ -2,15 +2,15 @@
 
 English | [简体中文](#文档总导航)
 
-Welcome to the AudioStage documentation (`v3.7.0`). All guides, acoustic standards, measurement reports, and historical engineering plans are organized below by reader goal.
+Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standards, measurement reports, and historical engineering plans are organized below by reader goal.
 
 ## Documentation Map
 
 ### User Guides (`guides/`)
 | Document | Description |
 | :--- | :--- |
-| [Complete User Guide (EN)](guides/COMPLETE_USER_GUIDE.md) | End-to-end setup & usage walkthrough: installation, Stereo & Atmos 7.1.4, 9 BRIR presets, Layer 2 EQ, Signal Monitor, and FAQ |
-| [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md) | 从 0 到 1 全流程保姆级教程：安装配置、双模式路由、9 套 BRIR 选型、ZL Equalizer 2 校准、Signal Monitor 与常见问题 |
+| [Complete User Guide (EN)](guides/COMPLETE_USER_GUIDE.md) | 3-layer guide: Layer 1 Rendering Architecture & Principles, Layer 2 Basic Setup, Layer 3 Advanced Operations & Complete Options Reference |
+| [全流程使用与进阶教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md) | 三层递进教程：第一层渲染架构与原理、第二层基础配置与日常操作、第三层进阶操作与全选项详解 |
 | [Headphone EQ AI Prompt Guide](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md) | Prompts & engineering guardrails for fitting minimum-phase B&K 5128 `ZL Equalizer 2` presets with AI |
 | [Headphone A/B Matcher Guide](guides/HEADPHONE_AB_MATCHER_GUIDE.md) | Real-time phase-coherent dual-headphone A/B tuning SOP, 15-band Delta EQ, shortcuts, and refit workflow |
 
@@ -28,14 +28,15 @@ Welcome to the AudioStage documentation (`v3.7.0`). All guides, acoustic standar
 | [Step 2 BRIR Blind Test Guide](reports/STEP2_BRIR_BLIND_TEST_GUIDE.md) | Cross-headphone single-blind A/B evaluation protocol for Stereo & Dolby Atmos 7.1.4 BRIRs |
 | [Step 2 BRIR Blind Test Report](reports/STEP2_BRIR_BLIND_TEST_REPORT.md) | Unanimous 4/4 single-blind listening results that finalized the production BRIR standard |
 
-### Historical Design Plans (`plans/`)
+### Design Plans (`plans/`)
 | Document | Scope |
 | :--- | :--- |
-| [PLAN.md](plans/PLAN.md) | Initial v1 architecture and Core Audio Process Tap design |
-| [PLAN_V2.md](plans/PLAN_V2.md) | v2 spatial rendering, surround HRTF, and plugin hosting |
-| [PLAN_V3.md](plans/PLAN_V3.md) | v3 MIMO BRIR convolver and discrete Atmos 7.1.4 routing |
+| [PLAN_V3_8.md](plans/PLAN_V3_8.md) | v3.8.0 lookahead peak limiter, Auto Clip Guard, load-time Center 0° symmetrization, and 5:3 Center Focus upgrade |
 | [PLAN_V3_6.md](plans/PLAN_V3_6.md) | v3.6 gain staging, Signal Monitor, and per-device profiles |
 | [PLAN_V3_X.md](plans/PLAN_V3_X.md) | v3.x iterative DSP polish and transition smoothing |
+| [PLAN_V3.md](plans/PLAN_V3.md) | v3 MIMO BRIR convolver and discrete Atmos 7.1.4 routing |
+| [PLAN_V2.md](plans/PLAN_V2.md) | v2 spatial rendering, surround HRTF, and plugin hosting |
+| [PLAN.md](plans/PLAN.md) | Initial v1 architecture and Core Audio Process Tap design |
 | [PLAN_ATMOS_SILENCE.md](plans/PLAN_ATMOS_SILENCE.md) | Atmos silence/auto-switching diagnostics and resolution |
 
 ## 文档总导航

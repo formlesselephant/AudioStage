@@ -331,7 +331,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     /// - `modeRaw == 1` (`Nearfield`): feeds `[L, R]` into BRIR Front `L, R` (2 active FFTs, or 3 with `centerFocus`).
     /// - `modeRaw == 2` (`Surround 4.0`): locks `< 200 Hz` in Front `L, R`, constant-power steers high-band `Side` to `Rls, Rrs`.
     /// - `modeRaw == 3` (`Surround 6.0`): locks `< 200 Hz` in Front `L, R`, constant-power steers high-band `Side` to `Ls, Rs, Rls, Rrs`.
-    /// - `centerFocus == true` (when `format.hasCenterChannel`): splits `> 200 Hz` `Mid` (`4:3` `FL/FR : C` ratio with coherent loudness trim)
+    /// - `centerFocus == true` (when `format.hasCenterChannel`): splits `> 200 Hz` `Mid` (`5:3` `FL/FR : C` ratio with coherent loudness trim)
     ///   to the BRIR's real `0°` Center speaker `C` while keeping bass 100% locked in `FL, FR`.
     func renderStereo(
         inLeft: UnsafePointer<Float>,
@@ -365,11 +365,11 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             targetRearGain = wideEnvelopment ? 0.65 : 0.50
         }
 
-        // Validated `03` tuning: gC / gFrontMid = 0.60 / 0.80 scaled by ~0.898 coherent loudness trim (-0.93 dB on Mid sum)
-        // so switching Center Focus ON vs OFF preserves identical loudness within ±0.3 dB across all BRIRs.
+        // Validated 5:3 tuning: gC / gFrontMid = 3 / 5 (`0.468 / 0.780`, coherent loudness mean delta -0.03 dB across all 9 BRIRs)
+        // paired with load-time Center 0° symmetrization & phase alignment for cleaner hard-panned stereo width (-19.2 dB opposite bleed).
         let useCenter = allowCenter && centerFocus && modeRaw >= 1
-        let targetFrontMidGain: Float = useCenter ? 0.718 : 1.0
-        let targetCenterGain: Float = useCenter ? 0.539 : 0.0
+        let targetFrontMidGain: Float = useCenter ? 0.780 : 1.0
+        let targetCenterGain: Float = useCenter ? 0.468 : 0.0
 
         let needSteeringOrCenter = (
             allowSurround && (

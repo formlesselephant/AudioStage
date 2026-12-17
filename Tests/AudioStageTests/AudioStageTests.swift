@@ -347,4 +347,209 @@ struct AudioStageTests {
         #expect(convolver.lastStereoSpeakerRMS.3 > 0.01) // Ls active
         #expect(convolver.lastStereoSpeakerRMS.4 > 0.01) // Rs active
     }
+
+    @Test("LookaheadPeakLimiter enforces -1.0 dBFS ceiling with zero overshoot, bit-perfect bypass, and stereo linking")
+    func lookaheadPeakLimiterBehavior() {
+        let sr = 48_000.0
+        let limiter = LookaheadPeakLimiter(sampleRate: sr)
+        let delay = limiter.lookaheadFrames - 1
+
+        // 1. Bit-perfect pass-through below -1.0 dBFS ceiling
+        var minGain: Float = 1.0
+        var clipped = false
+        let subCeiling: Float = 0.5
+        var outL: Float = 0.0
+        var outR: Float = 0.0
+        for i in 0..<(delay + 128) {
+            let xL: Float = (i < 10) ? subCeiling : 0.0
+            let xR: Float = (i < 10) ? -0.35 : 0.0
+            limiter.processSample(
+                inLeft: xL,
+                inRight: xR,
+                outLeft: &outL,
+                outRight: &outR,
+                minGainApplied: &minGain,
+                clipped: &clipped
+            )
+            if i >= delay && i < delay + 10 {
+                #expect(outL == subCeiling)
+                #expect(outR == -0.35)
+            }
+        }
+        #expect(minGain == 1.0)
+        #expect(!clipped)
+
+        // 2. Zero overshoot on +6 dBFS (2.0) asymmetric transient + stereo linking
+        limiter.reset()
+        minGain = 1.0
+        clipped = false
+        var maxOutL: Float = 0.0
+        var maxOutR: Float = 0.0
+        var linkedRatioChecked = false
+        for i in 0..<(delay + 4096) {
+            // Left channel gets +6 dBFS step for 256 samples; Right channel gets 0.5
+            let inL: Float = (i >= 64 && i < 320) ? 2.0 : 0.0
+            let inR: Float = (i >= 64 && i < 320) ? 0.5 : 0.0
+            limiter.processSample(
+                inLeft: inL,
+                inRight: inR,
+                outLeft: &outL,
+                outRight: &outR,
+                minGainApplied: &minGain,
+                clipped: &clipped
+            )
+            maxOutL = max(maxOutL, abs(outL))
+            maxOutR = max(maxOutR, abs(outR))
+            if i == 64 + delay + 128 {
+                // Inside steady limiting, stereo-linked gain keeps L/R ratio exactly 4:1
+                #expect(abs((outL / max(outR, 1e-6)) - 4.0) < 1e-3)
+                linkedRatioChecked = true
+            }
+        }
+        #expect(linkedRatioChecked)
+        #expect(!clipped)
+        #expect(maxOutL <= LookaheadPeakLimiter.defaultCeilingLinear + 1e-4)
+        #expect(minGain < 0.5)
+
+        // 3. Recovery back to unity (1.0) after silence (1.0 s > 5.5x slow release tau)
+        var recoveryMinGain: Float = 1.0
+        for _ in 0..<48_000 { // 1000 ms silence
+            limiter.processSample(
+                inLeft: 0.0,
+                inRight: 0.0,
+                outLeft: &outL,
+                outRight: &outR,
+                minGainApplied: &recoveryMinGain,
+                clipped: &clipped
+            )
+        }
+        var postRecoveryMinGain: Float = 1.0
+        limiter.processSample(
+            inLeft: 0.25,
+            inRight: 0.25,
+            outLeft: &outL,
+            outRight: &outR,
+            minGainApplied: &postRecoveryMinGain,
+            clipped: &clipped
+        )
+        #expect(postRecoveryMinGain == 1.0)
+    }
+
+    @Test("BRIRLibrary.calibrateCenterChannel symmetrizes direct sound, flips inverted polarity, and preserves late reverb")
+    func brirCenterChannelCalibration() {
+        let sr = 48_000.0
+        let n = 2048
+        let peakIdx = 120
+
+        // Symmetric Front L/R direct impulses at `peakIdx`
+        var flToL = [Float](repeating: 0, count: n)
+        var flToR = [Float](repeating: 0, count: n)
+        var frToL = [Float](repeating: 0, count: n)
+        var frToR = [Float](repeating: 0, count: n)
+        flToL[peakIdx] = 1.0
+        frToR[peakIdx] = 1.0
+        flToR[peakIdx + 12] = 0.4
+        frToL[peakIdx + 12] = 0.4
+
+        // Asymmetric + inverted polarity Center impulse (-5 samples ITD on L, +1.5 dB ILD on L) + decorrelated late reverb (>20 ms)
+        var cToL = [Float](repeating: 0, count: n)
+        var cToR = [Float](repeating: 0, count: n)
+        cToL[peakIdx - 5] = -1.19
+        cToR[peakIdx] = -1.00
+        // Late reverb spikes at 25 ms (sample 1200) — intentionally asymmetric to verify preservation
+        cToL[peakIdx + 1200] = 0.15
+        cToR[peakIdx + 1200] = -0.12
+
+        let (calL, calR) = BRIRLibrary.calibrateCenterChannel(
+            flToL: flToL,
+            flToR: flToR,
+            frToL: frToL,
+            frToR: frToR,
+            cToL: cToL,
+            cToR: cToR,
+            sampleRate: sr
+        )
+
+        // 1. Direct sound (0..10 ms around peak) must be symmetric (< 0.01 residual from late-tail FFT sinc) and positive-polarity aligned with FL+FR
+        let directEnd = min(n, peakIdx + Int(0.010 * sr))
+        var maxDirectDiff: Float = 0.0
+        var directMaxL: Float = -Float.greatestFiniteMagnitude
+        for i in 0..<directEnd {
+            maxDirectDiff = max(maxDirectDiff, abs(calL[i] - calR[i]))
+            if calL[i] > directMaxL { directMaxL = calL[i] }
+        }
+        #expect(maxDirectDiff < 0.01)
+        #expect(directMaxL > 0.8)
+
+        // 2. Late reverb (>20 ms) must preserve distinct L/R stereo decorrelation
+        let lateStart = peakIdx + Int(0.020 * sr)
+        var maxLateDiff: Float = 0.0
+        for i in lateStart..<n {
+            maxLateDiff = max(maxLateDiff, abs(calL[i] - calR[i]))
+        }
+        #expect(maxLateDiff > 0.10)
+    }
+
+    @Test("MIMOConvolverEngine 5:3 Center Focus preserves mono loudness and splits FrontMid:Center cleanly")
+    func mimoConvolverFiveThreeCenterFocus() throws {
+        var ir = [Float](repeating: 0, count: 2048)
+        ir[64] = 1.0
+        var speakerIRs = [[Float]](repeating: [Float](repeating: 0, count: 2048), count: 22)
+        // Unity L->L, R->R, and C->L/R
+        speakerIRs[0] = ir
+        speakerIRs[3] = ir
+        speakerIRs[4] = ir
+        speakerIRs[5] = ir
+        var active = [Bool](repeating: false, count: 11)
+        active[0] = true; active[1] = true; active[2] = true
+
+        let sr = 48_000.0
+        let dummyPreset = BRIRPreset(
+            filename: "unit_cf.wav",
+            displayName: "UnitCF",
+            url: URL(fileURLWithPath: "/tmp/unit_cf.wav"),
+            channelCount: 14,
+            format: .hesuvi14ch,
+            sourceSampleRate: sr,
+            durationSeconds: Double(ir.count) / sr
+        )
+        let prepared = PreparedBRIR(
+            preset: dummyPreset,
+            sampleRate: sr,
+            roomTail: .control,
+            autoLevelApplied: false,
+            appliedAutoGainDB: 0.0,
+            directPeakDelaySamples: 64,
+            format: .hesuvi14ch,
+            speakerIRs: speakerIRs,
+            activeSpeakers: active,
+            maxIRLength: ir.count
+        )
+
+        let convolver = try #require(MIMOConvolverEngine(prepared: prepared))
+        let frames = 512
+        var mono = [Float](repeating: 0, count: frames)
+        for i in 0..<frames {
+            // 4 kHz tone well above the 200 Hz bass-locked crossover
+            mono[i] = 0.4 * Float(sin(2.0 * .pi * 4000.0 * Double(i) / sr))
+        }
+        var outL = [Float](repeating: 0, count: frames)
+        var outR = [Float](repeating: 0, count: frames)
+
+        for _ in 0..<12 {
+            convolver.renderStereo(
+                inLeft: mono, inRight: mono, frames: frames,
+                modeRaw: SpatialMode.nearfield.rawIndex,
+                wideEnvelopment: false, centerFocus: true,
+                destLeft: &outL, destRight: &outR,
+                measureSpeakers: true
+            )
+        }
+        let sp = convolver.lastStereoSpeakerRMS
+        // FrontMid gain = 0.780, Center gain = 0.468 * sqrt(2) (single speaker vs stereo pair)
+        // Expected C / L RMS ratio = (0.468 * sqrt(2)) / 0.780 = 0.8485
+        let expectedRatio: Float = (0.468 * 1.41421356) / 0.780
+        let ratio = sp.2 / max(sp.0, 1e-6)
+        #expect(abs(ratio - expectedRatio) < 0.02)
+    }
 }

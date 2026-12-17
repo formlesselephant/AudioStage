@@ -21,6 +21,10 @@ struct RenderTelemetrySnapshot: Sendable {
     var outPeakR: Float = 0.0
     /// Short-term Post-Output-Gain Wet minus Dry RMS in dB (`nil` when silent or bypassed).
     var gainDeltaDB: Float? = nil
+    /// Live lookahead limiter gain reduction in dB (`<= 0.0`, e.g. `-1.8` when actively limiting).
+    var limiterGRdB: Float = 0.0
+    /// Lookahead delay frames added by the Stage 3 peak limiter when not bypassed.
+    var limiterLookaheadFrames: Int = 0
     var clipCount: UInt64 = 0
     var dspLoadPercent: Float = 0.0
 }
@@ -66,11 +70,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private static let crossfeedCutoffHz: Double = 700.0
     private static let crossfeedLowGain: Float = 0.3339
 
-    /// Transparent soft-clipping knee at -0.3 dBFS; samples below this threshold pass 100% untouched.
-    private static let safetyThreshold: Float = 0.966
-    /// Clip counter triggers only on true overload approaching 0 dBFS, merged across a 150 ms event window.
-    private static let clipOverloadThreshold: Float = 0.995
+    /// Clip counter triggers only on safety backstop hits, merged across a 150 ms event window.
     private static let clipDebounceSeconds: Double = 0.150
+    /// Auto Clip Guard: triggers when Output Gain > 0 dB and limiter GR exceeds 1.5 dB (`0.8414`), with 600 ms cooldown.
+    private static let autoClipGuardGRThresholdLinear: Float = 0.84139514
+    private static let autoClipGuardCooldownSeconds: Double = 0.600
 
     private let activeFlag = Atomic<Bool>(false)
     private let bypassedFlag = Atomic<Bool>(false)
@@ -102,17 +106,26 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let atmosGainBits = Atomic<UInt32>(AtmosGainPreset.zero.linearGain.bitPattern)
     /// Lock-free static Output Gain on Wet chain (`1.0` = `0.0 dB` bit-perfect bypass).
     private let outputGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
+    /// Lock-free Auto Clip Guard enable flag (trims positive Output Gain toward 0 dB on sustained limiting).
+    private let autoClipGuardEnabledFlag = Atomic<Bool>(true)
+    private let pendingAutoClipTrimDBBits = Atomic<UInt32>(0)
     private var discrete71Engine: Discrete71HRTFEngine?
+    /// Stage 3 stereo-linked 2.0 ms lookahead transparent peak limiter (-1.0 dBFS ceiling, -0.1 dBFS backstop).
+    private let peakLimiter = LookaheadPeakLimiter()
 
-    /// Lock-free RT-safe notifier fired on `DispatchQueue.main` when `liveMultichannelFlag` flips.
+    /// Lock-free RT-safe notifiers fired on `DispatchQueue.main`.
     private let liveMultichannelNotifier: DispatchSourceUserDataAdd
     private var notifierResumed: Bool = false
+    private let autoClipGuardNotifier: DispatchSourceUserDataAdd
+    private var clipGuardNotifierResumed: Bool = false
 
     /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
     private let telemetryEnabledFlag = Atomic<Bool>(false)
     private let loudnessMeasureFlag = Atomic<Bool>(false)
     private let loudnessMeasureResetFlag = Atomic<Bool>(false)
     private let clipCountAtomic = Atomic<UInt64>(0)
+    private let limiterGRdBBits = Atomic<UInt32>(0)
+    private let limiterLookaheadFramesAtomic = Atomic<Int>(96)
     private let lastBufferFramesAtomic = Atomic<Int>(512)
     private let lastSampleRateBits = Atomic<UInt64>(Double(48_000.0).bitPattern)
     private let outPeakLBits = Atomic<UInt32>(0)
@@ -226,6 +239,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var outputGainRampRemaining: Int = 0
     private var clipDebounceFrames: Int = Int(48_000.0 * 0.150)
     private var clipCooldownRemaining: Int = 0
+    private var clipGuardCooldownFrames: Int = Int(48_000.0 * 0.600)
+    private var clipGuardCooldownRemaining: Int = 0
     private var masterProgress: Float = 0.0
     private var waitingForSignalOnFadeIn: Bool = false
     private var signalWaitFramesRemaining: Int = 0
@@ -234,6 +249,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var rtChRMS: (Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     private var rtOutPeakL: Float = 0.0
     private var rtOutPeakR: Float = 0.0
+    private var rtLimiterGRdB: Float = 0.0
     private var rtDryPower: Double = 0.0
     private var rtWetPower: Double = 0.0
     private var rtDSPLoadPercent: Float = 0.0
@@ -248,6 +264,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     init() {
         liveMultichannelNotifier = DispatchSource.makeUserDataAddSource(queue: .main)
+        autoClipGuardNotifier = DispatchSource.makeUserDataAddSource(queue: .main)
 
         let count = Self.maxFrames
         inLeft = .allocate(capacity: count); inLeft.initialize(repeating: 0, count: count)
@@ -293,6 +310,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             liveMultichannelNotifier.resume()
         }
         liveMultichannelNotifier.cancel()
+        if !clipGuardNotifierResumed {
+            autoClipGuardNotifier.resume()
+        }
+        autoClipGuardNotifier.cancel()
         pullInputBlock = nil
         auRenderBlock = nil
         discrete71Engine = nil
@@ -326,6 +347,26 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             notifierResumed = true
             liveMultichannelNotifier.resume()
         }
+    }
+
+    /// Registers a MainActor-safe notification callback invoked when Auto Clip Guard requests a gain trim.
+    func setOnAutoClipGuardTriggered(_ handler: @escaping @Sendable () -> Void) {
+        autoClipGuardNotifier.setEventHandler(handler: handler)
+        if !clipGuardNotifierResumed {
+            clipGuardNotifierResumed = true
+            autoClipGuardNotifier.resume()
+        }
+    }
+
+    var isAutoClipGuardEnabled: Bool {
+        get { autoClipGuardEnabledFlag.load(ordering: .relaxed) }
+        set { autoClipGuardEnabledFlag.store(newValue, ordering: .releasing) }
+    }
+
+    /// Atomically consumes and clears the pending Auto Clip Guard excess gain reduction in dB.
+    func consumePendingAutoClipTrimDB() -> Float {
+        let bits = pendingAutoClipTrimDBBits.exchange(0, ordering: .acquiringAndReleasing)
+        return Float(bitPattern: bits)
     }
 
     var isBypassed: Bool {
@@ -402,6 +443,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 outPeakRBits.store(0, ordering: .relaxed)
                 dryRMSBits.store(0, ordering: .relaxed)
                 wetRMSBits.store(0, ordering: .relaxed)
+                limiterGRdBBits.store(0, ordering: .relaxed)
                 dspLoadBits.store(0, ordering: .relaxed)
             }
         }
@@ -477,6 +519,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             outPeakL: Float(bitPattern: outPeakLBits.load(ordering: .relaxed)),
             outPeakR: Float(bitPattern: outPeakRBits.load(ordering: .relaxed)),
             gainDeltaDB: gainDelta,
+            limiterGRdB: Float(bitPattern: limiterGRdBBits.load(ordering: .relaxed)),
+            limiterLookaheadFrames: limiterLookaheadFramesAtomic.load(ordering: .relaxed),
             clipCount: clipCountAtomic.load(ordering: .relaxed),
             dspLoadPercent: Float(bitPattern: dspLoadBits.load(ordering: .relaxed))
         )
@@ -596,6 +640,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         outputGainRampFrames = max(1, Int(sr * Self.outputGainRampSeconds))
         clipDebounceFrames = max(1, Int(sr * Self.clipDebounceSeconds))
         clipCooldownRemaining = 0
+        clipGuardCooldownFrames = max(1, Int(sr * Self.autoClipGuardCooldownSeconds))
+        clipGuardCooldownRemaining = 0
+        peakLimiter.configure(sampleRate: sr)
+        limiterLookaheadFramesAtomic.store(peakLimiter.lookaheadFrames, ordering: .relaxed)
         multichannelHoldFrames = max(1, Int(sr * Self.multichannelHoldSeconds))
         masterFadeOutStep = Float(1.0 / max(1.0, sr * Self.masterFadeOutSeconds))
         masterSilentHoldFrames = max(1, Int(sr * Self.masterSilentHoldSeconds))
@@ -622,6 +670,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         rtChRMS = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         rtOutPeakL = 0.0
         rtOutPeakR = 0.0
+        rtLimiterGRdB = 0.0
         rtDryPower = 0.0
         rtWetPower = 0.0
         rtDSPLoadPercent = 0.0
@@ -793,6 +842,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         var renderedLeft: UnsafePointer<Float> = UnsafePointer(inLeft)
         var renderedRight: UnsafePointer<Float> = UnsafePointer(inRight)
         var didClipInCallback = false
+        var callbackMinLimiterGain: Float = 1.0
         var callbackRawWetPeak: Float = 0.0
         var callbackFilteredLFERMS: Float? = nil
         var callbackStereoMeter: StereoMeteringSample? = nil
@@ -942,7 +992,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             sampleTimeCounter += Double(frames)
 
             // Stage 3: Static Output Gain (0.0 dB bit-perfect bypass, 15 ms ramp on change, Wet-only)
-            //          + Transparent Soft-Clip Safety (-0.3 dBFS) + 35 ms S-Curve Bypass Crossfade.
+            //          + 2.0 ms Lookahead Stereo-Linked Peak Limiter (-1.0 dBFS ceiling, -0.1 dBFS backstop)
+            //          + 35 ms S-Curve Bypass Crossfade.
             let isUnityOutputGain = (outputGainRampRemaining == 0 && targetOutputGain == 1.0 && currentOutputGain == 1.0)
             let isSteadyWet = (wetProgress == targetWet && targetWet >= 1.0)
 
@@ -955,14 +1006,34 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         let al = abs(rawL); let ar = abs(rawR)
                         if al > rawPk { rawPk = al }
                         if ar > rawPk { rawPk = ar }
-                        outLeft[frame] = softClipSample(rawL, clipped: &didClipInCallback)
-                        outRight[frame] = softClipSample(rawR, clipped: &didClipInCallback)
+                        var limL: Float = 0.0
+                        var limR: Float = 0.0
+                        peakLimiter.processSample(
+                            inLeft: rawL,
+                            inRight: rawR,
+                            outLeft: &limL,
+                            outRight: &limR,
+                            minGainApplied: &callbackMinLimiterGain,
+                            clipped: &didClipInCallback
+                        )
+                        outLeft[frame] = limL
+                        outRight[frame] = limR
                     }
                     callbackRawWetPeak = rawPk
                 } else {
                     for frame in 0..<frames {
-                        outLeft[frame] = softClipSample(postAULeft[frame], clipped: &didClipInCallback)
-                        outRight[frame] = softClipSample(postAURight[frame], clipped: &didClipInCallback)
+                        var limL: Float = 0.0
+                        var limR: Float = 0.0
+                        peakLimiter.processSample(
+                            inLeft: postAULeft[frame],
+                            inRight: postAURight[frame],
+                            outLeft: &limL,
+                            outRight: &limR,
+                            minGainApplied: &callbackMinLimiterGain,
+                            clipped: &didClipInCallback
+                        )
+                        outLeft[frame] = limL
+                        outRight[frame] = limR
                     }
                 }
             } else if isSteadyWet && outputGainRampRemaining == 0 {
@@ -975,14 +1046,34 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         let al = abs(rawL); let ar = abs(rawR)
                         if al > rawPk { rawPk = al }
                         if ar > rawPk { rawPk = ar }
-                        outLeft[frame] = softClipSample(rawL, clipped: &didClipInCallback)
-                        outRight[frame] = softClipSample(rawR, clipped: &didClipInCallback)
+                        var limL: Float = 0.0
+                        var limR: Float = 0.0
+                        peakLimiter.processSample(
+                            inLeft: rawL,
+                            inRight: rawR,
+                            outLeft: &limL,
+                            outRight: &limR,
+                            minGainApplied: &callbackMinLimiterGain,
+                            clipped: &didClipInCallback
+                        )
+                        outLeft[frame] = limL
+                        outRight[frame] = limR
                     }
                     callbackRawWetPeak = rawPk
                 } else {
                     for frame in 0..<frames {
-                        outLeft[frame] = softClipSample(postAULeft[frame] * gOut, clipped: &didClipInCallback)
-                        outRight[frame] = softClipSample(postAURight[frame] * gOut, clipped: &didClipInCallback)
+                        var limL: Float = 0.0
+                        var limR: Float = 0.0
+                        peakLimiter.processSample(
+                            inLeft: postAULeft[frame] * gOut,
+                            inRight: postAURight[frame] * gOut,
+                            outLeft: &limL,
+                            outRight: &limR,
+                            minGainApplied: &callbackMinLimiterGain,
+                            clipped: &didClipInCallback
+                        )
+                        outLeft[frame] = limL
+                        outRight[frame] = limR
                     }
                 }
             } else {
@@ -1010,8 +1101,16 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         if al > rawPk { rawPk = al }
                         if ar > rawPk { rawPk = ar }
                     }
-                    let wetL = softClipSample(rawWetL, clipped: &didClipInCallback)
-                    let wetR = softClipSample(rawWetR, clipped: &didClipInCallback)
+                    var wetL: Float = 0.0
+                    var wetR: Float = 0.0
+                    peakLimiter.processSample(
+                        inLeft: rawWetL,
+                        inRight: rawWetR,
+                        outLeft: &wetL,
+                        outRight: &wetR,
+                        minGainApplied: &callbackMinLimiterGain,
+                        clipped: &didClipInCallback
+                    )
 
                     if isSteadyWet {
                         outLeft[frame] = wetL
@@ -1049,6 +1148,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             outputGainStart = targetOutputGain
             outputGainTargetCached = targetOutputGain
             outputGainRampRemaining = 0
+            peakLimiter.reset()
             if modeRaw != 2 && modeRaw != 3 {
                 surroundFadedOutFlag.store(true, ordering: .releasing)
             }
@@ -1061,6 +1161,27 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
         if clipCooldownRemaining > 0 {
             clipCooldownRemaining = max(0, clipCooldownRemaining - frames)
+        }
+
+        // Auto Clip Guard: when positive Output Gain drives sustained limiting (> 1.5 dB GR) or backstop clip,
+        // signal MainActor to adaptively trim Output Gain down toward 0.0 dB (600 ms cooldown).
+        if clipGuardCooldownRemaining > 0 {
+            clipGuardCooldownRemaining = max(0, clipGuardCooldownRemaining - frames)
+        }
+        if needsProcessedChain,
+           autoClipGuardEnabledFlag.load(ordering: .relaxed),
+           currentOutputGain > 1.005,
+           clipGuardCooldownRemaining <= 0
+        {
+            if callbackMinLimiterGain < Self.autoClipGuardGRThresholdLinear || didClipInCallback {
+                let grDB = -20.0 * log10f(max(callbackMinLimiterGain, 1e-4))
+                let excessDB = max(0.5, grDB - 1.0)
+                let prevPending = Float(bitPattern: pendingAutoClipTrimDBBits.load(ordering: .relaxed))
+                let updated = max(prevPending, excessDB)
+                pendingAutoClipTrimDBBits.store(updated.bitPattern, ordering: .releasing)
+                clipGuardCooldownRemaining = clipGuardCooldownFrames
+                autoClipGuardNotifier.add(data: 1)
+            }
         }
 
         // Stage 4: Master Output Raised-Cosine S-Curve Envelope (35 ms fade-out / 45 ms signal-triggered fade-in).
@@ -1133,6 +1254,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 renderedLeft: renderedLeft,
                 renderedRight: renderedRight,
                 callbackRawWetPeak: callbackRawWetPeak,
+                callbackMinLimiterGain: callbackMinLimiterGain,
                 filteredLFERMS: callbackFilteredLFERMS,
                 stereoMeter: callbackStereoMeter,
                 telemetryEnabled: telemetryEnabled,
@@ -1155,6 +1277,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         renderedLeft: UnsafePointer<Float>,
         renderedRight: UnsafePointer<Float>,
         callbackRawWetPeak: Float,
+        callbackMinLimiterGain: Float,
         filteredLFERMS: Float?,
         stereoMeter: StereoMeteringSample?,
         telemetryEnabled: Bool,
@@ -1220,6 +1343,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         rtOutPeakR = max(peakR, rtOutPeakR * peakDecay)
         outPeakLBits.store(rtOutPeakL.bitPattern, ordering: .relaxed)
         outPeakRBits.store(rtOutPeakR.bitPattern, ordering: .relaxed)
+
+        // Smooth lookahead limiter gain reduction (instant attack, 300 ms release toward 0.0 dB).
+        let instantGRdB: Float = (callbackMinLimiterGain < 0.999)
+            ? (20.0 * log10f(max(callbackMinLimiterGain, 1e-4)))
+            : 0.0
+        let grDecay = Float(exp(-blockSec / 0.300))
+        rtLimiterGRdB = min(instantGRdB, rtLimiterGRdB * grDecay)
+        if rtLimiterGRdB > -0.02 { rtLimiterGRdB = 0.0 }
+        limiterGRdBBits.store(rtLimiterGRdB.bitPattern, ordering: .relaxed)
 
         // Short-term (~0.8 s) Wet/Dry RMS for live Gain Delta display.
         let powerAlpha = 1.0 - exp(-blockSec / 0.80)
@@ -1780,24 +1912,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         0.5 * (1.0 - cosf(.pi * t))
     }
 
-    /// 100% transparent for all samples within [-0.966, +0.966] (-0.3 dBFS).
-    /// Smoothly saturates peaks above threshold to prevent harsh digital hard clipping,
-    /// while flagging overload only when unclipped peaks reach >= 0.995 (~0 dBFS).
-    @inline(__always)
-    private func softClipSample(_ x: Float, clipped: inout Bool) -> Float {
-        guard x.isFinite else { return 0.0 }
-        let t = Self.safetyThreshold
-        let ax = abs(x)
-        if ax <= t {
-            return x
-        }
-        if ax >= Self.clipOverloadThreshold {
-            clipped = true
-        }
-        let headroom = 1.0 - t
-        let shaped = t + headroom * tanhf((ax - t) / headroom)
-        return x >= 0.0 ? shaped : -shaped
-    }
 
     private func setupPullInputBlock() {
         let srcLeft = spatialLeft

@@ -6,7 +6,7 @@ A minimalist native macOS menu bar spatial audio engine, MIMO BRIR room convolve
 
 Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) and zero third-party package dependencies.
 
-## Key Features (`v3.7.0`)
+## Key Features (`v3.8.0`)
 
 - **Dual-Mode Audio Routing (`Source ▸`)**:
   - **Stereo Capture** (`All System Audio` / `Selected Apps`) — zero virtual drivers via native Core Audio Process Tap, with optional `Exclude Calls` for conferencing apps.
@@ -14,21 +14,20 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
 - **Native Zero-Latency MIMO BRIR Convolver (`Stage ▸`)**:
   - Powered by Apple Accelerate `vDSP_DFT_zrop` uniform partitioned overlap-save (UPOLS) convolution.
   - Supports `4ch` (2.0), `7ch` / `14ch` (HeSuVi 7.1), and `22ch` (Atmos 7.1.4) `.wav`, `.aiff`, and `.caf` BRIR files with high-precision `AVAudioConverter` resampling, automatic Front-to-LFE direct-peak time alignment, and `-3.5 dB` transient headroom in `BRIR Auto Level`.
-  - **3-Section `Engine` Menu**: cleanly separated into **`Built-in`** (BS2B + Apple `AUSpatialMixer` for Stereo; 12-channel Hybrid HRTF for Atmos), **`BRIR Presets`** (9 objectively verified production rooms ordered from dry to spacious), and **`BRIR Personal`** (`BRIRs/Personal/` for your own personalized HRTF/BRIR imports).
-  - **`Center Focus`** (default on for 7.1 / 7.1.4 Stereo BRIRs): coherently anchors `> 200 Hz` center vocals to the BRIR's real `0°` center speaker while keeping `< 200 Hz` bass 100% locked in `FL / FR`, eliminating the `1–2.5 kHz` phantom-center comb-filter dip (`±0.3 dB` loudness matched).
+  - **Load-Time Center `0°` Symmetrization & `5:3` `Center Focus`**: automatically removes residual `C→L/C→R` direct-sound ITD/ILD asymmetry and aligns polarity/phase to `FL+FR` at load time (zero RT CPU cost, preserving `> 15 ms` late-reverb decorrelation), paired with the upgraded `5:3` (`0.780 / 0.468`) `Center Focus` matrix for rock-solid centered vocals (`-0.03 dB` mean loudness delta) and wide stereo imaging.
+  - **3-Section `Engine` Menu**: cleanly separated into **`Built-in`**, **`BRIR Presets`** (9 objectively verified production rooms ordered from dry to spacious), and **`BRIR Personal`** (`BRIRs/Personal/` for your own personalized HRTF/BRIR imports).
   - Independent **Stereo** and **Atmos 7.1.4** `Engine` and 5-tier time-scale `Room Tail` controls (`Min · 32 ms`, `Short · 100 ms`, `Medium · 220 ms`, `Long · 450 ms`, `Full · 1.0 s`).
-- **Click-Free Zero-Stop Transitions**:
-  - `45 ms` lock-free true crossfade when switching BRIR rooms, `Room Tail`, or `BRIR Auto Level` (zero silence gap, zero `AudioDeviceStop`).
-  - Zero-stop mute-swap when switching between `Built-in` and Custom BRIR or swapping Audio Units.
-  - `35 ms` S-curve fade-out + `30 ms` pure-zero hardware DMA drain before tearing down aggregate devices.
-- **Zero-Double-Attenuation Volume Mirroring & Ear-Safe Design**:
-  - In `Atmos 7.1.4` mode, the 16-channel Process Tap captures pre-attenuation 0 dBFS audio directly while macOS keyboard volume/mute keys on `BlackHole 16ch` mirror live onto your physical DAC.
-  - **First-Time `42%` Safe Initial Volume**: when managing a previously unseen output device for the first time, AudioStage safely initializes volume to `42%` so a default 100% slider never blasts your ears.
+- **Transparent Lookahead Limiter & `Auto Clip Guard`**:
+  - **`2.0 ms` Lookahead, Stereo-Linked, Zero-Overshoot Peak Limiter** (`-1.0 dBFS` ISP-safe ceiling, `-0.1 dBFS` final backstop, `50–180 ms` adaptive release, bit-perfect pass-through below ceiling).
+  - **`Auto Clip Guard`** (default on under `Output Gain ▸`): when `Output Gain > 0.0 dB` and sustained dynamics drive limiter GR past `1.5 dB`, gently trims gain by `0.5–2.0 dB` (`600 ms` cooldown) down to a `0.0 dB` floor.
+- **Click-Free Zero-Stop Transitions & Ear-Safe Design**:
+  - `45 ms` lock-free true crossfade when switching BRIR rooms, `Room Tail`, or `BRIR Auto Level`; zero-stop mute-swap for `Built-in` / AU changes; `35 ms` S-curve fade-out + `30 ms` DMA drain on teardown.
+  - Zero-double-attenuation keyboard volume mirroring in `Atmos 7.1.4` and **`42%` safe initial volume** on newly seen output devices.
 - **Decoupled Audio Unit Slot (`Plugin ▸`)**:
   - Run `None` (zero overhead) or any installed macOS `aufx` Audio Unit (recommended: **ZL Audio: ZL Equalizer 2** for minimum-phase B&K 5128 headphone calibration) with per-device `fullState` persistence, crash-invalidation auto-bypass, and a pinnable floating UI (`⌘E`).
 - **Gain Staging, Per-Device Profiles & Live `Signal Monitor` (`Settings ▸`)**:
-  - **Pre-EQ `Atmos Gain`** (`-6 dB` to `+4 dB`, default `0 dB`) and **Post-EQ `Output Gain`** (`-6.0 dB` to `+6.0 dB`, `0.0 dB` bit-perfect bypass) with one-click peak-protected **`Match Dry Level`** (`-2.0 dBFS` ceiling).
-  - **Live `Signal Monitor` (`⌘M`)**: resizable floating panel (`348×216` to `820×460`, `0.0%` idle overhead when closed) showing active DSP chain, sample rate & buffer latency, 30 Hz VU-smoothed spatial stage (**Atmos 7.1.4** Bed bars + Height orbs + `120 Hz` post-LPF `LFE` bar; **Stereo** dynamic virtual speaker layout reflecting live `Layout` & `Center Focus` across `L/R`, `L/C/R`, `Surround 4.0`, and `Surround 6.0`), stereo peak meter with `1.5 s` peak hold, `Gain Delta`, `DSP Load`, and debounced `Clean / Clip` badge.
+  - **Pre-EQ `Atmos Gain`** (`-6 dB` to `+4 dB`, default `0 dB`) and **Post-EQ `Output Gain`** (`-6.0 dB` to `+6.0 dB`, `0.0 dB` bit-perfect bypass) with hardened **`Match Dry Level`** (`3.5 s` window, `-3.5 dBFS` peak safety ceiling).
+  - **Live `Signal Monitor` (`⌘M`)**: resizable floating panel (`348×216` to `820×460`, `0.0%` idle overhead when closed) showing active DSP chain, sample rate & total latency (including `2.0 ms` limiter lookahead), 30 Hz VU-smoothed spatial stage (**Atmos 7.1.4** + dynamic **Stereo** virtual speakers), stereo peak meter with `1.5 s` peak hold, `Gain Delta`, `DSP Load`, and 3-state **`Clean` / `Limit · -X.X dB` / `Clip · N`** badge.
   - **Per-Device Profiles & `Launch at Login`**: remembers AU plugin state, Stereo/Atmos Stage settings, `Atmos Gain`, and `Output Gain` independently per output device, plus native `SMAppService` login-item support, `Auto Sample Rate`, and `Auto Standby` (`0.0% CPU` after 30 s of silence).
 
 ## Signal Chain
@@ -36,13 +35,13 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
 ```mermaid
 flowchart LR
     S1["Stereo Capture or Atmos 7.1.4"] --> R["Auto Stereo and Multichannel Router"]
-    R --> E1["Stereo Stage: Layout + Engine + Room Tail"]
+    R --> E1["Stereo Stage: Layout + 5:3 Center Focus + Engine + Room Tail"]
     R --> E2["Atmos 7.1.4 Stage: Engine + Room Tail + Atmos Gain"]
     E1 --> AU["Audio Unit Slot: None or aufx Plugin"]
     E2 --> AU
-    AU --> OG["Output Gain: 0 dB Bypass or Linear Trim"]
-    OG --> SC["Soft-Clip Safety -0.3 dBFS and S-Curve Envelope"]
-    SC --> OUT["Physical DAC / Headphones"]
+    AU --> OG["Output Gain: 0 dB Bypass / Trim / Auto Clip Guard"]
+    OG --> LIM["2.0 ms Lookahead Transparent Limiter (-1.0 dBFS ISP)"]
+    LIM --> OUT["Physical DAC / Headphones"]
 ```
 
 ## Requirements
@@ -54,12 +53,12 @@ flowchart LR
 
 ## Quick Start
 
-For the full end-to-end walkthrough (including Layer 2 headphone calibration and troubleshooting), see the **[Complete User Guide](docs/guides/COMPLETE_USER_GUIDE.md)**.
+For the full **3-layer walkthrough** (Layer 1: Rendering Architecture & Principles, Layer 2: Basic Setup, Layer 3: Advanced Operations & Complete Options Reference), see the **[Complete User Guide](docs/guides/COMPLETE_USER_GUIDE.md)**.
 
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.7.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.8.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Remove the macOS quarantine flag once (ad-hoc signed open-source build):
    ```bash
@@ -88,7 +87,7 @@ In **Apple Music**, open `Music ▸ Settings ▸ Playback` and set **Dolby Atmos
 
 ### 3. Install the 9 Production BRIR Presets (Optional)
 
-Release `v3.7.0` includes 9 objectively verified production BRIR rooms (`AudioStage-BRIR-Presets-v3.7.0.zip`), ordered from dry to spacious:
+The companion BRIR presets pack (`AudioStage-BRIR-Presets-v3.7.0.zip`, fully compatible with `v3.8.0` load-time Center `0°` calibration) includes 9 objectively verified production rooms ordered from dry to spacious:
 
 | # | Preset File | Format / Length | Recommended Use |
 | :---: | :--- | :---: | :--- |

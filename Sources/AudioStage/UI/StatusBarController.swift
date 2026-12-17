@@ -95,6 +95,7 @@ struct MenuBarViewModel {
     var atmosMode: AtmosMode = .eqOnly
     var atmosGain: AtmosGainPreset = .zero
     var outputGainDB: Float = 0.0
+    var isAutoClipGuardEnabled: Bool = true
     var isMatchingDryLevel: Bool = false
     var canMatchDryLevel: Bool = false
     var isAutoStandbyEnabled: Bool = true
@@ -222,6 +223,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onSelectAtmosGain: (AtmosGainPreset) -> Void = { _ in }
         var onSelectOutputGainDB: (Float) -> Void = { _ in }
         var onMatchDryLevel: () -> Void = {}
+        var onToggleAutoClipGuard: () -> Void = {}
         var onToggleSignalMonitor: () -> Void = {}
         var onToggleLaunchAtLogin: () -> Void = {}
         var onToggleAutoStandby: () -> Void = {}
@@ -340,6 +342,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         signalMonitorItem.state = newModel.isSignalMonitorVisible ? .on : .off
         rebuildOutputGainSubmenu(
             currentDB: newModel.outputGainDB,
+            isAutoClipGuardEnabled: newModel.isAutoClipGuardEnabled,
             isMatching: newModel.isMatchingDryLevel,
             canMatch: newModel.canMatchDryLevel
         )
@@ -491,7 +494,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    private func rebuildOutputGainSubmenu(currentDB: Float, isMatching: Bool, canMatch: Bool) {
+    private func rebuildOutputGainSubmenu(currentDB: Float, isAutoClipGuardEnabled: Bool, isMatching: Bool, canMatch: Bool) {
         let clamped = PreferencesStore.clampOutputGainDB(currentDB)
         outputGainParentItem.title = "Output Gain · \(PreferencesStore.formattedOutputGainDB(clamped))"
         outputGainSubmenu.removeAllItems()
@@ -514,6 +517,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         resetItem.target = self
         resetItem.isEnabled = abs(clamped) >= 0.05
         outputGainSubmenu.addItem(resetItem)
+
+        let clipGuardItem = NSMenuItem(
+            title: "Auto Clip Guard",
+            action: #selector(handleToggleAutoClipGuard),
+            keyEquivalent: ""
+        )
+        clipGuardItem.target = self
+        clipGuardItem.state = isAutoClipGuardEnabled ? .on : .off
+        outputGainSubmenu.addItem(clipGuardItem)
 
         outputGainSubmenu.addItem(.separator())
 
@@ -1002,6 +1014,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleResetOutputGain() {
         actions.onSelectOutputGainDB(0.0)
+    }
+
+    @objc private func handleToggleAutoClipGuard() {
+        actions.onToggleAutoClipGuard()
     }
 
     @objc private func handleToggleSignalMonitor() {

@@ -514,6 +514,22 @@ final class BRIRLibrary: @unchecked Sendable {
             throw BRIRLibraryError.unreadableFile("BRIR contains only silence")
         }
 
+        // Load-time global Center 0° calibration (zero RT CPU cost, preserves >15 ms late reverb decorrelation):
+        // aligns C->L/C->R direct ITD/ILD to 0° and phase/polarity-aligns C to (FL+FR) for both Stereo Center Focus & Atmos 7.1.4.
+        if activeSpeakers[0] && activeSpeakers[1] && activeSpeakers[2] {
+            let calibrated = Self.calibrateCenterChannel(
+                flToL: preparedChannels[0],
+                flToR: preparedChannels[1],
+                frToL: preparedChannels[2],
+                frToR: preparedChannels[3],
+                cToL: preparedChannels[4],
+                cToR: preparedChannels[5],
+                sampleRate: targetSR
+            )
+            preparedChannels[4] = calibrated.cToL
+            preparedChannels[5] = calibrated.cToR
+        }
+
         var appliedGainDB: Float = 0.0
         if autoLevel {
             let scalar = Self.computeFrontBroadbandAutoLevelGain(
@@ -583,6 +599,271 @@ final class BRIRLibrary: @unchecked Sendable {
         case (nil, nil):
             return 0
         }
+    }
+
+    // MARK: - Center Channel 0° Direct-Sound Symmetrization & FL/FR Phase Alignment
+
+    /// Calibrates the 0° Center speaker IR pair (`cToL`, `cToR`) at load time (zero RT cost):
+    /// 1. Aligns `cToL` and `cToR` direct-sound ITD (`200–1500 Hz`) to `0 µs`.
+    /// 2. Symmetrizes direct sound (`0..10 ms` after direct peak) with a `5 ms` half-cosine transition,
+    ///    preserving 100% original stereo late room reflections (`> 15 ms`).
+    /// 3. Phase- and polarity-aligns `C` to the `(FL + FR)` phantom center direct arrival (`200–1500 Hz`),
+    ///    eliminating coherent `1–4 kHz` comb-filter image shifts when `Center Focus` is active.
+    static func calibrateCenterChannel(
+        flToL: [Float],
+        flToR: [Float],
+        frToL: [Float],
+        frToR: [Float],
+        cToL: [Float],
+        cToR: [Float],
+        sampleRate: Double
+    ) -> (cToL: [Float], cToR: [Float]) {
+        let count = min(cToL.count, cToR.count)
+        guard count >= 64 else { return (cToL, cToR) }
+        let sr = max(8_000.0, sampleRate)
+
+        let directPeakL = indexOfAbsMax(cToL)
+        let directPeakR = indexOfAbsMax(cToR)
+        let directPeak = (directPeakL + directPeakR) / 2
+
+        // 1. Align C->L and C->R to 0 µs ITD in 200–1500 Hz (clamped to ±1.5 ms).
+        let (lagLR, _) = crossCorrelationLagAndPolarity(
+            ref: cToL,
+            target: cToR,
+            sampleRate: sr,
+            allowPolarityFlip: false
+        )
+        let cLAligned = fractionalShiftFFT(cToL, shiftSamples: -0.5 * lagLR)
+        let cRAligned = fractionalShiftFFT(cToR, shiftSamples: 0.5 * lagLR)
+
+        // 2. Direct-sound symmetrization (0..10 ms + 5 ms cosine fade), keeping >15 ms late tail intact.
+        let endDirect = min(count, directPeak + Int((0.010 * sr).rounded()))
+        let endXfade = min(count, endDirect + Int((0.005 * sr).rounded()))
+        var cLSym = cLAligned
+        var cRSym = cRAligned
+        for i in 0..<endXfade {
+            let w: Float
+            if i < endDirect {
+                w = 1.0
+            } else {
+                let denom = max(1, endXfade - endDirect)
+                let t = Float(i - endDirect) / Float(denom)
+                w = 0.5 * (1.0 + cosf(.pi * t))
+            }
+            let mono = 0.5 * (cLAligned[i] + cRAligned[i])
+            cLSym[i] = w * mono + (1.0 - w) * cLAligned[i]
+            cRSym[i] = w * mono + (1.0 - w) * cRAligned[i]
+        }
+
+        // 3. Phase & polarity align C to (FL + FR) phantom direct arrival in 200–1500 Hz.
+        let phLen = min(count, flToL.count, flToR.count, frToL.count, frToR.count)
+        guard phLen >= 64 else { return (cLSym, cRSym) }
+        var phantom = [Float](repeating: 0, count: phLen)
+        var cMono = [Float](repeating: 0, count: phLen)
+        for i in 0..<phLen {
+            phantom[i] = 0.5 * ((flToL[i] + frToL[i]) + (flToR[i] + frToR[i]))
+            cMono[i] = 0.5 * (cLSym[i] + cRSym[i])
+        }
+
+        let (cShift, polarity) = crossCorrelationLagAndPolarity(
+            ref: phantom,
+            target: cMono,
+            sampleRate: sr,
+            allowPolarityFlip: true
+        )
+
+        var cLOut = fractionalShiftFFT(cLSym, shiftSamples: cShift)
+        var cROut = fractionalShiftFFT(cRSym, shiftSamples: cShift)
+        if polarity < 0.0 {
+            for i in 0..<cLOut.count { cLOut[i] = -cLOut[i] }
+            for i in 0..<cROut.count { cROut[i] = -cROut[i] }
+        }
+        return (cLOut, cROut)
+    }
+
+    private static func indexOfAbsMax(_ x: [Float]) -> Int {
+        var bestIdx = 0
+        var bestVal: Float = 0.0
+        for i in 0..<x.count {
+            let a = abs(x[i])
+            if a > bestVal {
+                bestVal = a
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    /// Computes fractional sample lag (positive => shift `target` right/later to align with `ref`)
+    /// and optional polarity sign (`+1` or `-1`) over `200–1500 Hz` in the first `15 ms` (8x oversampled).
+    private static func crossCorrelationLagAndPolarity(
+        ref: [Float],
+        target: [Float],
+        sampleRate: Double,
+        allowPolarityFlip: Bool
+    ) -> (lagSamples: Double, polarity: Float) {
+        let winLen = min(ref.count, target.count, max(64, Int((0.015 * sampleRate).rounded())))
+        let baseFFT = 4096
+        let halfBase = baseFFT / 2
+        let osFactor = 8
+        let osFFT = baseFFT * osFactor
+        let halfOS = osFFT / 2
+
+        guard let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(baseFFT), .FORWARD),
+              let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(osFFT), .INVERSE)
+        else {
+            return (0.0, 1.0)
+        }
+        defer {
+            vDSP_DFT_DestroySetup(fwd)
+            vDSP_DFT_DestroySetup(inv)
+        }
+
+        func forwardSpectrum(_ src: [Float]) -> ([Float], [Float]) {
+            var time = [Float](repeating: 0, count: baseFFT)
+            for i in 0..<min(winLen, baseFFT) { time[i] = src[i] }
+            var inRe = [Float](repeating: 0, count: halfBase)
+            var inIm = [Float](repeating: 0, count: halfBase)
+            var outRe = [Float](repeating: 0, count: halfBase)
+            var outIm = [Float](repeating: 0, count: halfBase)
+            time.withUnsafeMutableBufferPointer { tBuf in
+                inRe.withUnsafeMutableBufferPointer { rBuf in
+                    inIm.withUnsafeMutableBufferPointer { iBuf in
+                        tBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfBase) { cPtr in
+                            var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                            vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(halfBase))
+                        }
+                    }
+                }
+            }
+            vDSP_DFT_Execute(fwd, &inRe, &inIm, &outRe, &outIm)
+            return (outRe, outIm)
+        }
+
+        let (rRe, rIm) = forwardSpectrum(ref)
+        let (tRe, tIm) = forwardSpectrum(target)
+
+        let minBin = max(1, Int(floor(200.0 * Double(baseFFT) / sampleRate)))
+        let maxBin = min(halfBase - 1, Int(ceil(1500.0 * Double(baseFFT) / sampleRate)))
+        guard minBin <= maxBin else { return (0.0, 1.0) }
+
+        var csRe = [Float](repeating: 0, count: halfOS)
+        var csIm = [Float](repeating: 0, count: halfOS)
+        for k in minBin...maxBin {
+            // R * conj(T)
+            csRe[k] = rRe[k] * tRe[k] + rIm[k] * tIm[k]
+            csIm[k] = rIm[k] * tRe[k] - rRe[k] * tIm[k]
+        }
+
+        var invRe = [Float](repeating: 0, count: halfOS)
+        var invIm = [Float](repeating: 0, count: halfOS)
+        vDSP_DFT_Execute(inv, &csRe, &csIm, &invRe, &invIm)
+
+        var xc = [Float](repeating: 0, count: osFFT)
+        xc.withUnsafeMutableBufferPointer { tBuf in
+            invRe.withUnsafeMutableBufferPointer { rBuf in
+                invIm.withUnsafeMutableBufferPointer { iBuf in
+                    tBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfOS) { cPtr in
+                        var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                        vDSP_ztoc(&split, 1, cPtr, 2, vDSP_Length(halfOS))
+                    }
+                }
+            }
+        }
+
+        let maxLagOS = min(osFFT / 2 - 1, max(1, Int((0.0015 * sampleRate * Double(osFactor)).rounded())))
+        var bestLagOS = 0
+        var bestVal: Float = allowPolarityFlip ? -1.0 : -Float.greatestFiniteMagnitude
+        var bestSigned: Float = 0.0
+
+        for lag in (-maxLagOS)...maxLagOS {
+            let idx = (lag >= 0) ? lag : (osFFT + lag)
+            let v = xc[idx]
+            let score = allowPolarityFlip ? abs(v) : v
+            if score > bestVal {
+                bestVal = score
+                bestLagOS = lag
+                bestSigned = v
+            }
+        }
+
+        let polarity: Float = (allowPolarityFlip && bestSigned < 0.0) ? -1.0 : 1.0
+        return (Double(bestLagOS) / Double(osFactor), polarity)
+    }
+
+    /// Fractional-sample time shift via FFT linear phase rotation (positive `shiftSamples` delays signal).
+    private static func fractionalShiftFFT(_ signal: [Float], shiftSamples: Double) -> [Float] {
+        guard !signal.isEmpty, abs(shiftSamples) >= 1e-4 else { return signal }
+        let n = signal.count
+        var fftSize = 64
+        while fftSize < n && fftSize < 131_072 {
+            fftSize <<= 1
+        }
+        guard fftSize >= n,
+              let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .FORWARD),
+              let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .INVERSE)
+        else {
+            return signal
+        }
+        defer {
+            vDSP_DFT_DestroySetup(fwd)
+            vDSP_DFT_DestroySetup(inv)
+        }
+
+        let half = fftSize / 2
+        var time = [Float](repeating: 0, count: fftSize)
+        for i in 0..<n { time[i] = signal[i] }
+
+        var inRe = [Float](repeating: 0, count: half)
+        var inIm = [Float](repeating: 0, count: half)
+        var specRe = [Float](repeating: 0, count: half)
+        var specIm = [Float](repeating: 0, count: half)
+
+        time.withUnsafeMutableBufferPointer { tBuf in
+            inRe.withUnsafeMutableBufferPointer { rBuf in
+                inIm.withUnsafeMutableBufferPointer { iBuf in
+                    tBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) { cPtr in
+                        var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                        vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(half))
+                    }
+                }
+            }
+        }
+        vDSP_DFT_Execute(fwd, &inRe, &inIm, &specRe, &specIm)
+
+        let twoPiOverN = -2.0 * Double.pi * shiftSamples / Double(fftSize)
+        for k in 1..<half {
+            let angle = twoPiOverN * Double(k)
+            let c = Float(cos(angle))
+            let s = Float(sin(angle))
+            let re = specRe[k]
+            let im = specIm[k]
+            specRe[k] = re * c - im * s
+            specIm[k] = re * s + im * c
+        }
+
+        var outRe = [Float](repeating: 0, count: half)
+        var outIm = [Float](repeating: 0, count: half)
+        vDSP_DFT_Execute(inv, &specRe, &specIm, &outRe, &outIm)
+
+        time.withUnsafeMutableBufferPointer { tBuf in
+            outRe.withUnsafeMutableBufferPointer { rBuf in
+                outIm.withUnsafeMutableBufferPointer { iBuf in
+                    tBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) { cPtr in
+                        var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                        vDSP_ztoc(&split, 1, cPtr, 2, vDSP_Length(half))
+                    }
+                }
+            }
+        }
+
+        let scale = Float(1.0 / (2.0 * Double(fftSize)))
+        var result = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let v = time[i] * scale
+            result[i] = v.isFinite ? v : 0.0
+        }
+        return result
     }
 
     // MARK: - Global Pink-Noise Broadband Auto-Level (Zero EQ, Zero Channel-Ratio Change)

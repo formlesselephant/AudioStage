@@ -106,8 +106,21 @@ final class AudioPipelineCoordinator {
         renderEngine.cancelLoudnessMatchMeasurement()
     }
 
+    var isAutoClipGuardEnabled: Bool {
+        get { renderEngine.isAutoClipGuardEnabled }
+        set { renderEngine.isAutoClipGuardEnabled = newValue }
+    }
+
+    func consumePendingAutoClipTrimDB() -> Float {
+        renderEngine.consumePendingAutoClipTrimDB()
+    }
+
     func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
         renderEngine.setOnLiveMultichannelChanged(handler)
+    }
+
+    func setOnAutoClipGuardTriggered(_ handler: @escaping @Sendable () -> Void) {
+        renderEngine.setOnAutoClipGuardTriggered(handler)
     }
 
     /// Live indicator from the IOProc: `true` when Atmos 7.1.4 mode is currently receiving multichannel audio
