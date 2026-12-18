@@ -52,7 +52,7 @@
 
 ## 不能丢的技术边界
 
-1. 仅面向 macOS 27，以用户本机验收，详见[开发手册](../../standards/PROJECT_PLAYBOOK.md)。Apple Silicon arm64、Swift 6 严格并发、Apple 原生框架、零新增第三方依赖。无新守护进程，不以大规模换语言或换音频图解决局部问题。
+1. macOS 27 主力验收、26.0 低成本兼容目标，详见[开发手册](../../standards/PROJECT_PLAYBOOK.md)。Apple Silicon arm64、Swift 6 严格并发、Apple 原生框架、零新增第三方依赖。无新守护进程，不以大规模换语言或换音频图解决局部问题。
 2. **Route B**：Stereo 原生 Process Tap；Atmos 对指向 BlackHole 16ch 的流做 Process Tap，BlackHole 只作虚拟输出载体。禁麦克风采集、麦克风授权与橙点，不把它作为输入子设备。音量镜像至物理 DAC，不重复数字衰减。未启用设备不主动接管。
 3. **Layer 1**：Accelerate UPOLS MIMO BRIR，双耳共享输入频谱、各渲染链独立可变历史；加载期在内存中做中置 0° 校准。保留 5:3 与恒功率环绕能力，参数及默认听感见 A1。禁止改写、删除或覆盖用户原始 WAV，实验仅在隔离副本或合成数据上进行。
 4. **Layer 2**：空间化后接 AU，`fullState` 按物理设备 UID 与插件 ID 隔离；不能把耳机 EQ 烘进 BRIR。**Stage 3**：2 ms 立体声联动、−1 dBFS 采样峰值限制、Auto Clip Guard、30 Hz 实时监测能力；关闭 Monitor 时额外统计可完全关停，独立的显式 Match 和必要安全处理除外。采样峰值不等同 dBTP。
@@ -84,6 +84,7 @@
 | RC3.1 独立交付 | `daab321` macOS 27 基线、`3700b03` 紧凑玻璃警告；证据见 `git show release/v3.8.1-rc3.1:docs/plans/post-v3.8.0/rc3.1-checklist.md` | 本机安装 381.0.31，本线未同步 RC2、RC3 和 RC3.1 | 等窗口验收与后续授权，不开发、不采集、不发布 |
 | RC3.1 用户验收通过 | ZH3 浅深色安全窗口及日常使用正常，保留当前方案 | 已验收的 381.0.31 为回退基线，本线仍未同步 | 等授权同步安全补丁、macOS 27 基线与窗口，再验证路由及变频；不采集、不发布 |
 | v3.9.0 Alpha 1 `273d8c2` | 已整合 RC2 至 RC3.1，修复布局失效后的放行竞态，三组各 71/71；[交付证据与回退](alpha1-checklist.md) | 390.0.1 已安装启动，初始 Atmos 接管成功，未主动放音。布局兼容、真实变频与 S4 风险未结 | 等用户低音量基础验收，不测 Atmos Bypass，不自动采集 Music、推进 S4 或发布 |
+| Alpha 1 用户反馈 · Alpha 2 规划 | 用户称其余已测场景正常，基础验收通过但保留 [Atmos 变频问题与旧版聚焦过强](research/audio.md)。确认 macOS 27 主力、26.0 低成本兼容，Alpha 1 仍为 minos 27.0 | 优先修复 [镜像漏降音量](01-safety.md)，验证 26 部署；Atmos 模式策略待确认。非逐项专项验收，Stereo 撕裂未判定解决 | 认可后续规划，待确认 Alpha 2 开工及交互范围；不改生产 DSP、不采集 Music、不发布 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
