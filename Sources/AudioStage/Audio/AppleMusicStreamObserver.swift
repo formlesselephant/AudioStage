@@ -376,9 +376,7 @@ struct LogStreamParser {
 
     private var pipelineFormats: [String: AppleMusicTrackFormat] = [:]
     private var pipelineOrder: [String] = []
-    private var activePipelineID: String?
     private var scheduledNextPipelineID: String?
-    private var lastEmittedFormat: AppleMusicTrackFormat?
     private var lastImmediateEmitTimestamp: TimeInterval?
 
     private(set) var lastProcessedTimestamp: TimeInterval?
@@ -387,9 +385,7 @@ struct LogStreamParser {
     mutating func reset() {
         pipelineFormats.removeAll()
         pipelineOrder.removeAll()
-        activePipelineID = nil
         scheduledNextPipelineID = nil
-        lastEmittedFormat = nil
         lastImmediateEmitTimestamp = nil
         lastProcessedTimestamp = nil
         liveLinesSinceStart.removeAll()
@@ -402,6 +398,7 @@ struct LogStreamParser {
 
         let logTimestamp = Self.parseLogTimestamp(from: line)
         if let logTimestamp {
+            if let previous = lastProcessedTimestamp, logTimestamp < previous { return nil }
             lastProcessedTimestamp = logTimestamp
         }
 
@@ -440,7 +437,8 @@ struct LogStreamParser {
             channels = Self.atmosCodecIDs.contains(formatID.lowercased()) ? 16 : 2
         }
 
-        let isAtmos = Self.atmosCodecIDs.contains(formatID.lowercased()) || channels > 2
+        // Channel count describes the container; multichannel PCM is not an Atmos tag.
+        let isAtmos = Self.atmosCodecIDs.contains(formatID.lowercased())
         let format = AppleMusicTrackFormat(
             sampleRate: sampleRate,
             channels: channels,
@@ -479,12 +477,8 @@ struct LogStreamParser {
             return nil
         }
 
-        if activePipelineID != pipelineID {
-            activePipelineID = pipelineID
-            scheduledNextPipelineID = nil
-        }
+        scheduledNextPipelineID = nil
         lastImmediateEmitTimestamp = logTimestamp ?? Date().timeIntervalSince1970
-        lastEmittedFormat = format
         return format
     }
 
@@ -500,10 +494,8 @@ struct LogStreamParser {
             return nil
         }
 
-        activePipelineID = nextID
         scheduledNextPipelineID = nil
         lastImmediateEmitTimestamp = nowTS
-        lastEmittedFormat = format
         return format
     }
 
