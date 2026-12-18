@@ -31,12 +31,9 @@ Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standar
 ### Design Plans (`plans/`)
 | Document | Scope |
 | :--- | :--- |
+| [Post-v3.8.0 roadmap & handoff](plans/post-v3.8.0/README.md) | Proposed v3.8.1–v3.10.0 phases, validation, open listening and UI studies, and deferred work. Not implementation approval. |
 | [PLAN_V3_8.md](plans/PLAN_V3_8.md) | v3.8.0 lookahead peak limiter, Auto Clip Guard, load-time Center 0° symmetrization, and 5:3 Center Focus upgrade |
 | [PLAN_V3_6.md](plans/PLAN_V3_6.md) | v3.6 gain staging, Signal Monitor, and per-device profiles |
-| [PLAN_V3_X.md](plans/PLAN_V3_X.md) | v3.x iterative DSP polish and transition smoothing |
-| [PLAN_V3.md](plans/PLAN_V3.md) | v3 MIMO BRIR convolver and discrete Atmos 7.1.4 routing |
-| [PLAN_V2.md](plans/PLAN_V2.md) | v2 spatial rendering, surround HRTF, and plugin hosting |
-| [PLAN.md](plans/PLAN.md) | Initial v1 architecture and Core Audio Process Tap design |
 | [PLAN_ATMOS_SILENCE.md](plans/PLAN_ATMOS_SILENCE.md) | Atmos silence/auto-switching diagnostics and resolution |
 
 ## 文档总导航
@@ -44,4 +41,5 @@ Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standar
 - **新手初次上手**：直接阅读 [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md)（或 [English Complete Guide](guides/COMPLETE_USER_GUIDE.md)）。
 - **想为自己的耳机制作精准校准 EQ**：阅读 [耳机校准 EQ AI 制作指南](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md)，有参考耳机时可配合 [Headphone A/B Matcher 使用指南](guides/HEADPHONE_AB_MATCHER_GUIDE.md) 进行双机同步实耳微调。
 - **深入了解声学标准与 BRIR 制作**：查阅 [声学校准与 BRIR 标准](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) 与 [BRIR 制作工程规范](standards/BRIR_PRODUCTION_SPEC.md)。
-- **参与开发与构建**：查阅 [项目开发手册](standards/PROJECT_PLAYBOOK.md) 与 `plans/` 中的历史演进方案。
+- **继续 v3.8.0 后的规划**：先读 [路线图与接力状态](plans/post-v3.8.0/README.md)。听感和 UI 设计仍待研究，未最终确认。
+- **参与开发与构建**：查阅 [项目开发手册](standards/PROJECT_PLAYBOOK.md) 与 [设计方案索引](plans/README.md)。
