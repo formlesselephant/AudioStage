@@ -107,7 +107,8 @@ struct OutputControls {
 
     /// Cap each channel independently; a transient error leaves the takeover check pending.
     @discardableResult
-    func apply(_ control: OutputControl, _ value: Float, ceilingOnly: Bool = false) -> Bool {
+    func apply(_ control: OutputControl, _ value: Float, ceilingOnly: Bool = false,
+               reductionsOnly: Bool = false) -> Bool {
         guard valid, (0...1).contains(value) else { return false }
         if ceilingOnly {
             guard control == .volume else { return false }
@@ -121,7 +122,7 @@ struct OutputControls {
                 verified = false
                 continue
             }
-            if old == value { continue }
+            if old == value || (reductionsOnly && (control == .volume ? old < value : old > value)) { continue }
             guard valid, io.write(id, control, element, value),
                   let actual = io.read(id, control, element), (0...1).contains(actual),
                   actual == value || (control == .volume && actual != old &&
@@ -138,9 +139,12 @@ struct OutputControls {
 /// never copy a stale virtual slider to the DAC, and a volume notification must not unmute it.
 struct VolumeMirror {
     private var last: [OutputControl: Float] = [:]
+    // A failed readback is not proof that the device ignored the write.
+    private var uncertain: Set<OutputControl> = []
 
     @discardableResult mutating func seed(from physical: OutputControls, to virtual: OutputControls) -> Bool {
         last.removeAll()
+        uncertain.removeAll()
         var seededVolume = false
         for control in OutputControl.allCases {
             guard let value = physical.value(control), virtual.apply(control, value),
@@ -153,19 +157,32 @@ struct VolumeMirror {
 
     mutating func changed(_ control: OutputControl, from virtual: OutputControls, to physical: OutputControls,
                           protecting: Bool = false) {
-        guard let value = virtual.value(control), value != last[control] else { return }
+        guard let value = virtual.value(control) else { return }
+        let returningToCache = value == last[control]
+        guard !returningToCache || uncertain.contains(control) else { return }
         if protecting {
             // HAL notifications contain no reliable marker of user intent. Until the
             // first confirmed signal only accept reductions or explicit mute, never boosts.
             guard let current = physical.value(control),
                   control == .volume ? value < current : value == 1 else { return }
             if control == .volume {
-                guard physical.protect(ceiling: min(value, 0.66), previous: [:]) != nil else { return }
+                guard physical.protect(ceiling: min(value, 0.66), previous: [:]) != nil else {
+                    uncertain.insert(control)
+                    return
+                }
+                uncertain.remove(control)
                 last[control] = value
                 return
             }
         }
         guard last[control] != nil else { last[control] = value; return }
-        if physical.apply(control, value) { last[control] = value }
+        // A duplicate notification after a partial write may repair attenuation,
+        // but must never raise a quieter channel or unmute the device.
+        if physical.apply(control, value, reductionsOnly: returningToCache) {
+            last[control] = value
+            uncertain.remove(control)
+        } else {
+            uncertain.insert(control)
+        }
     }
 }

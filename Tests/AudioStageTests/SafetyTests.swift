@@ -236,6 +236,53 @@ struct SafetyTests {
         #expect(dac.writes == 0)
     }
 
+    @Test(arguments: [16, 32, 64, 100, 128])
+    func mirrorReturnsToSeedAfterQuantization(_ steps: Int) throws {
+        let dac = FakeOutput(), slider = FakeOutput()
+        dac.volume = [0: 0.25]; slider.volume = [0: 1]
+        dac.quantize = { ($0 * Float(steps)).rounded() / Float(steps) }
+        var mirror = VolumeMirror()
+        let seeded = mirror.seed(from: dac.controls, to: slider.controls)
+        #expect(seeded)
+        slider.volume[0] = 0.66
+        mirror.changed(.volume, from: slider.controls, to: dac.controls)
+        #expect(try #require(dac.volume[0]) > 0.6)
+        slider.volume[0] = 0.25
+        mirror.changed(.volume, from: slider.controls, to: dac.controls)
+        #expect(dac.volume[0] == 0.25)
+        #expect(dac.writes == 2)
+    }
+
+    @Test func mirrorRecoversAfterFailedReadbackWithoutRaisingOtherChannel() {
+        let dac = FakeOutput(), slider = FakeOutput()
+        dac.volume = [1: 0.25, 2: 0.25]; slider.volume = [0: 0]
+        var mirror = VolumeMirror()
+        let seeded = mirror.seed(from: dac.controls, to: slider.controls)
+        #expect(seeded)
+        dac.quantize = { [weak dac] value in dac?.failRead = true; return value }
+        slider.volume[0] = 0.8
+        mirror.changed(.volume, from: slider.controls, to: dac.controls)
+        #expect(dac.volume[1] == 0.8)
+        dac.quantize = nil; dac.failRead = false; dac.volume[2] = 0.1
+        slider.volume[0] = 0.25
+        mirror.changed(.volume, from: slider.controls, to: dac.controls)
+        #expect(dac.volume == [1: 0.25, 2: 0.1])
+    }
+
+    @Test func mirrorRetriesPartialStereoAttenuation() {
+        let dac = FakeOutput(), slider = FakeOutput()
+        dac.volume = [1: 0.25, 2: 0.25]; slider.volume = [0: 0]
+        var mirror = VolumeMirror()
+        let seeded = mirror.seed(from: dac.controls, to: slider.controls)
+        #expect(seeded)
+        dac.denied = 2
+        slider.volume[0] = 0.8
+        mirror.changed(.volume, from: slider.controls, to: dac.controls)
+        slider.volume[0] = 0.25
+        mirror.changed(.volume, from: slider.controls, to: dac.controls)
+        #expect(dac.volume == [1: 0.25, 2: 0.25])
+    }
+
     @Test func mirrorOnlyPropagatesVerifiedChanges() {
         let dac = FakeOutput(), virtual = FakeOutput()
         dac.muted = 1
