@@ -54,8 +54,8 @@ final class AppController {
     private var isAtmosEQOnlyActive = false
 
     func start() {
-        // Recover cleanly if macOS default output was left on BlackHole 16ch from an unexpected reboot/crash.
-        virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch(preferredUIDs: preferences.enabledDeviceUIDs)
+        // Only recover a route we own. An unclaimed virtual device belongs to the user.
+        virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch()
 
         brirLibrary.ensureDirectoryExists()
         availableBRIRPresets = brirLibrary.scanPresets()
@@ -1395,23 +1395,8 @@ final class AppController {
             cancelStandbyTimer()
             isStandbyActive = false
 
-            let targetPhysical = virtualReceiver.resolveRealPhysicalOutputDevice(
-                preferredUIDs: preferences.enabledDeviceUIDs
-            )
-            if preferences.sourceMode == .atmos714,
-               let targetPhysical,
-               preferences.isDeviceEnabled(targetPhysical.uid)
-            {
-                applyDeviceProfileIfNeeded(for: targetPhysical.uid)
-                systemMonitor?.updateMonitoredOutputDevice(targetPhysical.id)
-                reconnectPipeline()
-                return
-            }
-
-            virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
-            if let restored = virtualReceiver.restorePhysicalOutputFromUnengagedVirtual(
-                preferredUIDs: preferences.enabledDeviceUIDs
-            ) {
+            if let restored = virtualReceiver.restorePhysicalOutputFromUnengagedVirtual() {
+                virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
                 applyDeviceProfileIfNeeded(for: restored.uid)
                 systemMonitor?.updateMonitoredOutputDevice(restored.id)
             }
@@ -1621,7 +1606,7 @@ final class AppController {
     private func handleSystemDidWake() {
         isSystemSleeping = false
         systemMonitor?.start()
-        virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch(preferredUIDs: preferences.enabledDeviceUIDs)
+        virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch()
         let activity = currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
         isStandbyActive = preferences.isAutoStandbyEnabled && !activity.anyTargetOutputting && preferences.sourceMode != .atmos714
         reconnectPipeline()
@@ -1656,7 +1641,7 @@ final class AppController {
     private func releaseVirtualReceiverIfEngaged() {
         guard virtualReceiver.isEngaged else { return }
         virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
-        virtualReceiver.restoreRealOutputIfEngaged(preferredUIDs: preferences.enabledDeviceUIDs)
+        virtualReceiver.restoreRealOutputIfEngaged()
     }
 
     private func currentActivity(
@@ -1853,6 +1838,7 @@ final class AppController {
         // Preserve the Tap, never an active reader of the BRIR/AU being reconfigured below.
         guard pipeline.stopForConfiguration(preserveTap: preserveTapIfPossible && isRunningTarget,
                                             keepBRIRs: isRunningTarget) else {
+            releaseVirtualReceiverIfEngaged()
             refreshUI()
             return
         }
@@ -1899,6 +1885,7 @@ final class AppController {
             waitForSignalOnFadeIn: waitForSignalOnFadeIn
         )
 
+        if case .error = resultingState { releaseVirtualReceiverIfEngaged() }
         if case .runningAtmos714(let physicalOutput, let virtualDevice) = startMode,
            case .running = resultingState
         {

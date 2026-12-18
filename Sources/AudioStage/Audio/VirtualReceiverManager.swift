@@ -92,14 +92,12 @@ final class VirtualReceiverManager {
     }
 
     private let listenerRegistry = ListenerRegistry()
+    private let recovery = RouteRecoveryStore()
     private var mirror = VolumeMirror()
 
     private(set) var isEngaged: Bool = false
     private(set) var savedPhysicalOutputUID: String?
     private(set) var savedPhysicalOutputID: AudioDeviceID = kAudioObjectUnknown
-    /// Remembers the most recently engaged physical output UID across device switches so clicking back
-    /// to `BlackHole 16ch` or reconnecting always recovers the user's intended headphone/DAC first.
-    private(set) var lastEngagedPhysicalOutputUID: String?
     private(set) var engagedVirtualDevice: VirtualReceiverDevice?
 
     deinit {
@@ -175,7 +173,8 @@ final class VirtualReceiverManager {
             return current
         }
 
-        return findFallbackPhysicalOutputDevice(preferredUIDs: preferredUIDs)
+        // A manually selected virtual output is not permission to pick a physical sink.
+        return nil
     }
 
     /// Checks whether the currently engaged physical output device is still connected and alive in Core Audio.
@@ -192,29 +191,16 @@ final class VirtualReceiverManager {
         return false
     }
 
-    /// If macOS default output was left pointing at `BlackHole 16ch` on launch (e.g. power loss),
-    /// automatically restores a real physical output device.
-    func recoverIfStuckOnVirtualDeviceAtLaunch(preferredUIDs: Set<String> = []) {
-        guard !isEngaged,
-              let current = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
-              isVirtualReceiverUID(current.uid),
-              let fallback = findFallbackPhysicalOutputDevice(preferredUIDs: preferredUIDs)
-        else {
-            return
-        }
-        try? CoreAudioHelpers.setDefaultOutputDevice(fallback.id)
+    func recoverIfStuckOnVirtualDeviceAtLaunch() {
+        if !isEngaged { recovery.restore() }
     }
 
-    /// Restores macOS Default Output from an unengaged `BlackHole 16ch` back to the best real physical device.
-    @discardableResult
-    func restorePhysicalOutputFromUnengagedVirtual(preferredUIDs: Set<String> = []) -> OutputDeviceInfo? {
-        guard let fallback = findFallbackPhysicalOutputDevice(preferredUIDs: preferredUIDs) else {
-            return nil
-        }
-        if (try? CoreAudioHelpers.getDefaultOutputDeviceID()) != fallback.id {
-            try? CoreAudioHelpers.setDefaultOutputDevice(fallback.id)
-        }
-        return fallback
+    /// Retry a failed restore only for an existing journal, never an arbitrary fallback.
+    func restorePhysicalOutputFromUnengagedVirtual() -> OutputDeviceInfo? {
+        guard !isEngaged, recovery.restore(),
+              let output = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
+              !isVirtualReceiverUID(output.uid) else { return nil }
+        return output
     }
 
     /// Phase 1 (BEFORE creating/starting the Aggregate Device):
@@ -242,10 +228,6 @@ final class VirtualReceiverManager {
                         to: OutputControls(id: virtualDevice.id, uid: virtualDevice.uid))
         }
 
-        savedPhysicalOutputUID = physicalOutput.uid
-        savedPhysicalOutputID = physicalOutput.id
-        lastEngagedPhysicalOutputUID = physicalOutput.uid
-        engagedVirtualDevice = virtualDevice
     }
 
     /// Phase 2 (RIGHT AFTER `AudioDeviceStart` on the Aggregate Device):
@@ -254,22 +236,27 @@ final class VirtualReceiverManager {
         virtualDevice: VirtualReceiverDevice,
         physicalOutput: OutputDeviceInfo
     ) throws {
+        guard try CoreAudioHelpers.getDeviceUID(virtualDevice.id) == virtualDevice.uid,
+              try CoreAudioHelpers.getDeviceUID(physicalOutput.id) == physicalOutput.uid else {
+            throw CoreAudioError.invalidPropertyData("Output changed during startup")
+        }
+        do {
+            try recovery.activate(physical: physicalOutput.uid, virtual: virtualDevice.uid)
+        } catch {
+            recovery.restore()
+            throw error
+        }
         savedPhysicalOutputUID = physicalOutput.uid
         savedPhysicalOutputID = physicalOutput.id
-        lastEngagedPhysicalOutputUID = physicalOutput.uid
         engagedVirtualDevice = virtualDevice
         isEngaged = true
-
         attachVolumeListeners(to: virtualDevice.id)
-
-        if (try? CoreAudioHelpers.getDefaultOutputDeviceID()) != virtualDevice.id {
-            try CoreAudioHelpers.setDefaultOutputDevice(virtualDevice.id)
-        }
     }
 
     /// Synchronizes `BlackHole 16ch`'s nominal sample rate to match the physical DAC.
     func syncVirtualSampleRate(_ sampleRate: Double) {
-        guard let virtualDevice = engagedVirtualDevice ?? findVirtualReceiverDevice() else { return }
+        guard let virtualDevice = engagedVirtualDevice,
+              (try? CoreAudioHelpers.getDeviceUID(virtualDevice.id)) == virtualDevice.uid else { return }
         if let current = try? CoreAudioHelpers.getNominalSampleRate(virtualDevice.id),
            abs(current - sampleRate) >= 1.0
         {
@@ -278,39 +265,22 @@ final class VirtualReceiverManager {
     }
 
     /// Strictly restores macOS Default Output Device back to the real physical output device.
-    func restoreRealOutputIfEngaged(preferredUIDs: Set<String> = []) {
-        removeVolumeListeners()
-
+    func restoreRealOutputIfEngaged() {
         guard isEngaged else { return }
-
-        var targetID: AudioDeviceID = kAudioObjectUnknown
-        if let uid = savedPhysicalOutputUID, let found = CoreAudioHelpers.findDeviceID(uid: uid) {
-            targetID = found
-        } else if savedPhysicalOutputID != kAudioObjectUnknown, let uid = savedPhysicalOutputUID,
-                  (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) == uid
-        {
-            targetID = savedPhysicalOutputID
-        } else if let fallback = findFallbackPhysicalOutputDevice(preferredUIDs: preferredUIDs) {
-            targetID = fallback.id
-        }
-
-        isEngaged = false
-        savedPhysicalOutputUID = nil
-        savedPhysicalOutputID = kAudioObjectUnknown
-        engagedVirtualDevice = nil
-
-        if targetID != kAudioObjectUnknown,
-           (try? CoreAudioHelpers.getDefaultOutputDeviceID()) != targetID
-        {
-            try? CoreAudioHelpers.setDefaultOutputDevice(targetID)
-        }
+        removeVolumeListeners()
+        recovery.restore()
+        clearEngagement()
     }
 
     /// Clears engaged tracking without forcing a default-device change (used when the user
     /// explicitly switched macOS Default Output to another real physical device in Control Center).
     func disengageWithoutRestoringDefault() {
         removeVolumeListeners()
+        recovery.relinquish()
+        clearEngagement()
+    }
 
+    private func clearEngagement() {
         isEngaged = false
         savedPhysicalOutputUID = nil
         savedPhysicalOutputID = kAudioObjectUnknown
@@ -352,38 +322,4 @@ final class VirtualReceiverManager {
         }
     }
 
-    private func findFallbackPhysicalOutputDevice(preferredUIDs: Set<String> = []) -> OutputDeviceInfo? {
-        var candidates: [OutputDeviceInfo] = []
-        for id in CoreAudioHelpers.getAllDeviceIDs() {
-            let outCh = CoreAudioHelpers.getChannelCount(id, scope: kAudioObjectPropertyScopeOutput)
-            guard outCh >= 2 else { continue }
-            guard let info = try? CoreAudioHelpers.getOutputDeviceInfo(for: id) else { continue }
-            if isVirtualReceiverUID(info.uid) { continue }
-            if info.uid.contains("AudioStage.aggregate") { continue }
-            candidates.append(info)
-        }
-
-        // Priority 1: Last physical output device that ran Atmos 7.1.4.
-        if let lastUID = lastEngagedPhysicalOutputUID,
-           let match = candidates.first(where: { $0.uid == lastUID })
-        {
-            return match
-        }
-        // Priority 2: Any online physical output explicitly marked Enable by the user.
-        if !preferredUIDs.isEmpty,
-           let enabledMatch = candidates.first(where: { preferredUIDs.contains($0.uid) })
-        {
-            return enabledMatch
-        }
-        // Priority 3: Built-in 3.5mm External Headphones if plugged in.
-        if let headphones = candidates.first(where: { $0.uid == "BuiltInHeadphoneOutputDevice" }) {
-            return headphones
-        }
-        // Priority 4: Other external physical output device (USB DAC, etc.).
-        if let external = candidates.first(where: { $0.uid != "BuiltInSpeakerDevice" }) {
-            return external
-        }
-        // Priority 5: Built-in Speakers.
-        return candidates.first(where: { $0.uid == "BuiltInSpeakerDevice" }) ?? candidates.first
-    }
 }
