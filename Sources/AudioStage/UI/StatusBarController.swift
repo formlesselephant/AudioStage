@@ -104,6 +104,7 @@ struct MenuBarViewModel {
     var selectedPluginName: String? = nil
     var availablePluginNames: [String] = []
     var canToggleBypass: Bool = false
+    var canAllowOutputOnce = false
     var canToggleDeviceTakeover: Bool = false
     var canToggleSampleRate: Bool = false
     var canOpenPluginWindow: Bool = false
@@ -217,6 +218,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onToggleExcludeCalls: () -> Void = {}
         var onSelectAtmos714: () -> Void = {}
         var onToggleAppBundleID: (String) -> Void = { _ in }
+        var onAllowOutputOnce: () -> Void = {}
         var onToggleDeviceTakeover: () -> Void = {}
         var onToggleAutoSampleRate: () -> Void = {}
         var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
@@ -245,6 +247,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 268, height: 46))
 
     private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
+    private let allowOnceItem = NSMenuItem(title: "Allow Output Once…", action: #selector(handleAllowOnce), keyEquivalent: "")
     private let deviceTakeoverItem = NSMenuItem(title: "Enable on This Device", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
     private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
 
@@ -312,6 +315,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         privacySettingsItem.isHidden = !newModel.showPrivacySettingsAction
 
+        allowOnceItem.isHidden = !newModel.canAllowOutputOnce
         deviceTakeoverItem.isEnabled = newModel.canToggleDeviceTakeover
         deviceTakeoverItem.state = newModel.isEnabledForDevice ? .on : .off
 
@@ -428,7 +432,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         for item in [
             privacySettingsItem,
-            deviceTakeoverItem,
+            allowOnceItem, deviceTakeoverItem,
             bypassItem,
             openPluginItem,
             signalMonitorItem,
@@ -480,6 +484,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(headerItem)
         menu.addItem(privacySettingsItem)
         menu.addItem(.separator())
+        allowOnceItem.isHidden = true
+        menu.addItem(allowOnceItem)
         menu.addItem(deviceTakeoverItem)
         menu.addItem(bypassItem)
         menu.addItem(.separator())
@@ -986,6 +992,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         guard let bundleID = sender.representedObject as? String else { return }
         actions.onToggleAppBundleID(bundleID)
     }
+
+    @objc private func handleAllowOnce() { actions.onAllowOutputOnce() }
 
     @objc private func handleToggleDeviceTakeover() {
         actions.onToggleDeviceTakeover()

@@ -127,6 +127,28 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
     }
 
+    // 0: authorized. Even: awaiting first signal. Odd: one control-side check pending.
+    // A new attachment invalidates late confirmations, even with an identical device UID.
+    private let volumeTicket = Atomic<UInt64>(0)
+
+    @MainActor func armVolumeCheck(_ ticket: UInt64) {
+        precondition(ticket > 0 && ticket.isMultiple(of: 2))
+        volumeTicket.store(ticket, ordering: .releasing)
+    }
+
+    @MainActor func onFirstSignal(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
+        events.listen(.verifyVolume) { [weak self] in
+            guard let self else { return }
+            let pending = self.volumeTicket.load(ordering: .acquiring)
+            if pending & 1 != 0 { handler(pending & ~1) }
+        }
+    }
+
+    @MainActor func authorizeVolume(_ ticket: UInt64) -> Bool {
+        volumeTicket.compareExchange(expected: ticket | 1, desired: 0, ordering: .acquiringAndReleasing).exchanged
+    }
+
+
     /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
     private let telemetryEnabledFlag = Atomic<Bool>(false)
     private let loudnessMeasureFlag = Atomic<Bool>(false)
@@ -794,8 +816,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
 
         var targetIsMultichannel = false
+        var discreteSignal = false
         if isDiscreteAtmos {
             let hasCh2To11Activity = readDiscrete12Input(from: inBuffers, frameCount: frames)
+            discreteSignal = hasCh2To11Activity
             if hasCh2To11Activity {
                 // 0 ms instant attack whenever any discrete center/LFE/surround/height channel has audio.
                 multichannelHoldRemaining = multichannelHoldFrames
@@ -817,6 +841,29 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             }
         } else {
             readStereoInput(from: inBuffers, frameCount: frames)
+        }
+
+        // Check source activity, not AU noise or a wall-clock timeout. Until confirmed,
+        // discard the whole block and leave the normal master fade at its silent origin.
+        let ticket = volumeTicket.load(ordering: .acquiring)
+        if ticket != 0 {
+            masterProgress = 0
+            if !masterMuted && ticket & 1 == 0 {
+                let l = isDiscreteAtmos ? discreteCh0 : inLeft
+                let r = isDiscreteAtmos ? discreteCh1 : inRight
+                var signal = discreteSignal
+                if !signal {
+                    for i in 0..<frames where abs(l[i]) > Self.signalDetectThreshold || abs(r[i]) > Self.signalDetectThreshold {
+                        signal = true
+                        break
+                    }
+                }
+                if signal && volumeTicket.compareExchange(expected: ticket, desired: ticket | 1, ordering: .acquiringAndReleasing).exchanged {
+                    events.post(.verifyVolume)
+                }
+            }
+            zeroOutputBuffers(outBuffers)
+            return noErr
         }
 
         let targetWet: Float = bypassedFlag.load(ordering: .relaxed) ? 0.0 : 1.0
@@ -1231,6 +1278,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             renderedRight = UnsafePointer(outRight)
         }
 
+        // A device change may have armed protection while this block was being rendered.
+        if volumeTicket.load(ordering: .acquiring) != 0 {
+            masterProgress = 0
+            zeroOutputBuffers(outBuffers)
+            return noErr
+        }
         writeStereoOutput(
             left: renderedLeft,
             right: renderedRight,

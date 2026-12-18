@@ -5,6 +5,9 @@ import Foundation
 @MainActor
 final class AudioSystemMonitor {
     struct Callbacks {
+        var onPhysicalDefaultObserved: (OutputDeviceInfo) -> Void = { _ in }
+        var onPhysicalRemovalObserved: () -> Void = {}
+        var onJackReconnected: (OutputDeviceInfo) -> Void = { _ in }
         var onDefaultOutputDeviceChanged: () -> Void = {}
         var onDeviceListChanged: () -> Void = {}
         var onOutputSampleRateChanged: () -> Void = {}
@@ -26,6 +29,7 @@ final class AudioSystemMonitor {
     private var processListListenerBlock: AudioObjectPropertyListenerBlock?
     private var serviceRestartedListenerBlock: AudioObjectPropertyListenerBlock?
     private var sampleRateListenerBlock: AudioObjectPropertyListenerBlock?
+    private var jackListenerBlock: AudioObjectPropertyListenerBlock?
     private var deviceAliveListenerBlock: AudioObjectPropertyListenerBlock?
     private var processRunningListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private var monitoredOutputDeviceID: AudioDeviceID = kAudioObjectUnknown
@@ -55,6 +59,9 @@ final class AudioSystemMonitor {
         )
         let defaultBlock = Self.makeListenerBlock { [weak self] in
             Task { @MainActor [weak self] in
+                if let output = try? CoreAudioHelpers.getDefaultOutputDeviceInfo() {
+                    self?.callbacks.onPhysicalDefaultObserved(output)
+                }
                 self?.scheduleDefaultOutputChange()
             }
         }
@@ -68,8 +75,16 @@ final class AudioSystemMonitor {
             mElement: kAudioObjectPropertyElementMain
         )
         let deviceListBlock = Self.makeListenerBlock { [weak self] in
+            // Snapshot before debounce: a USB endpoint can disappear and return with
+            // the same ID by the time normal routing work runs. Ignore aggregate churn.
+            let ids = CoreAudioHelpers.getAllDeviceIDs()
             Task { @MainActor [weak self] in
-                self?.scheduleDeviceListChange()
+                guard let self else { return }
+                let monitored = self.monitoredOutputDeviceID
+                if monitored != kAudioObjectUnknown, !ids.isEmpty, !ids.contains(monitored) {
+                    self.callbacks.onPhysicalRemovalObserved()
+                }
+                self.scheduleDeviceListChange()
             }
         }
         if AudioObjectAddPropertyListenerBlock(systemID, &deviceListAddr, listenerQueue, deviceListBlock) == noErr {
@@ -285,15 +300,39 @@ final class AudioSystemMonitor {
         )
         let aliveBlock = Self.makeListenerBlock { [weak self] in
             let alive = Self.isDeviceAlive(deviceID)
-            guard !alive else { return }
             Task { @MainActor [weak self] in
-                self?.callbacks.onMonitoredDeviceDisconnected()
+                guard let self, self.monitoredOutputDeviceID == deviceID else { return }
+                if alive, let device = try? CoreAudioHelpers.getOutputDeviceInfo(for: deviceID) {
+                    self.callbacks.onJackReconnected(device)
+                } else {
+                    self.callbacks.onMonitoredDeviceDisconnected()
+                }
             }
         }
         if AudioObjectAddPropertyListenerBlock(deviceID, &aliveAddr, listenerQueue, aliveBlock) == noErr {
             deviceAliveListenerBlock = aliveBlock
         }
 
+        var jack = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyJackIsConnected,
+                                              mScope: kAudioObjectPropertyScopeOutput, mElement: 0)
+        let jackBlock = Self.makeListenerBlock { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.monitoredOutputDeviceID == deviceID else { return }
+                var property = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyJackIsConnected,
+                                                          mScope: kAudioObjectPropertyScopeOutput, mElement: 0)
+                var connected: UInt32 = 0, size: UInt32 = 4
+                if AudioObjectGetPropertyData(deviceID, &property, 0, nil, &size, &connected) == noErr,
+                   connected == 1, let output = try? CoreAudioHelpers.getOutputDeviceInfo(for: deviceID) {
+                    self.callbacks.onJackReconnected(output)
+                } else {
+                    self.callbacks.onPhysicalRemovalObserved()
+                }
+            }
+        }
+        if AudioObjectHasProperty(deviceID, &jack),
+           AudioObjectAddPropertyListenerBlock(deviceID, &jack, listenerQueue, jackBlock) == noErr {
+            jackListenerBlock = jackBlock
+        }
         monitoredOutputDeviceID = deviceID
     }
 
@@ -314,6 +353,12 @@ final class AudioSystemMonitor {
             sampleRateListenerBlock = nil
         }
 
+        if let block = jackListenerBlock {
+            var jack = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyJackIsConnected,
+                                                 mScope: kAudioObjectPropertyScopeOutput, mElement: 0)
+            _ = AudioObjectRemovePropertyListenerBlock(monitoredOutputDeviceID, &jack, listenerQueue, block)
+            jackListenerBlock = nil
+        }
         if let block = deviceAliveListenerBlock {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyDeviceIsAlive,

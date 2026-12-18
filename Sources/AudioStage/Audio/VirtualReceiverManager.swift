@@ -94,6 +94,39 @@ final class VirtualReceiverManager {
     private let listenerRegistry = ListenerRegistry()
     private let recovery = RouteRecoveryStore()
     private var mirror = VolumeMirror()
+    private var listenerGeneration: UInt64 = 0
+    private var awaitingPhysicalCheck = true
+
+    func beginPhysicalSession() {
+        awaitingPhysicalCheck = true
+        removeVolumeListeners()
+        mirror = VolumeMirror()
+    }
+
+    func matchesRoute(_ physical: OutputControls) -> Bool {
+        guard (try? CoreAudioHelpers.getDeviceUID(physical.id)) == physical.uid,
+              let current = try? CoreAudioHelpers.getDefaultOutputDeviceID() else { return false }
+        if !isEngaged { return current == physical.id }
+        guard let virtual = engagedVirtualDevice, current == virtual.id,
+              (try? CoreAudioHelpers.getDeviceUID(current)) == virtual.uid else { return false }
+        return savedPhysicalOutputUID == physical.uid && savedPhysicalOutputID == physical.id
+    }
+
+    /// Re-seed from the verified physical endpoint, not a previous virtual slider.
+    func finishPhysicalCheck(_ physical: OutputControls) -> Bool {
+        if isEngaged {
+            guard let virtual = engagedVirtualDevice, savedPhysicalOutputUID == physical.uid,
+                  savedPhysicalOutputID == physical.id,
+                  (try? CoreAudioHelpers.getDefaultOutputDeviceID()) == virtual.id else { return false }
+            removeVolumeListeners()
+            let seeded = mirror.seed(from: physical, to: OutputControls(id: virtual.id, uid: virtual.uid))
+            attachVolumeListeners(to: virtual.id)
+            guard seeded else { return false }
+        }
+        return true
+    }
+
+    func enableVerifiedMirror() { awaitingPhysicalCheck = false }
 
     private(set) var isEngaged: Bool = false
     private(set) var savedPhysicalOutputUID: String?
@@ -207,6 +240,7 @@ final class VirtualReceiverManager {
     /// Configures `BlackHole 16ch` for Apple Atmos 7.1.4 (12ch) at `sampleRate`, seeds its slider
     /// from the physical device without adding a second gain stage.
     func prepareVirtualDeviceBeforeAggregate(
+        canSeed: Bool,
         virtualDevice: VirtualReceiverDevice,
         physicalOutput: OutputDeviceInfo,
         sampleRate: Double
@@ -223,9 +257,12 @@ final class VirtualReceiverManager {
             try? CoreAudioHelpers.setNominalSampleRate(sampleRate, on: virtualDevice.id)
         }
 
-        if !isEngaged || savedPhysicalOutputUID != physicalOutput.uid || engagedVirtualDevice?.id != virtualDevice.id {
-            mirror.seed(from: OutputControls(id: physicalOutput.id, uid: physicalOutput.uid),
-                        to: OutputControls(id: virtualDevice.id, uid: virtualDevice.uid))
+        if awaitingPhysicalCheck || !isEngaged || savedPhysicalOutputUID != physicalOutput.uid || engagedVirtualDevice?.id != virtualDevice.id {
+            removeVolumeListeners()
+            if canSeed {
+                mirror.seed(from: OutputControls(id: physicalOutput.id, uid: physicalOutput.uid),
+                            to: OutputControls(id: virtualDevice.id, uid: virtualDevice.uid))
+            }
         }
 
     }
@@ -289,34 +326,34 @@ final class VirtualReceiverManager {
 
     // MARK: - Live Volume & Mute Mirroring
 
-    private func handleVirtualChange(_ control: OutputControl, deviceID: AudioDeviceID) {
-        guard isEngaged, let virtual = engagedVirtualDevice, virtual.id == deviceID,
+    private func handleVirtualChange(_ control: OutputControl, deviceID: AudioDeviceID, generation: UInt64) {
+        guard generation == listenerGeneration, isEngaged, let virtual = engagedVirtualDevice, virtual.id == deviceID,
               listenerRegistry.monitoredDeviceID == deviceID, let uid = savedPhysicalOutputUID else { return }
-        if (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) != uid {
-            guard let resolved = CoreAudioHelpers.findDeviceID(uid: uid) else { return }
-            savedPhysicalOutputID = resolved
-        }
-        mirror.changed(control, from: OutputControls(id: deviceID, uid: virtual.uid),
-                       to: OutputControls(id: savedPhysicalOutputID, uid: uid))
+        guard (try? CoreAudioHelpers.getDefaultOutputDeviceID()) == deviceID,
+              (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) == uid else { return }
+        let source = OutputControls(id: deviceID, uid: virtual.uid)
+        let destination = OutputControls(id: savedPhysicalOutputID, uid: uid)
+        mirror.changed(control, from: source, to: destination, protecting: awaitingPhysicalCheck)
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {
-        let block = Self.makeNonisolatedVolumeBlock(owner: self, deviceID: virtualID)
+        let block = Self.makeNonisolatedVolumeBlock(owner: self, deviceID: virtualID, generation: listenerGeneration)
         listenerRegistry.attach(to: virtualID, block: block)
     }
 
     private func removeVolumeListeners() {
+        listenerGeneration &+= 1
         listenerRegistry.removeAll()
     }
 
     private nonisolated static func makeNonisolatedVolumeBlock(
-        owner: VirtualReceiverManager, deviceID: AudioDeviceID
+        owner: VirtualReceiverManager, deviceID: AudioDeviceID, generation: UInt64
     ) -> AudioObjectPropertyListenerBlock {
         { [weak owner] count, addresses in
             let changed = UnsafeBufferPointer(start: addresses, count: Int(count))
             for control in OutputControl.allCases where changed.contains(where: { $0.mSelector == control.selector }) {
                 Task { @MainActor in
-                    owner?.handleVirtualChange(control, deviceID: deviceID)
+                    owner?.handleVirtualChange(control, deviceID: deviceID, generation: generation)
                 }
             }
         }

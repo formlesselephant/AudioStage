@@ -91,6 +91,12 @@ final class AudioPipelineCoordinator {
         }
     }
 
+    func armVolumeCheck(_ ticket: UInt64) { renderEngine.armVolumeCheck(ticket) }
+    func onFirstSignal(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
+        renderEngine.onFirstSignal(handler)
+    }
+    func authorizeVolume(_ ticket: UInt64) -> Bool { renderEngine.authorizeVolume(ticket) }
+
     func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
         renderEngine.setOnLiveMultichannelChanged(handler)
     }

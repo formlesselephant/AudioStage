@@ -40,6 +40,9 @@ final class AppController {
     private var brirBatchSwapTask: Task<Void, Never>?
     private let routes = RouteTransactions()
     private var pendingDeviceCheck = false
+    private var volumeCheckTask: Task<Void, Never>?
+    private var blockedVolumeTicket: UInt64?
+    private var volumeAlert: NSAlert?
     private var standbyTimerTask: Task<Void, Never>?
     private var loudnessMatchTask: Task<Void, Never>?
     private var isMatchingDryLevel = false
@@ -111,6 +114,7 @@ final class AppController {
             self?.refreshUI()
         }
 
+        pipeline.onFirstSignal { [weak self] ticket in self?.confirmFirstSignal(ticket) }
         pipeline.setOnLiveMultichannelChanged { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshUI()
@@ -180,6 +184,7 @@ final class AppController {
                 onToggleAppBundleID: { [weak self] bundleID in
                     self?.toggleSelectedApp(bundleID)
                 },
+                onAllowOutputOnce: { [weak self] in self?.showVolumeWarning() },
                 onToggleDeviceTakeover: { [weak self] in
                     self?.toggleDeviceTakeover()
                 },
@@ -233,6 +238,16 @@ final class AppController {
 
         systemMonitor = AudioSystemMonitor(
             callbacks: .init(
+                onPhysicalDefaultObserved: { [weak self] device in
+                    guard let self, !self.isSystemSleeping, !self.virtualReceiver.isVirtualReceiverUID(device.uid) else { return }
+                    self.prepareVolumeSession(device)
+                },
+                onPhysicalRemovalObserved: { [weak self] in self?.invalidateVolumeSession() },
+                onJackReconnected: { [weak self] device in
+                    guard let self, !self.isSystemSleeping, self.preferences.isDeviceEnabled(device.uid) else { return }
+                    self.invalidateVolumeSession()
+                    self.prepareVolumeSession(device)
+                },
                 onDefaultOutputDeviceChanged: { [weak self] in
                     self?.handleDefaultOutputDeviceChanged()
                 },
@@ -274,7 +289,7 @@ final class AppController {
         pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
 
         if let initialDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs) {
-            applySafeInitialVolumeIfNewDevice(initialDevice)
+            prepareVolumeSession(initialDevice)
             applyDeviceProfileIfNeeded(for: initialDevice.uid)
         }
 
@@ -465,15 +480,61 @@ final class AppController {
 
     // MARK: - Per-Device Profile Persistence
 
-    /// First takeover is a ceiling, never an instruction to raise a quiet device.
-    private func applySafeInitialVolumeIfNewDevice(_ device: OutputDeviceInfo) {
-        guard !device.uid.isEmpty,
-              !virtualReceiver.isVirtualReceiverUID(device.uid),
-              !device.uid.contains("AudioStage.aggregate")
-        else {
+    private func invalidateVolumeSession() {
+        volumeCheckTask?.cancel()
+        volumeCheckTask = nil
+        blockedVolumeTicket = nil
+        if let alert = volumeAlert, NSApp.modalWindow === alert.window { NSApp.abortModal() }
+        preferences.endVolumeSession()
+        pipeline.armVolumeCheck(preferences.volumeSession)
+        virtualReceiver.beginPhysicalSession()
+    }
+
+    private func prepareVolumeSession(_ device: OutputDeviceInfo) {
+        guard !device.uid.isEmpty, !virtualReceiver.isVirtualReceiverUID(device.uid),
+              !device.uid.contains("AudioStage.aggregate") else { return }
+        let controls = OutputControls(id: device.id, uid: device.uid)
+        guard preferences.isDeviceEnabled(device.uid) else {
+            invalidateVolumeSession()
             return
         }
-        preferences.checkFirstTakeover(OutputControls(id: device.id, uid: device.uid))
+        let newSession = !preferences.ownsVolumeSession(controls)
+        if newSession { invalidateVolumeSession() }
+        preferences.checkFirstTakeover(controls)
+        if newSession || (preferences.needsFirstSignalCheck && !pipeline.isIOProcRunning && blockedVolumeTicket == nil) {
+            pipeline.armVolumeCheck(preferences.volumeSession)
+        }
+    }
+
+    private func confirmFirstSignal(_ ticket: UInt64) {
+        guard ticket == preferences.volumeSession, preferences.needsFirstSignalCheck else { return }
+        volumeCheckTask?.cancel()
+        volumeCheckTask = Task { @MainActor [weak self] in
+            // Bounded retries for asynchronous device readback; no timeout authorizes output.
+            for attempt in 0..<3 {
+                if attempt != 0 { try? await Task.sleep(for: .milliseconds(20)) }
+                guard let self, !Task.isCancelled, !self.isSystemSleeping,
+                      ticket == self.preferences.volumeSession, self.pipeline.isIOProcRunning,
+                      let device = self.pipeline.currentOutputDevice else { return }
+                let controls = OutputControls(id: device.id, uid: device.uid)
+                guard self.preferences.ownsVolumeSession(controls) else { return }
+                guard self.virtualReceiver.matchesRoute(controls),
+                      self.preferences.verifyVolume(controls, session: ticket),
+                      self.virtualReceiver.finishPhysicalCheck(controls),
+                      self.preferences.verifyVolume(controls, session: ticket),
+                      self.virtualReceiver.matchesRoute(controls) else { continue }
+                if self.pipeline.authorizeVolume(ticket) {
+                    self.virtualReceiver.enableVerifiedMirror()
+                    self.preferences.finishVolumeSessionCheck(ticket)
+                }
+                return
+            }
+            guard let self, !Task.isCancelled, ticket == self.preferences.volumeSession else { return }
+            // Keep the muting Tap alive. Tearing it down can expose native playback.
+            self.blockedVolumeTicket = ticket
+            self.refreshUI()
+            self.showVolumeWarning()
+        }
     }
 
     private func currentSelectedPluginIDForProfile() -> String? {
@@ -951,11 +1012,38 @@ final class AppController {
         scheduleSmoothSourceTransition(restoreVirtualFirst: wasAtmos714)
     }
 
+    private func showVolumeWarning() {
+        guard volumeAlert == nil, let ticket = blockedVolumeTicket,
+              ticket == preferences.volumeSession, let device = pipeline.currentOutputDevice,
+              pipeline.isIOProcRunning, !isSystemSleeping else { return }
+        let controls = OutputControls(id: device.id, uid: device.uid)
+        guard preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls) else { return }
+        let alert = NSAlert()
+        volumeAlert = alert
+        defer { volumeAlert = nil }
+        alert.alertStyle = .critical
+        alert.messageText = "Output muted: volume not verified"
+        alert.informativeText = "\(device.name) may play at full volume. Remove headphones and turn down the hardware volume before continuing. Allowing output skips verification for this connection only."
+        alert.addButton(withTitle: "Keep Muted").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Allow Output Once").keyEquivalent = ""
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn,
+              blockedVolumeTicket == ticket, preferences.volumeSession == ticket,
+              !isSystemSleeping, pipeline.isIOProcRunning,
+              pipeline.currentOutputDevice?.id == device.id, pipeline.currentOutputDevice?.uid == device.uid,
+              preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls),
+              pipeline.authorizeVolume(ticket) else { return }
+        // This is not a verified hardware level. Do not enable upward mirroring or persist consent.
+        preferences.finishVolumeSessionCheck(ticket, explicitlyAllowed: true)
+        blockedVolumeTicket = nil
+        refreshUI()
+    }
+
     private func toggleDeviceTakeover() {
         guard let device = currentRealOutputDeviceOrFetch() else { return }
         let nowEnabled = !preferences.isDeviceEnabled(device.uid)
         preferences.setDeviceEnabled(nowEnabled, for: device.uid)
-        if nowEnabled { applySafeInitialVolumeIfNewDevice(device) }
+        if nowEnabled { prepareVolumeSession(device) } else { invalidateVolumeSession() }
         if !nowEnabled {
             pluginManager.saveCurrentStateNow()
             pluginManager.setActiveDeviceUID(nil)
@@ -1428,7 +1516,7 @@ final class AppController {
             virtualReceiver.disengageWithoutRestoringDefault()
         }
 
-        applySafeInitialVolumeIfNewDevice(sysDefault)
+        prepareVolumeSession(sysDefault)
         systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
 
         if !preferences.isDeviceEnabled(sysDefault.uid) {
@@ -1443,7 +1531,7 @@ final class AppController {
         }
 
         if let current = pipeline.currentOutputDevice,
-           current.uid == sysDefault.uid,
+           current.id == sysDefault.id, current.uid == sysDefault.uid,
            abs(current.sampleRate - sysDefault.sampleRate) < 0.5,
            preferences.sourceMode != .atmos714
         {
@@ -1486,6 +1574,13 @@ final class AppController {
         guard !isSystemSleeping else { return }
         guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
 
+        if preferences.needsFirstSignalCheck, let current = pipeline.currentOutputDevice,
+           preferences.isDeviceEnabled(current.uid),
+           !preferences.ownsVolumeSession(OutputControls(id: current.id, uid: current.uid)),
+           (try? CoreAudioHelpers.getDeviceUID(current.id)) == current.uid,
+           virtualReceiver.matchesRoute(OutputControls(id: current.id, uid: current.uid)) {
+            prepareVolumeSession(current)
+        }
         if virtualReceiver.isEngaged && !virtualReceiver.isEngagedPhysicalOutputStillPresent() {
             handleMonitoredDeviceDisconnected()
             return
@@ -1602,6 +1697,7 @@ final class AppController {
 
     private func handleSystemWillSleep() {
         isSystemSleeping = true
+        invalidateVolumeSession()
         cancelAllBackgroundTasks()
 
         streamObserver.stop()
@@ -1612,6 +1708,7 @@ final class AppController {
     }
 
     private func handleSystemDidWake() {
+        invalidateVolumeSession()
         isSystemSleeping = false
         systemMonitor?.start()
         virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch()
@@ -1626,6 +1723,7 @@ final class AppController {
 
     private func handleAudioServiceRestarted() {
         guard !isSystemSleeping else { return }
+        invalidateVolumeSession()
         cancelAllBackgroundTasks()
         releaseVirtualReceiverIfEngaged()
         pipeline.stop()
@@ -1635,6 +1733,7 @@ final class AppController {
     }
 
     private func handleMonitoredDeviceDisconnected() {
+        invalidateVolumeSession()
         guard !isSystemSleeping else { return }
         routes.invalidate()
         switchingTicket = nil
@@ -1813,7 +1912,7 @@ final class AppController {
 
         let realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         if let realDevice {
-            applySafeInitialVolumeIfNewDevice(realDevice)
+            prepareVolumeSession(realDevice)
             applyDeviceProfileIfNeeded(for: realDevice.uid)
             systemMonitor?.updateMonitoredOutputDevice(realDevice.id)
         }
@@ -1872,9 +1971,16 @@ final class AppController {
             }
         }
 
+        // A retiring callback can consume the incoming ticket before the new route exists.
+        // Re-arm only while stopped; ordinary rate changes never reset an authorized session.
+        if isRunningTarget && preferences.needsFirstSignalCheck && blockedVolumeTicket == nil {
+            volumeCheckTask?.cancel()
+            pipeline.armVolumeCheck(preferences.volumeSession)
+        }
         if case .runningAtmos714(let physicalOutput, let virtualDevice) = startMode {
             do {
                 try virtualReceiver.prepareVirtualDeviceBeforeAggregate(
+                    canSeed: preferences.hasVerifiedLevels,
                     virtualDevice: virtualDevice,
                     physicalOutput: physicalOutput,
                     sampleRate: physicalOutput.sampleRate
@@ -1918,6 +2024,8 @@ final class AppController {
     }
 
     private func cancelAllBackgroundTasks() {
+        volumeCheckTask?.cancel()
+        volumeCheckTask = nil
         activeLoadTask?.cancel()
         activeLoadTask = nil
         musicBRIRSwapTask?.cancel()
@@ -2149,6 +2257,12 @@ final class AppController {
             model.canOpenPluginWindow = (pluginManager.selectedDescriptor != nil)
         }
 
+        model.canAllowOutputOnce = blockedVolumeTicket != nil && pipeline.isIOProcRunning
+        if model.canAllowOutputOnce {
+            model.visualState = .error
+            model.statusSummary = "Muted: Output Volume Not Verified"
+            model.canToggleBypass = false
+        }
         statusBarController?.apply(model, rebuildSubmenus: shouldRebuild)
     }
 

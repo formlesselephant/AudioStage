@@ -161,7 +161,14 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
 final class PreferencesStore {
     static let outputGainRange: ClosedRange<Float> = -12.0...12.0
     static let outputGainMenuPresets: [Float] = [6.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -6.0]
-    static let safeNewDeviceVolumeScalar: Float32 = 0.42
+    private let initializationCeiling: Float
+    // Volatile only: a persisted UID cannot authorize a new physical attachment.
+    private var protectedUID: String?
+    private var protectedID: UInt32?
+    private var verifiedLevels: [UInt32: Float] = [:]
+    var hasVerifiedLevels: Bool { !verifiedLevels.isEmpty }
+    private(set) var volumeSession: UInt64 = 2
+    private(set) var needsFirstSignalCheck = true
 
     private let defaults: UserDefaults
 
@@ -189,7 +196,9 @@ final class PreferencesStore {
     private let autoClipGuardKey = "AudioStage.autoClipGuardEnabled"
     private let deviceProfilesKey = "AudioStage.deviceProfilesV2"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, initializationCeiling: Float = 0.66) {
+        precondition((0...0.66).contains(initializationCeiling))
+        self.initializationCeiling = initializationCeiling
         self.defaults = defaults
     }
 
@@ -216,6 +225,7 @@ final class PreferencesStore {
             set.insert(deviceUID)
         } else {
             set.remove(deviceUID)
+            if protectedUID == deviceUID { endVolumeSession() }
         }
         enabledDeviceUIDs = set
     }
@@ -226,7 +236,7 @@ final class PreferencesStore {
             if let saved = defaults.stringArray(forKey: knownDevicesKey) {
                 return Set(saved)
             }
-            // Seed existing enabled/profiled devices on first migration so they keep their current volume.
+            // Historical profile metadata only, never a playback authorization.
             let seeded = enabledDeviceUIDs.union(allDeviceProfiles().keys)
             // An empty snapshot is meaningful: never seed from a later, unverified takeover.
             defaults.set(Array(seeded).sorted(), forKey: knownDevicesKey)
@@ -241,10 +251,40 @@ final class PreferencesStore {
         knownDeviceUIDs.contains(deviceUID)
     }
 
-    func checkFirstTakeover(_ controls: OutputControls) {
-        guard isDeviceEnabled(controls.uid), !isDeviceKnown(controls.uid),
-              controls.apply(.volume, Self.safeNewDeviceVolumeScalar, ceilingOnly: true) else { return }
-        markDeviceKnown(controls.uid)
+    func endVolumeSession() {
+        protectedUID = nil
+        protectedID = nil
+        verifiedLevels.removeAll()
+        volumeSession &+= 2
+        needsFirstSignalCheck = true
+    }
+
+    func ownsVolumeSession(_ controls: OutputControls) -> Bool {
+        protectedID == controls.id && protectedUID == controls.uid && isDeviceEnabled(controls.uid)
+    }
+
+    @discardableResult func checkFirstTakeover(_ controls: OutputControls) -> Bool {
+        guard isDeviceEnabled(controls.uid) else { return false }
+        if !ownsVolumeSession(controls) {
+            endVolumeSession()
+            protectedUID = controls.uid
+            protectedID = controls.id
+        }
+        guard needsFirstSignalCheck, verifiedLevels.isEmpty else { return true }
+        return verifyVolume(controls, session: volumeSession)
+    }
+
+    func verifyVolume(_ controls: OutputControls, session: UInt64) -> Bool {
+        guard session == volumeSession, ownsVolumeSession(controls), needsFirstSignalCheck,
+              let levels = controls.protect(ceiling: initializationCeiling, previous: verifiedLevels) else { return false }
+        verifiedLevels = levels
+        if !isDeviceKnown(controls.uid) { markDeviceKnown(controls.uid) }
+        return true
+    }
+
+    func finishVolumeSessionCheck(_ session: UInt64, explicitlyAllowed: Bool = false) {
+        guard session == volumeSession, explicitlyAllowed || !verifiedLevels.isEmpty else { return }
+        needsFirstSignalCheck = false
     }
 
     func markDeviceKnown(_ deviceUID: String) {

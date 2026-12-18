@@ -79,6 +79,36 @@ struct InputLayoutTests {
         #expect(recovered == 1 && !hal.registered && hal.currentTarget == nil)
     }
 
+    @MainActor @Test func firstSignalCannotPassOnTimeoutOrStaleConsent() {
+        let rt = RealtimeRenderEngine()
+        rt.isActive = true
+        rt.isBypassed = true
+        rt.prepareForFadeIn(waitForSignal: true)
+        let samples = UnsafeMutablePointer<Float>.allocate(capacity: 1024)
+        samples.initialize(repeating: 0, count: 1024)
+        defer { samples.deallocate() }
+        var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 2048, mData: samples))
+        var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 2048, mData: samples + 512))
+        var time = AudioTimeStamp()
+        func render() -> Float {
+            (samples + 512).update(repeating: 0.9, count: 512)
+            _ = rt.processIO(inNow: &time, inInputData: &input, outOutputData: &output)
+            return UnsafeBufferPointer(start: samples + 512, count: 512).map { abs($0) }.max()!
+        }
+        rt.armVolumeCheck(2)
+        for _ in 0..<400 { #expect(render() == 0) }
+        #expect(!rt.authorizeVolume(2))
+        samples.update(repeating: 0.1, count: 512)
+        for _ in 0..<400 { #expect(render() == 0) }
+        rt.armVolumeCheck(4)
+        #expect(!rt.authorizeVolume(2))
+        #expect(render() == 0)
+        #expect(rt.authorizeVolume(4))
+        #expect(!rt.authorizeVolume(4))
+        for _ in 0..<30 { _ = render() }
+        #expect(render() > 0.09)
+    }
+
     @Test func unequalPlanarOutputNeverWritesPastDeclaredLength() {
         let rt = RealtimeRenderEngine()
         rt.isActive = true

@@ -46,12 +46,14 @@ struct SafetyTests {
         var denied: UInt32?
         var failRead = false
         var ignoreWrites = false
+        var quantize: ((Float) -> Float)?
         var writes = 0
         var controls: OutputControls { OutputControls(id: 1, uid: "dac", io: self) }
         func uid(_ device: AudioDeviceID) -> String? { identity }
         func has(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool {
             control == .volume ? volume[element] != nil : (element == 0 && muted != nil)
         }
+        func writable(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool { denied != element }
         func read(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Float? {
             if failRead { return nil }
             return control == .volume ? volume[element] : muted
@@ -60,7 +62,7 @@ struct SafetyTests {
             guard denied != element else { return false }
             writes += 1
             if !ignoreWrites {
-                if control == .volume { volume[element] = value } else { muted = value }
+                if control == .volume { volume[element] = quantize?(value) ?? value } else { muted = value }
             }
             return true
         }
@@ -81,7 +83,8 @@ struct SafetyTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = PreferencesStore(defaults: defaults)
+        // Preserve the original stricter 42% regression as a non-default policy.
+        let store = PreferencesStore(defaults: defaults, initializationCeiling: 0.42)
         let dac = FakeOutput()
         dac.volume = [1: 0.1, 2: 1]
         store.checkFirstTakeover(dac.controls)
@@ -106,6 +109,131 @@ struct SafetyTests {
         dac.volume[2] = 0.8
         store.checkFirstTakeover(dac.controls)
         #expect(dac.volume[2] == 0.8)
+    }
+
+    @MainActor @Test func knownHeadphonesReattachedWhileIdle() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PreferencesStore(defaults: defaults)
+        store.setDeviceEnabled(true, for: "dac")
+        store.markDeviceKnown("dac")
+        let dac = FakeOutput()
+        dac.volume = [0: 1]
+        dac.muted = 1
+        store.checkFirstTakeover(dac.controls)
+        #expect(dac.volume[0] == 0.66)
+        #expect(dac.muted == 1)
+    }
+
+    @MainActor @Test func firstSignalCatchesDelayedRestoreButSameSessionHonorsLaterRequests() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PreferencesStore(defaults: defaults)
+        let dac = FakeOutput()
+        store.setDeviceEnabled(true, for: "dac")
+        dac.volume = [0: 0.625]
+        #expect(store.checkFirstTakeover(dac.controls))
+        #expect(dac.writes == 0)
+        let ticket = store.volumeSession
+        dac.volume[0] = 1
+        dac.ignoreWrites = true
+        #expect(!store.verifyVolume(dac.controls, session: ticket))
+        dac.ignoreWrites = false
+        #expect(store.verifyVolume(dac.controls, session: ticket))
+        #expect(dac.volume[0] == 0.66)
+        store.finishVolumeSessionCheck(ticket)
+        dac.volume[0] = 0.8
+        #expect(store.checkFirstTakeover(dac.controls))
+        #expect(dac.volume[0] == 0.8)
+        store.endVolumeSession()
+        #expect(store.checkFirstTakeover(dac.controls))
+        #expect(dac.volume[0] == 0.66)
+        store.finishVolumeSessionCheck(ticket)
+        #expect(store.needsFirstSignalCheck)
+        #expect(!store.verifyVolume(dac.controls, session: ticket))
+    }
+
+    @Test func quantizationNeedsRealAttenuation() {
+        let dac = FakeOutput()
+        dac.volume = [1: 0.125, 2: 1]
+        dac.quantize = { _ in 0.671875 }
+        #expect(dac.controls.apply(.volume, 0.66, ceilingOnly: true))
+        #expect(dac.volume == [1: 0.125, 2: 0.671875])
+        dac.ignoreWrites = true
+        #expect(!dac.controls.apply(.volume, 0.66, ceilingOnly: true))
+        dac.ignoreWrites = false
+        dac.quantize = { _ in 0.69 }
+        dac.volume[2] = 1
+        #expect(!dac.controls.apply(.volume, 0.66, ceilingOnly: true))
+    }
+
+    @Test(arguments: [Float(0), 0.05, 0.20, 0.42, 0.625, 0.66, 0.67, 0.70, 1])
+    func connectionCeiling(_ old: Float) {
+        let dac = FakeOutput()
+        dac.volume = [0: old]
+        dac.muted = 1
+        #expect(dac.controls.protect(ceiling: 0.66, previous: [:]) == [0: min(0.66, old)])
+        #expect(dac.writes == (old > 0.66 ? 1 : 0))
+        #expect(dac.muted == 1)
+    }
+
+    @Test func simulatedHardwareSteps() throws {
+        for steps: Float in [64, 128] {
+            for rule: FloatingPointRoundingRule in [.up, .down] {
+                for exponent: Float in [1, 2] {
+                    let dac = FakeOutput()
+                    dac.volume = [0: 1]
+                    dac.quantize = { pow((pow($0, exponent) * steps).rounded(rule) / steps, 1 / exponent) }
+                    let result = try #require(dac.controls.protect(ceiling: 0.66, previous: [:]))
+                    #expect(result[0]! <= 0.68)
+                    #expect(dac.controls.protect(ceiling: 0.66, previous: result) == result)
+                    #expect(dac.writes == 1)
+                }
+            }
+        }
+    }
+
+    @Test func staleVirtualFullScaleIsNotAUserRequest() {
+        let dac = FakeOutput(), virtual = FakeOutput()
+        dac.volume = [0: 0.625]; dac.muted = 1
+        virtual.volume = [0: 1]; virtual.muted = 0
+        var mirror = VolumeMirror()
+        let seeded = mirror.seed(from: dac.controls, to: virtual.controls)
+        #expect(seeded)
+        virtual.volume[0] = 1; virtual.muted = 0
+        mirror.changed(.volume, from: virtual.controls, to: dac.controls, protecting: true)
+        mirror.changed(.mute, from: virtual.controls, to: dac.controls, protecting: true)
+        #expect(dac.writes == 0)
+        virtual.volume[0] = 0.2
+        mirror.changed(.volume, from: virtual.controls, to: dac.controls, protecting: true)
+        #expect(dac.volume[0] == 0.2)
+        virtual.volume[0] = 0.8
+        mirror.changed(.volume, from: virtual.controls, to: dac.controls)
+        #expect(dac.volume[0] == 0.8)
+        #expect(dac.muted == 1)
+    }
+
+    @MainActor @Test func fixedDACConsentDoesNotSurviveReconnection() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PreferencesStore(defaults: defaults)
+        let dac = FakeOutput()
+        store.setDeviceEnabled(true, for: "dac")
+        #expect(!store.checkFirstTakeover(dac.controls))
+        dac.denied = 0; dac.volume[0] = 0.5
+        #expect(!store.checkFirstTakeover(dac.controls))
+        let old = store.volumeSession
+        store.finishVolumeSessionCheck(old, explicitlyAllowed: true)
+        #expect(!store.needsFirstSignalCheck)
+        store.endVolumeSession()
+        #expect(!store.checkFirstTakeover(dac.controls))
+        store.finishVolumeSessionCheck(old, explicitlyAllowed: true)
+        #expect(store.needsFirstSignalCheck)
+        #expect(!store.isDeviceKnown("dac"))
+        #expect(dac.writes == 0)
     }
 
     @Test func mirrorOnlyPropagatesVerifiedChanges() {

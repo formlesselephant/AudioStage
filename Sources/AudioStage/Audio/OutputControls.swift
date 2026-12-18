@@ -4,6 +4,7 @@ import CoreAudio
 protocol OutputControlIO {
     func uid(_ device: AudioDeviceID) -> String?
     func has(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool
+    func writable(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool
     func read(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Float?
     func write(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32, _ value: Float) -> Bool
 }
@@ -26,6 +27,12 @@ struct HALOutputControlIO: OutputControlIO {
     func has(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool {
         var property = address(control, element)
         return AudioObjectHasProperty(device, &property)
+    }
+
+    func writable(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool {
+        var property = address(control, element)
+        var flag = DarwinBoolean(false)
+        return AudioObjectIsPropertySettable(device, &property, &flag) == noErr && flag.boolValue
     }
 
     func read(_ device: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Float? {
@@ -68,10 +75,44 @@ struct OutputControls {
         return result
     }
 
-    /// Cap each channel independently; a transient error leaves the first-takeover check pending.
+    /// Never use an average to authorize playback; one channel can still be at full volume.
+    func levels() -> [UInt32: Float]? {
+        guard valid else { return nil }
+        let channels = elements(.volume)
+        guard channels == [0] || channels == [1, 2] else { return nil }
+        var result: [UInt32: Float] = [:]
+        for element in channels {
+            guard io.writable(id, .volume, element), let level = io.read(id, .volume, element), (0...1).contains(level) else { return nil }
+            result[element] = level
+        }
+        return valid ? result : nil
+    }
+
+    /// A rounded result is eligible only after an observed decrease. Remember the exact
+    /// per-channel readback, so the first-signal check need not re-write the same step.
+    func protect(ceiling: Float, previous: [UInt32: Float]) -> [UInt32: Float]? {
+        guard let before = levels() else { return nil }
+        var verified = before
+        for (element, old) in before where old > ceiling && old != previous[element] {
+            let target = ceiling
+            guard valid, let now = io.read(id, .volume, element), now == old,
+                  io.write(id, .volume, element, target), valid,
+                  let actual = io.read(id, .volume, element), (0...1).contains(actual),
+                  actual < old, actual <= min(0.68, ceiling + 0.02) else { return nil }
+            verified[element] = actual
+        }
+        guard let after = levels(), after == verified else { return nil }
+        return after
+    }
+
+    /// Cap each channel independently; a transient error leaves the takeover check pending.
     @discardableResult
     func apply(_ control: OutputControl, _ value: Float, ceilingOnly: Bool = false) -> Bool {
         guard valid, (0...1).contains(value) else { return false }
+        if ceilingOnly {
+            guard control == .volume else { return false }
+            return protect(ceiling: value, previous: [:]) != nil
+        }
         let channels = elements(control)
         guard !channels.isEmpty else { return false }
         var verified = true
@@ -80,10 +121,11 @@ struct OutputControls {
                 verified = false
                 continue
             }
-            if old == value || (ceilingOnly && old < value) { continue }
+            if old == value { continue }
             guard valid, io.write(id, control, element, value),
                   let actual = io.read(id, control, element), (0...1).contains(actual),
-                  ceilingOnly ? actual <= value : abs(actual - value) < 0.0001 else {
+                  actual == value || (control == .volume && actual != old &&
+                    (actual - old) * (value - old) > 0 && abs(actual - value) <= 0.02) else {
                 verified = false
                 continue
             }
@@ -97,16 +139,32 @@ struct OutputControls {
 struct VolumeMirror {
     private var last: [OutputControl: Float] = [:]
 
-    mutating func seed(from physical: OutputControls, to virtual: OutputControls) {
+    @discardableResult mutating func seed(from physical: OutputControls, to virtual: OutputControls) -> Bool {
         last.removeAll()
+        var seededVolume = false
         for control in OutputControl.allCases {
-            if let value = physical.value(control) { virtual.apply(control, value) }
-            last[control] = virtual.value(control)
+            guard let value = physical.value(control), virtual.apply(control, value),
+                  let actual = virtual.value(control) else { continue }
+            last[control] = actual
+            if control == .volume { seededVolume = abs(actual - value) <= 0.02 }
         }
+        return seededVolume
     }
 
-    mutating func changed(_ control: OutputControl, from virtual: OutputControls, to physical: OutputControls) {
+    mutating func changed(_ control: OutputControl, from virtual: OutputControls, to physical: OutputControls,
+                          protecting: Bool = false) {
         guard let value = virtual.value(control), value != last[control] else { return }
+        if protecting {
+            // HAL notifications contain no reliable marker of user intent. Until the
+            // first confirmed signal only accept reductions or explicit mute, never boosts.
+            guard let current = physical.value(control),
+                  control == .volume ? value < current : value == 1 else { return }
+            if control == .volume {
+                guard physical.protect(ceiling: min(value, 0.66), previous: [:]) != nil else { return }
+                last[control] = value
+                return
+            }
+        }
         guard last[control] != nil else { last[control] = value; return }
         if physical.apply(control, value) { last[control] = value }
     }
