@@ -3,7 +3,7 @@
 AudioStage Production BRIR Builder & 8-Check Objective Verifier (v1.2-final, 9 Presets).
 
 Implements the cross-headphone validated Route B standard (Scheme A1 + T2):
-1. Preserves original v3.3.3 backups in ~/Library/Application Support/AudioStage/Backup_BRIRs_v3.3.3/
+1. Reads a supplied source tree (Backup_BRIRs_v3.3.3/ and Experiments/) without modifying it.
 2. Produces 9 production 48 kHz / 32-bit Float WAV BRIRs ordered Reference -> Studio -> Cinema -> Hall:
    - Reference - Dry.wav     (22ch 7.1.4, 32 ms)  : SADIE-II D1_KU100, natural phase preserved, pre-ringing cleaned
    - Studio - Calypso.wav    (14ch HeSuVi, 500 ms): ASH R01 KEMAR 45BA, balanced Ipsi/Center/ITD, 0.00 dB aligned
@@ -17,15 +17,10 @@ Implements the cross-headphone validated Route B standard (Scheme A1 + T2):
 3. Runs all 8 objective acceptance checks on every written file from disk.
 """
 
-import shutil
+import argparse
 import struct
 from pathlib import Path
 import numpy as np
-
-APP_SUPPORT = Path("/Users/elephant/Library/Application Support/AudioStage")
-BRIR_DIR = APP_SUPPORT / "BRIRs"
-EXP_DIR = APP_SUPPORT / "Experiments"
-BACKUP_DIR = APP_SUPPORT / "Backup_BRIRs_v3.3.3"
 
 
 def read_wav_f32(path: Path) -> tuple[int, np.ndarray]:
@@ -73,7 +68,8 @@ def write_wav_f32(path: Path, sr: int, data: np.ndarray) -> None:
     data_chunk = struct.pack("<4sI", b"data", len(raw)) + raw
     riff_size = 4 + len(fmt_chunk) + len(fact_chunk) + len(data_chunk)
     header = struct.pack("<4sI4s", b"RIFF", riff_size, b"WAVE")
-    path.write_bytes(header + fmt_chunk + fact_chunk + data_chunk)
+    with path.open('xb') as output:
+        output.write(header + fmt_chunk + fact_chunk + data_chunk)
 
 
 def shift_channel(ch: np.ndarray, shift: int) -> np.ndarray:
@@ -254,24 +250,17 @@ def measure_metrics(path: Path) -> dict:
 
 
 def main() -> None:
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    legacy_names = [
-        "Music - Dry Reference.wav",
-        "Music - Calypso Studio.wav",
-        "Music - WDR Control Room.wav",
-        "Atmos - BBC Reference Studio.wav",
-        "Atmos - ASH Cinema.wav",
-        "Atmos - ASH Cinema Room.wav",
-    ]
-    for name in legacy_names:
-        src = BRIR_DIR / name
-        dst = BACKUP_DIR / name
-        if src.exists() and not dst.exists() and name != "Atmos - ASH Cinema.wav":
-            shutil.copy2(src, dst)
-            print(f"[Backup] {name} -> {BACKUP_DIR.name}/")
-        if src.exists():
-            src.unlink()
-            print(f"[Clean] Removed legacy filename: {name}")
+    parser = argparse.ArgumentParser(description='Build into a new staging directory only; never install or clean inputs.')
+    parser.add_argument('--source', type=Path, required=True, help='Read-only root containing Backup_BRIRs_v3.3.3 and Experiments')
+    parser.add_argument('--staging', type=Path, required=True, help='New directory outside source and live AudioStage data')
+    args = parser.parse_args()
+    source = args.source.resolve(strict=True)
+    BACKUP_DIR = (source / 'Backup_BRIRs_v3.3.3').resolve(strict=True)
+    EXP_DIR = (source / 'Experiments').resolve(strict=True)
+    live = (Path.home() / 'Library/Application Support/AudioStage').resolve()
+    staging = args.staging.resolve()
+    if args.staging.is_symlink() or any(staging.is_relative_to(p) for p in (source, BACKUP_DIR, EXP_DIR, live)):
+        parser.error('Staging must be separate from input and live data')
 
     builds = [
         ("Reference - Dry.wav", BACKUP_DIR / "Music - Dry Reference.wav", 0.50, 0.25),
@@ -285,6 +274,11 @@ def main() -> None:
         ("Hall - WDR.wav", EXP_DIR / "Exp_Hall_WDR.wav", 0.50, 0.25),
     ]
 
+    for _, path, _, _ in builds:
+        if not path.is_file():
+            parser.error(f'Missing source: {path}')
+    staging.mkdir(mode=0o700, exist_ok=False)
+    print(f"Staging only: {staging}")
     print("\n=== Building 9 Production BRIRs (v1.2-final) ===")
     all_passed = True
     print(f"{'Preset':<32} | {'Fmt':>7} | {'PrePk':>7} | {'Ipsi':>6} | {'Ctr':>6} | {'dITD':>6} | {'6k-16k':>6} | {'TailD':>5} | {'Pass'}")
@@ -295,7 +289,7 @@ def main() -> None:
         y = clean_pre_peak(x, sr, pre_window_ms=pre_w, fade_ms=fade_w)
         y = balance_front_and_center(y, sr, align_itd=True)
         y = normalize_front_autolevel(y, sr)
-        out_path = BRIR_DIR / out_name
+        out_path = staging / out_name
         write_wav_f32(out_path, sr, y)
 
         m = measure_metrics(out_path)

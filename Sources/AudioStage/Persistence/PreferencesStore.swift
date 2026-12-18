@@ -211,6 +211,8 @@ final class PreferencesStore {
     func setDeviceEnabled(_ enabled: Bool, for deviceUID: String) {
         var set = enabledDeviceUIDs
         if enabled {
+            // Finish legacy migration before the very first new device enters the allowlist.
+            _ = knownDeviceUIDs
             set.insert(deviceUID)
         } else {
             set.remove(deviceUID)
@@ -218,8 +220,7 @@ final class PreferencesStore {
         enabledDeviceUIDs = set
     }
 
-    /// Persistent set of physical output device UIDs already seen by AudioStage.
-    /// First-time-seen devices are initialized to a safe 42% volume instead of 100%.
+    /// Devices whose first-takeover volume check has completed, including migrated profiles.
     var knownDeviceUIDs: Set<String> {
         get {
             if let saved = defaults.stringArray(forKey: knownDevicesKey) {
@@ -227,9 +228,8 @@ final class PreferencesStore {
             }
             // Seed existing enabled/profiled devices on first migration so they keep their current volume.
             let seeded = enabledDeviceUIDs.union(allDeviceProfiles().keys)
-            if !seeded.isEmpty {
-                defaults.set(Array(seeded).sorted(), forKey: knownDevicesKey)
-            }
+            // An empty snapshot is meaningful: never seed from a later, unverified takeover.
+            defaults.set(Array(seeded).sorted(), forKey: knownDevicesKey)
             return seeded
         }
         set {
@@ -239,6 +239,12 @@ final class PreferencesStore {
 
     func isDeviceKnown(_ deviceUID: String) -> Bool {
         knownDeviceUIDs.contains(deviceUID)
+    }
+
+    func checkFirstTakeover(_ controls: OutputControls) {
+        guard isDeviceEnabled(controls.uid), !isDeviceKnown(controls.uid),
+              controls.apply(.volume, Self.safeNewDeviceVolumeScalar, ceilingOnly: true) else { return }
+        markDeviceKnown(controls.uid)
     }
 
     func markDeviceKnown(_ deviceUID: String) {
@@ -420,7 +426,7 @@ final class PreferencesStore {
         }
     }
 
-    /// Independent Room Tail tier for Stereo / Music BRIR engine (default `Control · 180 ms`).
+    /// Independent Room Tail tier for Stereo / Music BRIR engine (default `Medium · 220 ms`).
     var musicBRIRRoomTail: BRIRRoomTail {
         get {
             if let raw = defaults.string(forKey: musicBRIRRoomTailKey),
@@ -440,7 +446,7 @@ final class PreferencesStore {
         }
     }
 
-    /// Independent Room Tail tier for Atmos 7.1.4 BRIR engine (default `Full · 500 ms`).
+    /// Independent Room Tail tier for Atmos 7.1.4 BRIR engine (default `Full · 1.0 s`).
     var atmosBRIRRoomTail: BRIRRoomTail {
         get {
             if let raw = defaults.string(forKey: atmosBRIRRoomTailKey),

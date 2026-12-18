@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 import Synchronization
 
-/// Lock-free telemetry snapshot polled at 20 Hz only while `Signal Monitor` is visible.
+/// Lock-free telemetry snapshot polled at 30 Hz only while `Signal Monitor` is visible.
 struct RenderTelemetrySnapshot: Sendable {
     var isDiscreteAtmos: Bool = false
     var isLiveMultichannel: Bool = false
@@ -29,7 +29,7 @@ struct RenderTelemetrySnapshot: Sendable {
     var dspLoadPercent: Float = 0.0
 }
 
-/// Result of a 2-second integrated `Match Dry Level` measurement, including pre-softclip wet peak.
+/// Result of a 3.5-second integrated `Match Dry Level` measurement, including pre-limiter wet peak.
 struct LoudnessMatchMeasurement: Sendable {
     let gainDeltaDB: Float
     let rawWetPeakDB: Float
@@ -419,7 +419,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         liveMultichannelFlag.load(ordering: .acquiring)
     }
 
-    /// Lock-free setter for user-adjustable Atmos 7.1.4 loudness gain (e.g. -3 dB .. +8 dB).
+    /// Lock-free setter for user-adjustable Atmos 7.1.4 loudness gain (-6 dB .. +4 dB).
     func setAtmosGainLinear(_ gain: Float) {
         let clamped = (gain.isFinite && gain > 0.0) ? max(0.25, min(gain, 4.0)) : 1.0
         atmosGainBits.store(clamped.bitPattern, ordering: .releasing)
@@ -1337,7 +1337,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
         lastBufferFramesAtomic.store(frames, ordering: .relaxed)
 
-        // Smooth output peak with instant attack and ~110 ms release so 20 Hz UI never misses transients.
+        // Smooth output peak with instant attack and ~110 ms release for the 30 Hz monitor.
         let peakDecay = Float(exp(-blockSec / 0.110))
         rtOutPeakL = max(peakL, rtOutPeakL * peakDecay)
         rtOutPeakR = max(peakR, rtOutPeakR * peakDecay)

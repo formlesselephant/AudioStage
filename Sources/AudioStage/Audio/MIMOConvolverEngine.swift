@@ -73,8 +73,8 @@ private struct BRIROnePoleLP {
 /// Overlap-Save (UPOLS) Convolver supporting 4ch / 7ch / 14ch / 22ch custom & open-source BRIRs.
 ///
 /// Key engineering properties:
-/// - **0 samples algorithmic latency** on all standard Core Audio buffer sizes (`256 / 512 / 1024 / 2048`),
-///   plus a glitch-free pre-allocated FIFO fallback for any odd non-multiple frame counts.
+/// - No extra buffering for aligned multiples of the partition size with an empty FIFO.
+///   Other frame counts use the FIFO and may need startup padding or underflow.
 /// - **Shared Frequency-Domain Delay Line (FDL)**: computes only `K_active` forward FFTs + `2` inverse FFTs
 ///   and automatically skips inactive speakers once their reverb tail decays to zero.
 /// - **Strictly RT-safe**: zero heap allocations, zero locks, zero Objective-C dispatch, and zero logging inside render.
@@ -87,7 +87,7 @@ private struct BRIROnePoleLP {
 ///   - Atmos 7.1.4 mode (`renderAtmos714`):
 ///     - Feeds discrete 11 speakers (`L, R, C, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`) directly into BRIR
 ///       (automatically folding heights cleanly when using a 7ch/14ch BRIR, or ITU downmixing for 4ch BRIR)
-///       + 120 Hz Butterworth LPF `LFE` summed directly to both ears + `-2.0 dB` multichannel headroom trim.
+///       + 120 Hz Butterworth LPF `LFE` summed directly to both ears before adjustable Atmos Gain.
 final class MIMOConvolverEngine: @unchecked Sendable {
     static let speakerCount = 11
 
@@ -572,7 +572,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         )
 
         // Add 120 Hz Butterworth low-passed LFE (time-aligned to Front L/R direct peak) at unity;
-        // user-adjustable Atmos Gain (-3..+8 dB) is applied smoothly in `RealtimeRenderEngine`.
+        // user-adjustable Atmos Gain (-6..+4 dB) is applied smoothly in `RealtimeRenderEngine`.
         let b0 = lfeB0, b1 = lfeB1, b2 = lfeB2, a1 = lfeA1, a2 = lfeA2
         let lfeGain = Self.lfeScale
         var z1 = lfeZ1

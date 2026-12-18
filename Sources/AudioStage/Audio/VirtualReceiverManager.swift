@@ -15,7 +15,7 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 ///   output uncompressed discrete 5.1 / 7.1 / 7.1.4 PCM without touching Audio MIDI Setup.
 /// - Works together with 16-channel Core Audio Process Tap (`TapTarget.multichannelDevice`), which intercepts
 ///   discrete audio pre-attenuation at full 0 dBFS via System Audio Recording permission only (no microphone input!).
-/// - Mirrors macOS keyboard volume/mute changes on `BlackHole 16ch` live onto the physical DAC (100% ear-safe).
+/// - Mirrors macOS keyboard volume/mute changes on `BlackHole 16ch` onto the UID-verified physical DAC.
 /// - Strictly restores macOS Default Output back to the real physical output on disengage/quit/sleep.
 @MainActor
 final class VirtualReceiverManager {
@@ -92,7 +92,7 @@ final class VirtualReceiverManager {
     }
 
     private let listenerRegistry = ListenerRegistry()
-    private var physicalHasVolumeControl: Bool = false
+    private var mirror = VolumeMirror()
 
     private(set) var isEngaged: Bool = false
     private(set) var savedPhysicalOutputUID: String?
@@ -156,14 +156,14 @@ final class VirtualReceiverManager {
         if isEngaged {
             if let uid = savedPhysicalOutputUID,
                let id = CoreAudioHelpers.findDeviceID(uid: uid),
-               let info = try? CoreAudioHelpers.getOutputDeviceInfo(for: id)
+               let info = try? CoreAudioHelpers.getOutputDeviceInfo(for: id), info.uid == uid
             {
                 savedPhysicalOutputID = id
                 return info
             }
             if savedPhysicalOutputID != kAudioObjectUnknown,
                let info = try? CoreAudioHelpers.getOutputDeviceInfo(for: savedPhysicalOutputID),
-               !isVirtualReceiverUID(info.uid)
+               info.uid == savedPhysicalOutputUID, !isVirtualReceiverUID(info.uid)
             {
                 return info
             }
@@ -184,8 +184,8 @@ final class VirtualReceiverManager {
         if let uid = savedPhysicalOutputUID, CoreAudioHelpers.findDeviceID(uid: uid) != nil {
             return true
         }
-        if savedPhysicalOutputID != kAudioObjectUnknown,
-           (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) != nil
+        if savedPhysicalOutputID != kAudioObjectUnknown, let uid = savedPhysicalOutputUID,
+           (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) == uid
         {
             return true
         }
@@ -219,13 +219,16 @@ final class VirtualReceiverManager {
 
     /// Phase 1 (BEFORE creating/starting the Aggregate Device):
     /// Configures `BlackHole 16ch` for Apple Atmos 7.1.4 (12ch) at `sampleRate`, seeds its slider
-    /// from the physical output device, and computes the exact 32-bit float inverse gain compensation
-    /// so AudioStage runs with ZERO double-attenuation and ZERO ear-blast risk.
+    /// from the physical device without adding a second gain stage.
     func prepareVirtualDeviceBeforeAggregate(
         virtualDevice: VirtualReceiverDevice,
         physicalOutput: OutputDeviceInfo,
         sampleRate: Double
     ) throws {
+        guard try CoreAudioHelpers.getDeviceUID(virtualDevice.id) == virtualDevice.uid,
+              try CoreAudioHelpers.getDeviceUID(physicalOutput.id) == physicalOutput.uid else {
+            throw CoreAudioError.invalidPropertyData("Output identity changed")
+        }
         try CoreAudioHelpers.setAtmos714ChannelLayout(on: virtualDevice.id)
 
         if let currentBHRate = try? CoreAudioHelpers.getNominalSampleRate(virtualDevice.id),
@@ -234,14 +237,9 @@ final class VirtualReceiverManager {
             try? CoreAudioHelpers.setNominalSampleRate(sampleRate, on: virtualDevice.id)
         }
 
-        let physicalVol = CoreAudioHelpers.getOutputVolumeScalar(physicalOutput.id)
-        let physicalMute = CoreAudioHelpers.getOutputMute(physicalOutput.id) ?? false
-        physicalHasVolumeControl = (physicalVol != nil)
-
-        if !isEngaged || savedPhysicalOutputUID != physicalOutput.uid {
-            let seedVol = physicalVol ?? PreferencesStore.safeNewDeviceVolumeScalar
-            CoreAudioHelpers.setOutputVolumeScalar(seedVol, on: virtualDevice.id)
-            CoreAudioHelpers.setOutputMute(physicalMute, on: virtualDevice.id)
+        if !isEngaged || savedPhysicalOutputUID != physicalOutput.uid || engagedVirtualDevice?.id != virtualDevice.id {
+            mirror.seed(from: OutputControls(id: physicalOutput.id, uid: physicalOutput.uid),
+                        to: OutputControls(id: virtualDevice.id, uid: virtualDevice.uid))
         }
 
         savedPhysicalOutputUID = physicalOutput.uid
@@ -288,8 +286,8 @@ final class VirtualReceiverManager {
         var targetID: AudioDeviceID = kAudioObjectUnknown
         if let uid = savedPhysicalOutputUID, let found = CoreAudioHelpers.findDeviceID(uid: uid) {
             targetID = found
-        } else if savedPhysicalOutputID != kAudioObjectUnknown,
-                  (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) != nil
+        } else if savedPhysicalOutputID != kAudioObjectUnknown, let uid = savedPhysicalOutputUID,
+                  (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) == uid
         {
             targetID = savedPhysicalOutputID
         } else if let fallback = findFallbackPhysicalOutputDevice(preferredUIDs: preferredUIDs) {
@@ -297,7 +295,6 @@ final class VirtualReceiverManager {
         }
 
         isEngaged = false
-        physicalHasVolumeControl = false
         savedPhysicalOutputUID = nil
         savedPhysicalOutputID = kAudioObjectUnknown
         engagedVirtualDevice = nil
@@ -315,7 +312,6 @@ final class VirtualReceiverManager {
         removeVolumeListeners()
 
         isEngaged = false
-        physicalHasVolumeControl = false
         savedPhysicalOutputUID = nil
         savedPhysicalOutputID = kAudioObjectUnknown
         engagedVirtualDevice = nil
@@ -323,33 +319,19 @@ final class VirtualReceiverManager {
 
     // MARK: - Live Volume & Mute Mirroring
 
-    private func handleVirtualVolumeOrMuteChanged() {
-        let bhID = listenerRegistry.monitoredDeviceID
-        guard isEngaged, bhID != kAudioObjectUnknown else { return }
-
-        let scalar = CoreAudioHelpers.getOutputVolumeScalar(bhID) ?? PreferencesStore.safeNewDeviceVolumeScalar
-        let muted = CoreAudioHelpers.getOutputMute(bhID) ?? false
-
-        // Re-resolve physical AudioDeviceID via UID if Core Audio reassigned it after reconnect.
-        var targetPhysicalID = savedPhysicalOutputID
-        if targetPhysicalID == kAudioObjectUnknown || (try? CoreAudioHelpers.getDeviceUID(targetPhysicalID)) == nil {
-            if let uid = savedPhysicalOutputUID, let resolved = CoreAudioHelpers.findDeviceID(uid: uid) {
-                savedPhysicalOutputID = resolved
-                targetPhysicalID = resolved
-                physicalHasVolumeControl = (CoreAudioHelpers.getOutputVolumeScalar(resolved) != nil)
-            } else {
-                targetPhysicalID = kAudioObjectUnknown
-            }
+    private func handleVirtualChange(_ control: OutputControl, deviceID: AudioDeviceID) {
+        guard isEngaged, let virtual = engagedVirtualDevice, virtual.id == deviceID,
+              listenerRegistry.monitoredDeviceID == deviceID, let uid = savedPhysicalOutputUID else { return }
+        if (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) != uid {
+            guard let resolved = CoreAudioHelpers.findDeviceID(uid: uid) else { return }
+            savedPhysicalOutputID = resolved
         }
-
-        if physicalHasVolumeControl, targetPhysicalID != kAudioObjectUnknown {
-            CoreAudioHelpers.setOutputVolumeScalar(scalar, on: targetPhysicalID)
-            CoreAudioHelpers.setOutputMute(muted, on: targetPhysicalID)
-        }
+        mirror.changed(control, from: OutputControls(id: deviceID, uid: virtual.uid),
+                       to: OutputControls(id: savedPhysicalOutputID, uid: uid))
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {
-        let block = Self.makeNonisolatedVolumeBlock(owner: self)
+        let block = Self.makeNonisolatedVolumeBlock(owner: self, deviceID: virtualID)
         listenerRegistry.attach(to: virtualID, block: block)
     }
 
@@ -358,11 +340,14 @@ final class VirtualReceiverManager {
     }
 
     private nonisolated static func makeNonisolatedVolumeBlock(
-        owner: VirtualReceiverManager
+        owner: VirtualReceiverManager, deviceID: AudioDeviceID
     ) -> AudioObjectPropertyListenerBlock {
-        { [weak owner] _, _ in
-            Task { @MainActor in
-                owner?.handleVirtualVolumeOrMuteChanged()
+        { [weak owner] count, addresses in
+            let changed = UnsafeBufferPointer(start: addresses, count: Int(count))
+            for control in OutputControl.allCases where changed.contains(where: { $0.mSelector == control.selector }) {
+                Task { @MainActor in
+                    owner?.handleVirtualChange(control, deviceID: deviceID)
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 # 01 · 低风险安全修复
 
-[总览与授权状态](README.md) · 候选 A / v3.8.1 · 20–35 分钟 · **未开始**
+[总览与授权状态](README.md) · 候选 A / v3.8.1 · 20–35 分钟 · **离线验收通过 · 真机待用户测试**
 
 目标：先消除确定缺陷，不调整正常 DSP、插件音色或界面。路径相对 `Sources/AudioStage/`，脚本相对仓库根；均为 v3.8.0 行号。先逐项构造失败用例，不用真实 DAC 或用户资料库做破坏性测试。
 
@@ -49,5 +49,12 @@
 
 - [ ] [通用回归](validation.md) 通过；明确列出故障注入、文件保护和音量测试结果。对正常 DSP 进行同输入输出比对。
 - [ ] 将未完成的高风险项写回总览。回退时保留用户资料与迁移前副本，不能靠恢复用户目录来掩盖测试副作用。
+
+## 本次实际结果
+
+- 旧版 23 个 AU 初始化失败点均进入两次清理；`python3 Scripts/tests/surround-faults.py` 在副本替换 AU 入口并拦截第二次释放，修复后 23 个故障 + 正常销毁 24/24 通过。正常渲染算法未改。
+- 先复现首次启用被迁移误判、同名与链接目标被替换，再修复。Release 测试 18/18（原 11 + 新 7），含假 HAL 读写失败、DAC UID 复用、独立静音、首选插件资格和离线 Render Block 0.25 → 0.125 → 0.25、临时 WAV 冲突保护。只读或不支持写入时不记为已成功设置，后续接管重新核对。
+- `python3 Scripts/tests/brir-staging.py` 4/4 路径场景通过。仅测试目录策略及注入中断，不依赖 NumPy、不执行生产 DSP。新构建器要求 `--source` 指向含备份与实验子目录的只读根、`--staging` 指向独立新目录。未安装工具或操作真实资料库。
+- `swift build -c release`、`git diff --check` 通过。CLT 默认测试命令间歇找不到 TestingMacros，使用已有插件：`swift test -c release -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`。链接器报告 CLT 下两个默认搜索目录缺失，不影响此次链接。硬件音量粒度、真实插件窗口与设备通知、正式 BRIR 听感未测。上方框为验收要求，不能把替身结果当作真机验证。
 
 下一阶段：[02 · RT 资源生命周期](02-realtime.md)

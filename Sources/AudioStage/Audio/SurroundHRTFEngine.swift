@@ -189,13 +189,9 @@ final class SurroundHRTFEngine: @unchecked Sendable {
             mData: UnsafeMutableRawPointer(outR)
         )
 
-        do {
-            try setupAudioUnit(sampleRate: sampleRate)
-            configureDSP(sampleRate: sampleRate)
-        } catch {
-            cleanupResources()
-            throw error
-        }
+        // All stored properties are initialized. Swift runs deinit even if AU setup throws.
+        try setupAudioUnit(sampleRate: sampleRate)
+        configureDSP(sampleRate: sampleRate)
     }
 
     deinit {

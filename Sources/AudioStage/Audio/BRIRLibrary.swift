@@ -207,7 +207,7 @@ final class BRIRLibrary: @unchecked Sendable {
     private static let microTaperSeconds: Double = 0.002
     private static let autoLevelMinHz: Double = 150.0
     private static let autoLevelMaxHz: Double = 6_000.0
-    /// -3.5 dB BRIR convolution headroom so coherent mono drum transients never trip clip/soft-clip.
+    /// -3.5 dB nominal BRIR headroom; not a bound on coherent signal peaks.
     private static let autoLevelHeadroomLinear: Double = 0.6683439175686146
 
     static let personalSubdirectoryName = "Personal"
@@ -335,10 +335,14 @@ final class BRIRLibrary: @unchecked Sendable {
 
         let destinationURL = personalDirectoryURL.appendingPathComponent(sourceURL.lastPathComponent)
         if sourceURL.standardizedFileURL != destinationURL.standardizedFileURL {
-            if FileManager.default.fileExists(atPath: destinationURL.path) {
-                try FileManager.default.removeItem(at: destinationURL)
-            }
-            try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+            let fm = FileManager.default
+            let staged = personalDirectoryURL.appendingPathComponent(".\(UUID().uuidString).\(sourceURL.pathExtension)")
+            // Copy the contents, not a symlink. Publish exclusively on the same filesystem:
+            // a concurrent import or an existing (even dangling) link must never be overwritten.
+            try fm.copyItem(at: sourceURL.resolvingSymlinksInPath(), to: staged)
+            defer { try? fm.removeItem(at: staged) }
+            _ = try inspectPreset(at: staged)
+            try fm.linkItem(at: staged, to: destinationURL)
         }
         let relName = "\(Self.personalSubdirectoryName)/\(destinationURL.lastPathComponent)"
         return try inspectPreset(at: destinationURL, category: .personal, relativeFilename: relName)
@@ -382,7 +386,7 @@ final class BRIRLibrary: @unchecked Sendable {
     /// Loads a BRIR file from disk, remaps channels to canonical 22ch Atmos 7.1.4 order,
     /// resamples via `AVAudioConverter (.max)` with exact `inRate / outRate` impulse integral gain preservation,
     /// applies smooth half-cosine truncation per `roomTail`, and optionally applies a single global pink-noise
-    /// loudness scalar (`autoLevel`) matching Front L/R broadband power to dry stereo 0.0 dB (zero EQ/ILD change).
+    /// loudness scalar (`autoLevel`) targeting dry stereo power minus 3.5 dB headroom (no EQ/ILD change).
     func loadAndPrepare(
         preset: BRIRPreset,
         targetSampleRate: Double,
@@ -869,7 +873,7 @@ final class BRIRLibrary: @unchecked Sendable {
     // MARK: - Global Pink-Noise Broadband Auto-Level (Zero EQ, Zero Channel-Ratio Change)
 
     /// Computes a single global scalar gain so that Front `FL + FR` uncorrelated pink-noise power across
-    /// `150 Hz – 6 kHz` matches dry stereo `0.0 dB` (`P_front = 1.0`).
+    /// `150 Hz – 6 kHz` targets dry stereo power with −3.5 dB headroom, subject to gain limits.
     /// Strictly preserves relative channel levels, interaural level differences (ILD), ITD, and frequency response.
     static func computeFrontBroadbandAutoLevelGain(
         flToL: [Float],

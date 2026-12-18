@@ -459,8 +459,7 @@ final class AppController {
 
     // MARK: - Per-Device Profile Persistence
 
-    /// Initializes any first-time-seen physical output device to a safe 42% volume
-    /// so newly connected speakers/headphones never ear-blast at 100% (especially under 7.1.4 routing).
+    /// First takeover is a ceiling, never an instruction to raise a quiet device.
     private func applySafeInitialVolumeIfNewDevice(_ device: OutputDeviceInfo) {
         guard !device.uid.isEmpty,
               !virtualReceiver.isVirtualReceiverUID(device.uid),
@@ -468,11 +467,7 @@ final class AppController {
         else {
             return
         }
-        guard !preferences.isDeviceKnown(device.uid) else { return }
-        preferences.markDeviceKnown(device.uid)
-        if CoreAudioHelpers.getOutputVolumeScalar(device.id) != nil {
-            CoreAudioHelpers.setOutputVolumeScalar(PreferencesStore.safeNewDeviceVolumeScalar, on: device.id)
-        }
+        preferences.checkFirstTakeover(OutputControls(id: device.id, uid: device.uid))
     }
 
     private func currentSelectedPluginIDForProfile() -> String? {
@@ -951,9 +946,9 @@ final class AppController {
 
     private func toggleDeviceTakeover() {
         guard let device = currentRealOutputDeviceOrFetch() else { return }
-        applySafeInitialVolumeIfNewDevice(device)
         let nowEnabled = !preferences.isDeviceEnabled(device.uid)
         preferences.setDeviceEnabled(nowEnabled, for: device.uid)
+        if nowEnabled { applySafeInitialVolumeIfNewDevice(device) }
         if !nowEnabled {
             pluginManager.saveCurrentStateNow()
             pluginManager.setActiveDeviceUID(nil)
@@ -1048,7 +1043,8 @@ final class AppController {
             return
         }
 
-        if shouldKeepPluginLoaded() {
+        // The new descriptor is the target even when the previous selection was None.
+        if canHostPluginNow {
             loadPlugin(descriptor, openWindowOnReady: false)
         } else {
             pluginManager.saveCurrentStateNow()
@@ -1771,21 +1767,19 @@ final class AppController {
         }
     }
 
-    private func shouldKeepPluginLoaded() -> Bool {
-        guard !isSystemSleeping else { return false }
-        guard pluginManager.selectedDescriptor != nil else { return false }
-        if pluginWindowController.isVisible {
-            return true
-        }
-        if case .running = pipeline.state {
-            return true
-        }
-        return false
+    private var canHostPluginNow: Bool {
+        Self.canHostPlugin(state: pipeline.state, sleeping: isSystemSleeping, windowVisible: pluginWindowController.isVisible)
+    }
+
+    static func canHostPlugin(state: PipelineState, sleeping: Bool, windowVisible: Bool) -> Bool {
+        guard !sleeping else { return false }
+        if case .running = state { return true }
+        return windowVisible
     }
 
     private func syncPluginLifecycleForCurrentState() {
-        if shouldKeepPluginLoaded() {
-            if pluginManager.audioUnit == nil, let descriptor = pluginManager.selectedDescriptor {
+        if canHostPluginNow, let descriptor = pluginManager.selectedDescriptor {
+            if pluginManager.audioUnit == nil {
                 loadPlugin(descriptor, openWindowOnReady: false)
             }
         } else {

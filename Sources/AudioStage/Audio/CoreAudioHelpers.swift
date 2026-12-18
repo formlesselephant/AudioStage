@@ -148,23 +148,6 @@ enum CoreAudioHelpers {
         return abl.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
-    static func getOutputVolumeScalar(_ deviceID: AudioDeviceID) -> Float32? {
-        for element in [kAudioObjectPropertyElementMain, AudioObjectPropertyElement(1)] {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioObjectPropertyScopeOutput,
-                mElement: element
-            )
-            var value: Float32 = 0
-            var size = UInt32(MemoryLayout<Float32>.size)
-            let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value)
-            if status == noErr {
-                return value
-            }
-        }
-        return nil
-    }
-
     static func getOutputVolumeDecibels(_ deviceID: AudioDeviceID) -> Float32? {
         for element in [kAudioObjectPropertyElementMain, AudioObjectPropertyElement(1)] {
             var address = AudioObjectPropertyAddress(
@@ -182,42 +165,6 @@ enum CoreAudioHelpers {
         return nil
     }
 
-    static func setOutputVolumeScalar(_ value: Float32, on deviceID: AudioDeviceID) {
-        var clamped = max(0.0, min(1.0, value))
-        var mainAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
-            mScope: kAudioObjectPropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let mainStatus = AudioObjectSetPropertyData(
-            deviceID,
-            &mainAddr,
-            0,
-            nil,
-            UInt32(MemoryLayout<Float32>.size),
-            &clamped
-        )
-        if mainStatus == noErr {
-            return
-        }
-        // Fallback for USB DACs exposing per-channel volume on elements 1 & 2 instead of element 0.
-        for element in [AudioObjectPropertyElement(1), AudioObjectPropertyElement(2)] {
-            var chAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioObjectPropertyScopeOutput,
-                mElement: element
-            )
-            _ = AudioObjectSetPropertyData(
-                deviceID,
-                &chAddr,
-                0,
-                nil,
-                UInt32(MemoryLayout<Float32>.size),
-                &clamped
-            )
-        }
-    }
-
     static func setInputVolumeScalar(_ value: Float32, on deviceID: AudioDeviceID) {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
@@ -232,35 +179,6 @@ enum CoreAudioHelpers {
             nil,
             UInt32(MemoryLayout<Float32>.size),
             &clamped
-        )
-    }
-
-    static func getOutputMute(_ deviceID: AudioDeviceID) -> Bool? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioObjectPropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var muted: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &muted)
-        return status == noErr ? (muted != 0) : nil
-    }
-
-    static func setOutputMute(_ muted: Bool, on deviceID: AudioDeviceID) {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioObjectPropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value: UInt32 = muted ? 1 : 0
-        _ = AudioObjectSetPropertyData(
-            deviceID,
-            &address,
-            0,
-            nil,
-            UInt32(MemoryLayout<UInt32>.size),
-            &value
         )
     }
 
