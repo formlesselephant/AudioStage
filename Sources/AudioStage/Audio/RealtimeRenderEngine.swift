@@ -723,8 +723,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let outBuffers = UnsafeMutableAudioBufferListPointer(outOutputData)
         guard outBuffers.count > 0 else { return noErr }
 
-        let outFrames = frameCount(of: outBuffers)
-        guard outFrames > 0 else { return noErr }
+        let outFrames = Self.outputFrameCount(outBuffers)
+        guard outFrames > 0, outFrames <= Self.maxFrames else {
+            zeroOutputBuffers(outBuffers)
+            return noErr
+        }
 
         guard gate.enter(session) else {
             zeroOutputBuffers(outBuffers)
@@ -1954,6 +1957,24 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
             return noErr
         }
+    }
+
+    /// A planar right buffer is an independent allocation. Never use left's frame
+    /// count to write or zero the right plane until its capacity is established.
+    @inline(__always)
+    static func outputFrameCount(_ buffers: UnsafeMutableAudioBufferListPointer) -> Int {
+        guard buffers.count > 0 else { return 0 }
+        let first = buffers[0]
+        guard let ptr = first.mData, Int(bitPattern: ptr) % MemoryLayout<Float>.alignment == 0,
+              first.mNumberChannels > 0 else { return 0 }
+        let stride = Int(first.mNumberChannels) * MemoryLayout<Float>.stride
+        guard Int(first.mDataByteSize).isMultiple(of: stride) else { return 0 }
+        if first.mNumberChannels == 1 && buffers.count > 1 {
+            let right = buffers[1]
+            guard right.mNumberChannels == 1, right.mDataByteSize == first.mDataByteSize,
+                  let rightPtr = right.mData, Int(bitPattern: rightPtr) % MemoryLayout<Float>.alignment == 0 else { return 0 }
+        }
+        return Int(first.mDataByteSize) / stride
     }
 
     @inline(__always)
