@@ -11,13 +11,25 @@ struct VolumeWarningTests {
             let panel = VolumeWarningPanel(deviceName: "Offline DAC") { results.append($0) }
             #expect(panel.styleMask.contains(.nonactivatingPanel))
             #expect(!panel.isVisible)
-            #expect(panel.contentLayoutRect.width >= 392)
-            #expect(panel.contentLayoutRect.height > 110)
-            let stack = try #require(panel.contentView as? NSStackView)
+            #expect(!panel.styleMask.contains(.titled))
+            #expect(panel.canBecomeKey)
+            #expect(panel.contentLayoutRect.width == 260)
+            #expect(panel.contentLayoutRect.height > 260)
+            let glass = try #require(panel.contentView as? NSGlassEffectView)
+            glass.layoutSubtreeIfNeeded()
+            let stack = try #require(glass.contentView as? NSStackView)
+            let details = try #require(stack.arrangedSubviews.first as? NSStackView)
+            let icon = try #require(details.arrangedSubviews.first as? NSImageView)
+            #expect(icon.image != nil)
             let buttons = try #require(stack.arrangedSubviews.last as? NSStackView)
             let items = buttons.arrangedSubviews.compactMap { $0 as? NSButton }
             let allow = try #require(items.first { $0.title == "Allow Output Once" })
             let keep = try #require(items.first { $0.title == "Keep Muted" })
+            #expect(buttons.orientation == .vertical)
+            #expect(keep.frame.width == 228 && allow.frame.width == 228)
+            #expect(!keep.frame.intersects(allow.frame))
+            #expect(panel.initialFirstResponder === keep)
+            #expect(panel.defaultButtonCell === keep.cell)
             #expect(keep.keyEquivalent == "\r")
             #expect(allow.keyEquivalent.isEmpty)
             #expect(results.isEmpty)
@@ -31,6 +43,30 @@ struct VolumeWarningTests {
             allow.performClick(nil)
             #expect(results == [action == "Allow Output Once"])
         }
+    }
+
+    @MainActor @Test func longDeviceNameExpandsMessageWithoutCoveringControls() throws {
+        _ = NSApplication.shared
+        let name = String(repeating: "Long Output Device ", count: 5)
+        let short = VolumeWarningPanel(deviceName: "DAC") { _ in }
+        let panel = VolumeWarningPanel(deviceName: name) { _ in }
+        defer { panel.close(); short.close() }
+        let glass = try #require(panel.contentView as? NSGlassEffectView)
+        glass.layoutSubtreeIfNeeded()
+        let stack = try #require(glass.contentView as? NSStackView)
+        let details = try #require(stack.arrangedSubviews.first as? NSStackView)
+        let message = try #require(details.arrangedSubviews.last as? NSTextField)
+        let buttons = try #require(stack.arrangedSubviews.last)
+        #expect(message.stringValue.contains(name))
+        #expect(panel.frame.height > short.frame.height)
+        #expect(panel.frame.width == short.frame.width)
+        #expect(!details.frame.intersects(buttons.frame))
+        #expect(stack.bounds.contains(buttons.frame))
+        // NSTextField has 2 pt of horizontal drawing inset on either side of its
+        // alignment rect. Check the constrained label and the full drawing area.
+        #expect(details.bounds.contains(message.alignmentRect(forFrame: message.frame)))
+        #expect(stack.bounds.contains(stack.convert(message.bounds, from: message)))
+        #expect(!stack.convert(message.bounds, from: message).intersects(buttons.frame))
     }
 
     @Test func warningNeverEntersModalLoopOrForcesActivation() throws {
