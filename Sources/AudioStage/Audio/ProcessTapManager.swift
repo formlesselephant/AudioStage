@@ -27,7 +27,8 @@ final class ProcessTapManager {
     }
 
     func createTap(for target: TapTarget) throws -> (tapID: AudioObjectID, tapUID: String) {
-        destroyTap()
+        let destroyStatus = destroyTap()
+        guard destroyStatus == noErr else { throw CoreAudioError.osStatus(destroyStatus, "AudioHardwareDestroyProcessTap") }
 
         let description: CATapDescription
         switch target {
@@ -69,11 +70,13 @@ final class ProcessTapManager {
         return (createdTapID, resolvedUID)
     }
 
-    func destroyTap() {
-        guard tapID != kAudioObjectUnknown else { return }
-        _ = AudioHardwareDestroyProcessTap(tapID)
+    @discardableResult func destroyTap() -> OSStatus {
+        guard tapID != kAudioObjectUnknown else { return noErr }
+        let status = AudioHardwareDestroyProcessTap(tapID)
+        guard status == noErr || status == kAudioHardwareBadObjectError else { return status }
         tapID = kAudioObjectUnknown
         tapUID = nil
         currentTarget = nil
+        return noErr
     }
 }

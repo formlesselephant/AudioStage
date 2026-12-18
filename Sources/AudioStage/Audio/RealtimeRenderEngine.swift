@@ -87,15 +87,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let masterFadedOutFlag = Atomic<Bool>(false)
     private let masterMutedZeroFlag = Atomic<Bool>(false)
 
-    /// Lock-free render-body suspension guard: lets MainActor swap AU / Built-in / BRIR state
-    /// while the Core Audio IOProc continues streaming pure digital zeros (ZERO AudioDeviceStop!).
-    private let renderSuspendedFlag = Atomic<Bool>(false)
-    private let inRenderBodyFlag = Atomic<Bool>(false)
-    private let ioCallbackCounter = Atomic<UInt64>(0)
-
-    /// Lock-free hot-attach/detach atomic pointer to `SurroundHRTFEngine` (strongly owned by coordinator).
-    private let surroundEnginePtr = Atomic<UInt>(0)
-    private let surroundInFlightFlag = Atomic<Bool>(false)
+    let gate = RenderGate()
+    private let surround = RenderSlot<SurroundHRTFEngine>()
     private let surroundFadedOutFlag = Atomic<Bool>(true)
 
     /// Discrete 12-channel Atmos 7.1.4 virtual receiver mode (only mutated while stopped or render-suspended).
@@ -114,10 +107,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let peakLimiter = LookaheadPeakLimiter()
 
     /// Lock-free RT-safe notifiers fired on `DispatchQueue.main`.
-    private let liveMultichannelNotifier: DispatchSourceUserDataAdd
-    private var notifierResumed: Bool = false
-    private let autoClipGuardNotifier: DispatchSourceUserDataAdd
-    private var clipGuardNotifierResumed: Bool = false
+    private let events = RenderEvents()
 
     /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
     private let telemetryEnabledFlag = Atomic<Bool>(false)
@@ -163,13 +153,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         var rmsRb: Float = 0.0
     }
 
-    /// Lock-free unretained pointers to Stereo Music & Atmos 7.1.4 `MIMOConvolverEngine` instances
-    /// (strongly owned by `AudioPipelineCoordinator`), plus incoming slots for zero-stop 45 ms true crossfades.
-    private let musicBRIRPtr = Atomic<UInt>(0)
-    private let incomingMusicBRIRPtr = Atomic<UInt>(0)
+    private let music = RenderSlot<MIMOConvolverEngine>()
+    private var lastMusicCandidate: UInt = 0
+    private var lastAtmosCandidate: UInt = 0
     private let musicBRIRSwapDoneFlag = Atomic<Bool>(true)
-    private let atmosBRIRPtr = Atomic<UInt>(0)
-    private let incomingAtmosBRIRPtr = Atomic<UInt>(0)
+    private let atmos = RenderSlot<MIMOConvolverEngine>()
     private let atmosBRIRSwapDoneFlag = Atomic<Bool>(true)
     private var musicBRIRNeedsReset: Bool = false
     private var atmosBRIRNeedsReset: Bool = false
@@ -204,12 +192,24 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Pre-captured AU renderBlock. Only mutated while the Core Audio IOProc is stopped or render-suspended.
     private var auRenderBlock: AURenderBlock?
+    // Retain the actual instance, not just its block, even on invalidation or failed HAL teardown.
+    private var auOwner: AUAudioUnit?
+    var hasAURenderBlock: Bool { auRenderBlock != nil }
 
     /// Pre-created pull-input closure so invoking AURenderBlock allocates nothing on the RT thread.
     private var pullInputBlock: AURenderPullInputBlock?
 
     /// Per-callback state written and read strictly on the single Core Audio IO thread.
-    private var currentCallbackFrames: Int = 0
+    private final class PullStorage {
+        let left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>
+        var frames = 0
+        init(count: Int) {
+            left = .allocate(capacity: count); left.initialize(repeating: 0, count: count)
+            right = .allocate(capacity: count); right.initialize(repeating: 0, count: count)
+        }
+        deinit { left.deallocate(); right.deallocate() }
+    }
+    private let pullStorage: PullStorage
     private var currentSampleRate: Double = 48_000.0
     private var sampleTimeCounter: Double = 0
     private var lastLiveMultichannel: Bool = false
@@ -263,9 +263,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var crossfeedAlpha: Float = Float(exp(-2.0 * .pi * 700.0 / 48_000.0))
 
     init() {
-        liveMultichannelNotifier = DispatchSource.makeUserDataAddSource(queue: .main)
-        autoClipGuardNotifier = DispatchSource.makeUserDataAddSource(queue: .main)
-
         let count = Self.maxFrames
         inLeft = .allocate(capacity: count); inLeft.initialize(repeating: 0, count: count)
         inRight = .allocate(capacity: count); inRight.initialize(repeating: 0, count: count)
@@ -281,8 +278,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         discreteCh9 = .allocate(capacity: count); discreteCh9.initialize(repeating: 0, count: count)
         discreteCh10 = .allocate(capacity: count); discreteCh10.initialize(repeating: 0, count: count)
         discreteCh11 = .allocate(capacity: count); discreteCh11.initialize(repeating: 0, count: count)
-        spatialLeft = .allocate(capacity: count); spatialLeft.initialize(repeating: 0, count: count)
-        spatialRight = .allocate(capacity: count); spatialRight.initialize(repeating: 0, count: count)
+        pullStorage = PullStorage(count: count)
+        spatialLeft = pullStorage.left
+        spatialRight = pullStorage.right
         altSpatialLeft = .allocate(capacity: count); altSpatialLeft.initialize(repeating: 0, count: count)
         altSpatialRight = .allocate(capacity: count); altSpatialRight.initialize(repeating: 0, count: count)
         xfadeLeft = .allocate(capacity: count); xfadeLeft.initialize(repeating: 0, count: count)
@@ -306,23 +304,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     deinit {
-        if !notifierResumed {
-            liveMultichannelNotifier.resume()
-        }
-        liveMultichannelNotifier.cancel()
-        if !clipGuardNotifierResumed {
-            autoClipGuardNotifier.resume()
-        }
-        autoClipGuardNotifier.cancel()
         pullInputBlock = nil
         auRenderBlock = nil
         discrete71Engine = nil
-        musicBRIRPtr.store(0, ordering: .releasing)
-        incomingMusicBRIRPtr.store(0, ordering: .releasing)
-        atmosBRIRPtr.store(0, ordering: .releasing)
-        incomingAtmosBRIRPtr.store(0, ordering: .releasing)
+        auOwner = nil
         discreteAtmosActiveFlag.store(false, ordering: .releasing)
-        surroundEnginePtr.store(0, ordering: .releasing)
         auOutputBufferList.unsafeMutablePointer.deallocate()
 
         let count = Self.maxFrames
@@ -331,7 +317,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             discreteCh0, discreteCh1, discreteCh2, discreteCh3,
             discreteCh4, discreteCh5, discreteCh6, discreteCh7,
             discreteCh8, discreteCh9, discreteCh10, discreteCh11,
-            spatialLeft, spatialRight, altSpatialLeft, altSpatialRight,
+            altSpatialLeft, altSpatialRight,
             xfadeLeft, xfadeRight,
             outLeft, outRight
         ] {
@@ -341,21 +327,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     /// Registers a MainActor-safe notification callback invoked whenever `liveMultichannelFlag` flips.
-    func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
-        liveMultichannelNotifier.setEventHandler(handler: handler)
-        if !notifierResumed {
-            notifierResumed = true
-            liveMultichannelNotifier.resume()
-        }
+    @MainActor func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
+        events.listen(.multichannel, handler: handler)
     }
 
     /// Registers a MainActor-safe notification callback invoked when Auto Clip Guard requests a gain trim.
-    func setOnAutoClipGuardTriggered(_ handler: @escaping @Sendable () -> Void) {
-        autoClipGuardNotifier.setEventHandler(handler: handler)
-        if !clipGuardNotifierResumed {
-            clipGuardNotifierResumed = true
-            autoClipGuardNotifier.resume()
-        }
+    @MainActor func setOnAutoClipGuardTriggered(_ handler: @escaping @Sendable () -> Void) {
+        events.listen(.clipGuard, handler: handler)
     }
 
     var isAutoClipGuardEnabled: Bool {
@@ -556,24 +534,31 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         masterMuteFlag.store(false, ordering: .releasing)
     }
 
-    func setRenderSuspended(_ suspended: Bool) {
-        renderSuspendedFlag.store(suspended, ordering: .sequentiallyConsistent)
+    func cancelMasterFadeOut() { masterMuteFlag.store(false, ordering: .releasing) }
+
+    @discardableResult func collectRetiredEngines() -> Bool {
+        let musicFree = music.collect(gate: gate)
+        let atmosFree = atmos.collect(gate: gate)
+        surround.collect(gate: gate)
+        return musicFree && atmosFree
     }
 
-    var isInRenderBody: Bool {
-        inRenderBodyFlag.load(ordering: .sequentiallyConsistent)
-    }
-
-    var currentIOCallbackCount: UInt64 {
-        ioCallbackCounter.load(ordering: .acquiring)
+    func cancelPendingCrossfadesWhileStopped() {
+        precondition(gate.drained)
+        music.replaceWhileDrained(music.current)
+        atmos.replaceWhileDrained(atmos.current)
+        musicBRIRSwapDoneFlag.store(true, ordering: .releasing)
+        atmosBRIRSwapDoneFlag.store(true, ordering: .releasing)
+        lastMusicCandidate = 0
+        lastAtmosCandidate = 0
+        surround.collect(gate: gate)
     }
 
     // MARK: - Zero-Stop Lock-Free BRIR Crossfade Control
 
     func beginMusicBRIRCrossfade(to engine: MIMOConvolverEngine) {
         musicBRIRSwapDoneFlag.store(false, ordering: .releasing)
-        let bits = UInt(bitPattern: Unmanaged.passUnretained(engine).toOpaque())
-        incomingMusicBRIRPtr.store(bits, ordering: .sequentiallyConsistent)
+        music.begin(engine)
     }
 
     var isMusicBRIRCrossfadeDone: Bool {
@@ -581,16 +566,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     func commitMusicBRIRCrossfade(to engine: MIMOConvolverEngine) {
-        let bits = UInt(bitPattern: Unmanaged.passUnretained(engine).toOpaque())
-        musicBRIRPtr.store(bits, ordering: .sequentiallyConsistent)
-        incomingMusicBRIRPtr.store(0, ordering: .sequentiallyConsistent)
+        guard music.publish(engine, gate: gate) else { return }
         musicBRIRSwapDoneFlag.store(true, ordering: .releasing)
     }
 
     func beginAtmosBRIRCrossfade(to engine: MIMOConvolverEngine) {
         atmosBRIRSwapDoneFlag.store(false, ordering: .releasing)
-        let bits = UInt(bitPattern: Unmanaged.passUnretained(engine).toOpaque())
-        incomingAtmosBRIRPtr.store(bits, ordering: .sequentiallyConsistent)
+        atmos.begin(engine)
     }
 
     var isAtmosBRIRCrossfadeDone: Bool {
@@ -598,31 +580,22 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     func commitAtmosBRIRCrossfade(to engine: MIMOConvolverEngine) {
-        let bits = UInt(bitPattern: Unmanaged.passUnretained(engine).toOpaque())
-        atmosBRIRPtr.store(bits, ordering: .sequentiallyConsistent)
-        incomingAtmosBRIRPtr.store(0, ordering: .sequentiallyConsistent)
+        guard atmos.publish(engine, gate: gate) else { return }
         atmosBRIRSwapDoneFlag.store(true, ordering: .releasing)
     }
 
     // MARK: - Lock-Free Surround Engine Pointer Management
 
-    func setLiveSurroundEngine(_ engine: SurroundHRTFEngine?) {
-        if let engine {
-            surroundFadedOutFlag.store(false, ordering: .releasing)
-            let bits = UInt(bitPattern: Unmanaged.passUnretained(engine).toOpaque())
-            surroundEnginePtr.store(bits, ordering: .sequentiallyConsistent)
-        } else {
-            surroundEnginePtr.store(0, ordering: .sequentiallyConsistent)
-            surroundFadedOutFlag.store(true, ordering: .releasing)
-        }
+    @discardableResult func setLiveSurroundEngine(_ engine: SurroundHRTFEngine?) -> Bool {
+        guard surround.publish(engine, gate: gate) else { return false }
+        surroundFadedOutFlag.store(engine == nil, ordering: .releasing)
+        return true
     }
+
+    func collectRetiredSurround() -> Bool { surround.collect(gate: gate) }
 
     var isSurroundFadedOut: Bool {
         surroundFadedOutFlag.load(ordering: .acquiring)
-    }
-
-    var isSurroundInFlight: Bool {
-        surroundInFlightFlag.load(ordering: .sequentiallyConsistent)
     }
 
     // MARK: - Stopped-IOProc Configuration
@@ -678,8 +651,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     /// Must only be called while the Core Audio IOProc is stopped or render-suspended.
-    func setAURenderBlock(_ renderBlock: AURenderBlock?) {
+    func setAURenderBlock(_ renderBlock: AURenderBlock?, owner: AUAudioUnit? = nil) {
         auRenderBlock = renderBlock
+        auOwner = renderBlock == nil ? nil : owner
         sampleTimeCounter = 0
         wetProgress = bypassedFlag.load(ordering: .relaxed) ? 0.0 : 1.0
         crossfeedLPState = 0.0
@@ -699,9 +673,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Configures optional Custom BRIR MIMO convolver for Stereo / Music tracks (stopped or render-suspended).
     func setMusicBRIREngine(_ engine: MIMOConvolverEngine?) {
-        let bits = engine.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0
-        musicBRIRPtr.store(bits, ordering: .sequentiallyConsistent)
-        incomingMusicBRIRPtr.store(0, ordering: .sequentiallyConsistent)
+        music.replaceWhileDrained(engine)
+        lastMusicCandidate = 0
         musicBRIRSwapDoneFlag.store(true, ordering: .releasing)
         musicBRIRCrossfadeProgress = 0.0
         musicBRIRNeedsReset = false
@@ -711,9 +684,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Configures optional Custom BRIR MIMO convolver for Multichannel Atmos 7.1.4 tracks (stopped or render-suspended).
     func setAtmosBRIREngine(_ engine: MIMOConvolverEngine?) {
-        let bits = engine.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0
-        atmosBRIRPtr.store(bits, ordering: .sequentiallyConsistent)
-        incomingAtmosBRIRPtr.store(0, ordering: .sequentiallyConsistent)
+        atmos.replaceWhileDrained(engine)
+        lastAtmosCandidate = 0
         atmosBRIRSwapDoneFlag.store(true, ordering: .releasing)
         atmosBRIRCrossfadeProgress = 0.0
         atmosBRIRNeedsReset = false
@@ -722,13 +694,17 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Creates the Core Audio IOProc block outside any actor isolation so Swift 6
     /// does not emit MainActor runtime queue assertions on the real-time audio thread.
     func registerIOProc(on deviceID: AudioDeviceID) throws -> AudioDeviceIOProcID {
+        precondition(gate.drained)
+        guard events.isAvailable else { throw CoreAudioError.missingProperty("Render event semaphore") }
+        let session = gate.session
         var createdIOProcID: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&createdIOProcID, deviceID, nil) {
             inNow, inInputData, _, outOutputData, _ in
             _ = self.processIO(
                 inNow: inNow,
                 inInputData: inInputData,
-                outOutputData: outOutputData
+                outOutputData: outOutputData,
+                session: session
             )
         }
         guard status == noErr, let validIOProcID = createdIOProcID else {
@@ -741,7 +717,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     func processIO(
         inNow: UnsafePointer<AudioTimeStamp>,
         inInputData: UnsafePointer<AudioBufferList>,
-        outOutputData: UnsafeMutablePointer<AudioBufferList>
+        outOutputData: UnsafeMutablePointer<AudioBufferList>,
+        session: UInt64 = 0
     ) -> OSStatus {
         let outBuffers = UnsafeMutableAudioBufferListPointer(outOutputData)
         guard outBuffers.count > 0 else { return noErr }
@@ -749,22 +726,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let outFrames = frameCount(of: outBuffers)
         guard outFrames > 0 else { return noErr }
 
+        guard gate.enter(session) else {
+            zeroOutputBuffers(outBuffers)
+            return noErr
+        }
+        defer { gate.leave() }
         guard activeFlag.load(ordering: .acquiring) else {
-            zeroOutputBuffers(outBuffers)
-            return noErr
-        }
-
-        if renderSuspendedFlag.load(ordering: .sequentiallyConsistent) {
-            zeroOutputBuffers(outBuffers)
-            ioCallbackCounter.wrappingAdd(1, ordering: .releasing)
-            return noErr
-        }
-        inRenderBodyFlag.store(true, ordering: .sequentiallyConsistent)
-        defer {
-            inRenderBodyFlag.store(false, ordering: .releasing)
-            ioCallbackCounter.wrappingAdd(1, ordering: .releasing)
-        }
-        if renderSuspendedFlag.load(ordering: .sequentiallyConsistent) {
             zeroOutputBuffers(outBuffers)
             return noErr
         }
@@ -774,7 +741,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let startNsec: UInt64 = telemetryEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0
 
         let isDiscreteAtmos = discreteAtmosActiveFlag.load(ordering: .acquiring)
-            && (atmosBRIRPtr.load(ordering: .acquiring) != 0 || discrete71Engine != nil)
+            && (atmos.active.load(ordering: .acquiring) != 0 || discrete71Engine != nil)
         let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
         let inFrames = isDiscreteAtmos ? discreteInputFrameCount(of: inBuffers) : stereoInputFrameCount(of: inBuffers)
         let frames = min(inFrames, outFrames, Self.maxFrames)
@@ -818,7 +785,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             liveMultichannelFlag.store(targetIsMultichannel, ordering: .releasing)
             if targetIsMultichannel != lastLiveMultichannel {
                 lastLiveMultichannel = targetIsMultichannel
-                liveMultichannelNotifier.add(data: 1)
+                events.post(.multichannel)
             }
         } else {
             readStereoInput(from: inBuffers, frameCount: frames)
@@ -867,7 +834,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 if needStereo && !needMC {
                     // Steady-state Stereo track in Atmos 7.1.4 mode (0% CPU on 12ch engine!)
                     if atmosBRIRNeedsReset {
-                        let aBits = atmosBRIRPtr.load(ordering: .acquiring)
+                        let aBits = atmos.active.load(ordering: .acquiring)
                         if aBits != 0, let ptr = UnsafeRawPointer(bitPattern: aBits) {
                             Unmanaged<MIMOConvolverEngine>.fromOpaque(ptr).takeUnretainedValue().resetState()
                         }
@@ -886,7 +853,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 } else if needMC && !needStereo {
                     // Steady-state Multichannel Atmos / 5.1 / 7.1 track (0% CPU on Stereo chain!)
                     if musicBRIRNeedsReset {
-                        let mBits = musicBRIRPtr.load(ordering: .acquiring)
+                        let mBits = music.active.load(ordering: .acquiring)
                         if mBits != 0, let ptr = UnsafeRawPointer(bitPattern: mBits) {
                             Unmanaged<MIMOConvolverEngine>.fromOpaque(ptr).takeUnretainedValue().resetState()
                         }
@@ -951,7 +918,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             var postAURight: UnsafePointer<Float> = UnsafePointer(spatialRight)
 
             if let renderBlock = auRenderBlock, let pullBlock = pullInputBlock {
-                currentCallbackFrames = frames
+                pullStorage.frames = frames
 
                 let byteSize = UInt32(frames * MemoryLayout<Float>.size)
                 auOutputBufferList[0] = AudioBuffer(
@@ -1180,7 +1147,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 let updated = max(prevPending, excessDB)
                 pendingAutoClipTrimDBBits.store(updated.bitPattern, ordering: .releasing)
                 clipGuardCooldownRemaining = clipGuardCooldownFrames
-                autoClipGuardNotifier.add(data: 1)
+                events.post(.clipGuard)
             }
         }
 
@@ -1451,8 +1418,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         measureLFE: Bool = false
     ) -> Float? {
         // Load incoming BEFORE active to pair lock-free with commitAtmosBRIRCrossfade (which writes active then clears incoming).
-        let incomingBits = incomingAtmosBRIRPtr.load(ordering: .acquiring)
-        let activeBits = atmosBRIRPtr.load(ordering: .acquiring)
+        let incomingBits = atmos.incoming.load(ordering: .acquiring)
+        let activeBits = atmos.active.load(ordering: .acquiring)
+        if incomingBits != lastAtmosCandidate {
+            atmosBRIRCrossfadeProgress = 0
+            lastAtmosCandidate = incomingBits
+        }
         var filteredLFERMS: Float? = nil
 
         if activeBits != 0, let activeOpaque = UnsafeRawPointer(bitPattern: activeBits) {
@@ -1630,8 +1601,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
 
         // Load incoming BEFORE active to pair lock-free with commitMusicBRIRCrossfade (which writes active then clears incoming).
-        let incomingBits = incomingMusicBRIRPtr.load(ordering: .acquiring)
-        let activeBits = musicBRIRPtr.load(ordering: .acquiring)
+        let incomingBits = music.incoming.load(ordering: .acquiring)
+        let activeBits = music.active.load(ordering: .acquiring)
+        if incomingBits != lastMusicCandidate {
+            musicBRIRCrossfadeProgress = 0
+            lastMusicCandidate = incomingBits
+        }
         if activeBits != 0, let activeOpaque = UnsafeRawPointer(bitPattern: activeBits) {
             let activeBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(activeOpaque).takeUnretainedValue()
             let wide = wideEnvelopmentFlag.load(ordering: .relaxed)
@@ -1795,8 +1770,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
         // Built-in Stereo: Lock-Free Hot-Attached Apple AUSpatialMixer (HRTFHQ) Side/Rear Surround.
         var surroundBusRMS: (Float, Float, Float, Float) = (0, 0, 0, 0)
-        surroundInFlightFlag.store(true, ordering: .sequentiallyConsistent)
-        let rawPtr = surroundEnginePtr.load(ordering: .sequentiallyConsistent)
+        let rawPtr = surround.active.load(ordering: .acquiring)
         if rawPtr != 0, let opaque = UnsafeRawPointer(bitPattern: rawPtr) {
             let surround = Unmanaged<SurroundHRTFEngine>.fromOpaque(opaque).takeUnretainedValue()
             let surroundActive = (modeRaw == 2 || modeRaw == 3)
@@ -1818,7 +1792,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 surroundFadedOutFlag.store(true, ordering: .releasing)
             }
         }
-        surroundInFlightFlag.store(false, ordering: .releasing)
 
         guard measureSpeakers else { return nil }
         let (rl, rr) = computePairRMS(srcLeft, srcRight)
@@ -1918,9 +1891,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let srcRight = spatialRight
         let maxCap = Self.maxFrames
 
-        pullInputBlock = { [unowned self] _, _, frameCount, _, inputDataList in
+        pullInputBlock = { [pullStorage] _, _, frameCount, _, inputDataList in
             let requested = min(Int(frameCount), maxCap)
-            let available = min(requested, self.currentCallbackFrames)
+            let available = min(requested, pullStorage.frames)
             let byteSize = UInt32(requested * MemoryLayout<Float>.size)
 
             let buffers = UnsafeMutableAudioBufferListPointer(inputDataList)

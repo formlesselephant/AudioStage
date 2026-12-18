@@ -19,7 +19,9 @@ struct SafetyTests {
         buffer.frameLength = 64
         for channel in 0..<4 { buffer.floatChannelData![channel].update(repeating: 0.1, count: 64) }
         do {
-            let file = try AVAudioFile(forWriting: source, settings: format.settings)
+            var settings = format.settings
+            settings[AVLinearPCMIsNonInterleaved] = false
+            let file = try AVAudioFile(forWriting: source, settings: settings)
             try file.write(from: buffer)
         }
         let original = try Data(contentsOf: source)

@@ -182,6 +182,8 @@ final class AUPluginManager {
             options: []
         )
 
+        // A superseded instantiation must not replace the owner of a live render block.
+        try Task.checkCancellation()
         if factoryDefaultStates[descriptor.id] == nil, let defaultState = instantiated.fullState {
             factoryDefaultStates[descriptor.id] = defaultState
         }

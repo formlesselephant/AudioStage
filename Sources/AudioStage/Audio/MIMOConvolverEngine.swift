@@ -110,7 +110,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     let maxFrames: Int
 
     private let activeSpeakers: [Bool]
-    private var fdlDecayCountdown: [Int]
+    private let fdlDecayCountdown: UnsafeMutablePointer<Int>
 
     private let dftFwd: vDSP_DFT_Setup
     private let dftInv: vDSP_DFT_Setup
@@ -149,7 +149,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var fifoInCount: Int = 0
     private var fifoOutRead: Int = 0
     private var fifoOutAvailable: Int = 0
-    private var fifoSpeakerMask: [Bool]
+    private var fifoSpeakerMask: UInt16 = 0
 
     // Clean Constant-Power Stereo -> BRIR Surround & Center Focus Steering DSP (zero Schroeder all-pass / long artificial reverb!)
     private var bassCrossL = BRIROnePoleLP()
@@ -183,9 +183,9 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         let fft = block * 2
         let half = block
 
-        guard let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fft), .FORWARD),
-              let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fft), .INVERSE)
-        else {
+        guard let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fft), .FORWARD) else { return nil }
+        guard let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fft), .INVERSE) else {
+            vDSP_DFT_DestroySetup(fwd)
             return nil
         }
 
@@ -200,8 +200,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         self.numPartitions = max(1, (prepared.maxIRLength + block - 1) / block)
         self.maxFrames = maxFrames
         self.activeSpeakers = prepared.activeSpeakers
-        self.fdlDecayCountdown = [Int](repeating: 0, count: Self.speakerCount)
-        self.fifoSpeakerMask = [Bool](repeating: false, count: Self.speakerCount)
+        fdlDecayCountdown = .allocate(capacity: Self.speakerCount)
+        fdlDecayCountdown.initialize(repeating: 0, count: Self.speakerCount)
         self.dftFwd = fwd
         self.dftInv = inv
 
@@ -255,6 +255,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         vDSP_DFT_DestroySetup(dftFwd)
         vDSP_DFT_DestroySetup(dftInv)
 
+        fdlDecayCountdown.deinitialize(count: Self.speakerCount)
+        fdlDecayCountdown.deallocate()
         for p in prevInputs { p.deinitialize(count: blockSize); p.deallocate() }
         timeBuf.deinitialize(count: fftSize); timeBuf.deallocate()
         scratchInRe.deinitialize(count: halfFFT); scratchInRe.deallocate()
@@ -296,9 +298,9 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         fdlRe.update(repeating: 0, count: Self.speakerCount * numPartitions * halfFFT)
         fdlIm.update(repeating: 0, count: Self.speakerCount * numPartitions * halfFFT)
         fdlHead = 0
+        fifoSpeakerMask = 0
         for k in 0..<Self.speakerCount {
             fdlDecayCountdown[k] = 0
-            fifoSpeakerMask[k] = false
             fifoIn[k].update(repeating: 0, count: blockSize)
         }
         fifoInCount = 0
@@ -639,11 +641,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         var produced = 0
         var consumed = 0
 
-        for k in 0..<Self.speakerCount {
-            if (activeMask & (1 << k)) != 0 {
-                fifoSpeakerMask[k] = true
-            }
-        }
+        fifoSpeakerMask |= activeMask
 
         while consumed < frames {
             let space = blockSize - fifoInCount
@@ -654,7 +652,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
                         from: speakerBufs[k].advanced(by: consumed),
                         count: toCopy
                     )
-                } else if fifoSpeakerMask[k] {
+                } else if fifoSpeakerMask & (1 << k) != 0 {
                     fifoIn[k].advanced(by: fifoInCount).update(repeating: 0, count: toCopy)
                 }
             }
@@ -662,11 +660,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             consumed += toCopy
 
             if fifoInCount == blockSize {
-                var blockMask: UInt16 = 0
-                for k in 0..<Self.speakerCount where fifoSpeakerMask[k] {
-                    blockMask |= (1 << k)
-                    fifoSpeakerMask[k] = (activeMask & (1 << k)) != 0
-                }
+                let blockMask = fifoSpeakerMask
+                fifoSpeakerMask = activeMask
                 processExactBlock(
                     sampleOffset: 0,
                     useFIFOInputs: true,

@@ -6,7 +6,8 @@ final class AggregateDeviceManager {
     private(set) var aggregateDeviceID: AudioDeviceID = kAudioObjectUnknown
 
     func createAggregateDevice(outputDeviceUID: String, tapUID: String) throws -> AudioDeviceID {
-        destroyAggregateDevice()
+        let destroyStatus = destroyAggregateDevice()
+        guard destroyStatus == noErr else { throw CoreAudioError.osStatus(destroyStatus, "AudioHardwareDestroyAggregateDevice") }
 
         let aggregateUID = "io.github.formlesselephant.AudioStage.aggregate.\(UUID().uuidString)"
         let subDeviceDict: [String: Any] = [
@@ -38,9 +39,11 @@ final class AggregateDeviceManager {
         return deviceID
     }
 
-    func destroyAggregateDevice() {
-        guard aggregateDeviceID != kAudioObjectUnknown else { return }
-        _ = AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
+    @discardableResult func destroyAggregateDevice() -> OSStatus {
+        guard aggregateDeviceID != kAudioObjectUnknown else { return noErr }
+        let status = AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
+        guard status == noErr || status == kAudioHardwareBadDeviceError || status == kAudioHardwareBadObjectError else { return status }
         aggregateDeviceID = kAudioObjectUnknown
+        return noErr
     }
 }

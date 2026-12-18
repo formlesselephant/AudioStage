@@ -299,10 +299,9 @@ final class AppController {
         signalMonitorController.hide()
         pluginManager.saveCurrentStateNow()
         releaseVirtualReceiverIfEngaged()
-        pipeline.stop()
-        pipeline.setAURenderBlock(nil)
+        let stopped = pipeline.stop()
         pluginWindowController.hide()
-        pluginManager.unloadCurrentPlugin()
+        if stopped && pipeline.detachAU() { pluginManager.unloadCurrentPlugin() }
     }
 
     // MARK: - User Actions
@@ -507,7 +506,7 @@ final class AppController {
 
         guard let profile = preferences.deviceProfile(for: deviceUID) else {
             persistCurrentDeviceProfile()
-            if !pipeline.isIOProcRunning {
+            if pipeline.canConfigureWhileStopped {
                 pluginManager.applyPendingDeviceStateIfNeeded()
             }
             return
@@ -527,7 +526,7 @@ final class AppController {
                     activeLoadTask = nil
                     pluginWindowController.hide()
                     pluginWindowController.invalidateLoadedUnit()
-                    pipeline.setAURenderBlock(nil)
+                    guard pipeline.detachAU() else { activeProfileDeviceUID = nil; return }
                     pluginManager.selectNonePlugin(saveCurrent: false)
                 }
             } else if let desc = pluginManager.availablePlugins.first(where: { $0.id == savedPluginID }),
@@ -535,14 +534,14 @@ final class AppController {
             {
                 activeLoadTask?.cancel()
                 activeLoadTask = nil
-                pipeline.setAURenderBlock(nil)
+                guard pipeline.detachAU() else { activeProfileDeviceUID = nil; return }
                 pluginWindowController.invalidateLoadedUnit()
                 pluginManager.unloadInstanceKeepingSelection()
                 pluginManager.selectDescriptorWithoutLoading(desc)
-            } else if !pipeline.isIOProcRunning {
+            } else if pipeline.canConfigureWhileStopped {
                 pluginManager.applyPendingDeviceStateIfNeeded()
             }
-        } else if !pipeline.isIOProcRunning {
+        } else if pipeline.canConfigureWhileStopped {
             pluginManager.applyPendingDeviceStateIfNeeded()
         }
     }
@@ -812,6 +811,7 @@ final class AppController {
     /// Note: Even when Music and Atmos share the same BRIR file, they receive distinct `MIMOConvolverEngine`
     /// instances so mixed-playlist Stereo <-> Atmos crossfades never double-advance FDL state.
     private func prepareActiveBRIRsWhileStopped(sampleRate: Double) {
+        guard pipeline.canConfigureWhileStopped else { return }
         brirLoadError = nil
         let musicRoomTail = preferences.musicBRIRRoomTail
         let atmosRoomTail = preferences.atmosBRIRRoomTail
@@ -1028,8 +1028,8 @@ final class AppController {
 
         activeLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.pipeline.setAURenderBlockSmooth(nil)
-            guard !Task.isCancelled else { return }
+            guard await self.pipeline.setAURenderBlockSmooth(nil),
+                  !Task.isCancelled, self.pipeline.isAUDetached else { return }
             self.pluginManager.selectNonePlugin()
             self.persistCurrentDeviceProfile()
             self.refreshUI()
@@ -1048,7 +1048,7 @@ final class AppController {
             loadPlugin(descriptor, openWindowOnReady: false)
         } else {
             pluginManager.saveCurrentStateNow()
-            pipeline.setAURenderBlock(nil)
+            guard pipeline.detachAU() else { return }
             pluginWindowController.invalidateLoadedUnit()
             pluginManager.unloadInstanceKeepingSelection()
             pluginManager.selectDescriptorWithoutLoading(descriptor)
@@ -1171,8 +1171,8 @@ final class AppController {
                 defer { self.isSwitchingSampleRate = false }
 
                 if shouldBeRunning {
-                    await self.pipeline.suspendForSampleRateSwitch()
-                    guard !Task.isCancelled, !self.isSystemSleeping else { return }
+                    guard await self.pipeline.suspendForSampleRateSwitch(),
+                          !Task.isCancelled, !self.isSystemSleeping else { return }
 
                     let confirmedRate: Double
                     do {
@@ -1180,14 +1180,14 @@ final class AppController {
                             device: device,
                             to: targetHardwareRate,
                             whileSwitching: { [weak self] in
-                                guard let self else { return }
+                                guard let self, self.pipeline.canConfigureWhileStopped else { return }
                                 if self.preferences.sourceMode == .atmos714 {
                                     self.virtualReceiver.syncVirtualSampleRate(targetHardwareRate)
                                 }
                                 if self.pluginManager.audioUnit != nil {
                                     do {
                                         let updatedBlock = try self.pluginManager.updateSampleRate(targetHardwareRate)
-                                        self.pipeline.setAURenderBlockWhileStopped(updatedBlock)
+                                        self.pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: self.pluginManager.audioUnit)
                                     } catch {
                                         self.pipeline.setAURenderBlockWhileStopped(nil)
                                         self.pluginLoadError = error.localizedDescription
@@ -1203,13 +1203,13 @@ final class AppController {
 
                     guard !Task.isCancelled, !self.isSystemSleeping else { return }
 
-                    if abs(confirmedRate - targetHardwareRate) >= 1.0 {
+                    if self.pipeline.canConfigureWhileStopped, abs(confirmedRate - targetHardwareRate) >= 1.0 {
                         if self.preferences.sourceMode == .atmos714 {
                             self.virtualReceiver.syncVirtualSampleRate(confirmedRate)
                         }
                         if self.pluginManager.audioUnit != nil {
                             let updatedBlock = try? self.pluginManager.updateSampleRate(confirmedRate)
-                            self.pipeline.setAURenderBlockWhileStopped(updatedBlock)
+                            self.pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: self.pluginManager.audioUnit)
                         }
                         self.prepareActiveBRIRsWhileStopped(sampleRate: confirmedRate)
                         self.pipeline.updateSurroundSampleRateInPlace(confirmedRate)
@@ -1234,8 +1234,8 @@ final class AppController {
             let isCurrentlyRunning = self.pipeline.isIOProcRunning
             if forceReconnectIfSameRate || (shouldBeRunning && !isCurrentlyRunning) || (!shouldBeRunning && isCurrentlyRunning) {
                 if shouldBeRunning {
-                    await self.pipeline.suspendForSampleRateSwitch()
-                    guard !Task.isCancelled, !self.isSystemSleeping else { return }
+                    guard await self.pipeline.suspendForSampleRateSwitch(),
+                          !Task.isCancelled, !self.isSystemSleeping else { return }
                     self.reconnectPipeline(preserveTapIfPossible: true, waitForSignalOnFadeIn: true)
                 } else {
                     await self.pipeline.fadeOutAndStop()
@@ -1787,7 +1787,7 @@ final class AppController {
             activeLoadTask = nil
             if pluginManager.audioUnit != nil {
                 pluginManager.saveCurrentStateNow()
-                pipeline.setAURenderBlock(nil)
+                guard pipeline.detachAU() else { refreshUI(); return }
                 pluginWindowController.invalidateLoadedUnit()
                 pluginManager.unloadInstanceKeepingSelection()
             }
@@ -1817,11 +1817,12 @@ final class AppController {
         activeLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                await self.pipeline.setAURenderBlockSmooth(nil)
-                guard !Task.isCancelled else { return }
+                guard await self.pipeline.setAURenderBlockSmooth(nil),
+                      !Task.isCancelled, self.pipeline.isAUDetached else { return }
                 let unit = try await self.pluginManager.loadPlugin(descriptor, sampleRate: targetSampleRate)
-                guard !Task.isCancelled else { return }
-                await self.pipeline.setAURenderBlockSmooth(unit.renderBlock)
+                guard !Task.isCancelled, await self.pipeline.setAURenderBlockSmooth(unit, ifCurrent: {
+                    self.pluginManager.audioUnit === unit
+                }), !Task.isCancelled else { return }
                 self.persistCurrentDeviceProfile()
                 if openWindowOnReady {
                     self.pluginWindowController.show(for: unit, title: descriptor.name)
@@ -1863,7 +1864,7 @@ final class AppController {
         reconnectTask = Task { @MainActor [weak self] in
             guard let self, !self.isSystemSleeping else { return }
             if preserveTapIfPossible {
-                await self.pipeline.suspendForSampleRateSwitch()
+                guard await self.pipeline.suspendForSampleRateSwitch() else { return }
             } else {
                 await self.pipeline.fadeOutAndStop()
             }
@@ -1921,8 +1922,11 @@ final class AppController {
             releaseVirtualReceiverIfEngaged()
         }
 
-        if !preserveTapIfPossible || !isRunningTarget {
-            pipeline.stop(keepCustomBRIRs: isRunningTarget)
+        // Preserve the Tap, never an active reader of the BRIR/AU being reconfigured below.
+        guard pipeline.stopForConfiguration(preserveTap: preserveTapIfPossible && isRunningTarget,
+                                            keepBRIRs: isRunningTarget) else {
+            refreshUI()
+            return
         }
 
         if let realDevice, isRunningTarget {
@@ -1932,11 +1936,14 @@ final class AppController {
                 pluginManager.applyPendingDeviceStateIfNeeded()
                 do {
                     let updatedBlock = try pluginManager.updateSampleRate(realDevice.sampleRate)
-                    pipeline.setAURenderBlockWhileStopped(updatedBlock)
+                    pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: pluginManager.audioUnit)
                 } catch {
                     pipeline.setAURenderBlockWhileStopped(nil)
                     pluginLoadError = error.localizedDescription
                 }
+            } else {
+                // Invalidation may have raced a pending async detach in the previous session.
+                pipeline.setAURenderBlockWhileStopped(nil)
             }
         }
 
