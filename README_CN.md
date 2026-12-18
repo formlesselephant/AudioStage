@@ -6,6 +6,10 @@
 
 100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，零第三方依赖。
 
+<p align="center">
+  <img src="docs/assets/audiostage-demo.gif" alt="AudioStage Signal Monitor 实时 7.1.4 声场与 Bypass 对比演示" width="680" />
+</p>
+
 ## 核心特性（`v3.8.0`）
 
 - **双模式音频源路由（`Source ▸`）**：
@@ -57,7 +61,12 @@ flowchart LR
 
 ### 一、安装 AudioStage
 
-#### 方式 1：直接下载预编译版本（推荐）
+#### 方式 1：国内高速离线完整包（免 GitHub / 零联网一键安装，推荐）
+内含已签名的 `AudioStage.app`、9 套正式 BRIR 预设、离线依赖（官方 `BlackHole 16ch` 安装包 + `ZL Equalizer 2` AU 插件）及全量离线文档库（总计仅 `16 MB`）：
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载最新版 `AudioStage-v3.8.0-Offline-arm64.zip`。
+2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后将其拖入回车），按提示 30 秒完成全部安装并自动启动。
+
+#### 方式 2：从 GitHub Releases 下载单应用包
 1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.8.0-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 首次打开前在终端执行一次解除自签名隔离命令：
@@ -66,7 +75,7 @@ flowchart LR
    ```
 4. 在 `/Applications` 或 Spotlight 中启动 **AudioStage**。
 
-#### 方式 2：从源码构建
+#### 方式 3：从源码构建
 ```bash
 git clone https://github.com/formlesselephant/AudioStage.git
 cd AudioStage

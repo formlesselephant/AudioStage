@@ -71,6 +71,8 @@ Built on Apple Accelerate `vDSP_DFT_zrop` uniform partitioned overlap-save (UPOL
    ```
 3. Launch **AudioStage** from `/Applications/` or Spotlight.
 
+> **Mainland China Offline Bundle (~16 MB)**: If GitHub is slow or blocked, download `AudioStage-v3.8.0-Offline-arm64.zip` (app + 9 BRIRs + offline `BlackHole 16ch` & `ZL Equalizer 2` AU + complete offline docs + one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**).
+
 ### Option B: Build from Source
 Requires only Xcode Command Line Tools (`xcode-select --install`):
 ```bash

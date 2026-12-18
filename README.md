@@ -6,6 +6,10 @@ A minimalist native macOS menu bar spatial audio engine, MIMO BRIR room convolve
 
 Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) and zero third-party package dependencies.
 
+<p align="center">
+  <img src="docs/assets/audiostage-demo.gif" alt="AudioStage Live 7.1.4 Signal Monitor & Bypass Demo" width="680" />
+</p>
+
 ## Key Features (`v3.8.0`)
 
 - **Dual-Mode Audio Routing (`Source ▸`)**:
@@ -65,6 +69,8 @@ For the full **3-layer walkthrough** (Layer 1: Rendering Architecture & Principl
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
    ```
 4. Launch **AudioStage** from `/Applications` or Spotlight.
+
+> **Mainland China Mirror (Offline All-in-One Bundle, ~16 MB)**: If GitHub is slow or unreachable, download `AudioStage-v3.8.0-Offline-arm64.zip` (includes `AudioStage.app`, all 9 BRIR presets, offline `BlackHole 16ch` + `ZL Equalizer 2` AU dependencies, full offline docs, and one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**).
 
 #### Option B: Build from Source
 ```bash

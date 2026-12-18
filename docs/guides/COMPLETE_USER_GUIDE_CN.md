@@ -63,7 +63,12 @@ AudioStage 使用 Apple Accelerate `vDSP_DFT_zrop` 实现均匀分块重叠保�
 
 ## 2.1 安装 AudioStage
 
-### 方式 A：下载预编译版本（推荐）
+### 方式 A：国内高速离线完整包（免 GitHub / 零联网，推荐）
+内含 `AudioStage.app`、9 套正式 BRIR、离线依赖（官方 `BlackHole 16ch` `.pkg` + `ZL Equalizer 2` AU）与全量离线文档（仅 `16 MB`）：
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.8.0-Offline-arm64.zip`。
+2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后拖入回车），按提示完成全部安装后可直接跳至 **2.3 首次启用**。
+
+### 方式 B：从 GitHub Releases 下载预编译版本
 1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.8.0-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
 2. 首次打开前在终端执行一次解除开源自签名隔离命令：
    ```bash
@@ -71,7 +76,7 @@ AudioStage 使用 Apple Accelerate `vDSP_DFT_zrop` 实现均匀分块重叠保�
    ```
 3. 从 `/Applications/` 或 Spotlight 启动 **AudioStage**，菜单栏右侧会出现三竖条均衡器图标。
 
-### 方式 B：从源码构建
+### 方式 C：从源码构建
 仅需安装 Xcode Command Line Tools（`xcode-select --install`）：
 ```bash
 git clone https://github.com/formlesselephant/AudioStage.git
