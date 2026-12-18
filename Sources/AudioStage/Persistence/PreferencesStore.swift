@@ -338,12 +338,10 @@ final class PreferencesStore {
 
     var isAutoSampleRateEnabled: Bool {
         get {
-            if defaults.object(forKey: autoSampleRateKey) == nil {
-                return true
-            }
-            return defaults.bool(forKey: autoSampleRateKey)
+            sourceMode != .atmos714 && defaults.bool(forKey: autoSampleRateKey)
         }
         set {
+            guard sourceMode != .atmos714 else { return }
             defaults.set(newValue, forKey: autoSampleRateKey)
         }
     }

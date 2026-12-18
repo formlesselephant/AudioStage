@@ -47,6 +47,9 @@ final class AppController {
     private var loudnessMatchTask: Task<Void, Never>?
     private var isMatchingDryLevel = false
     private var switchingTicket: UUID?
+    private var atmosClock: AtmosClock?
+    private var failedClock: AtmosClock?
+    private var sourceRevision: UInt64 = 0
     private var isSwitchingSampleRate: Bool { switchingTicket != nil }
     private var isSystemSleeping = false
     private var isStandbyActive = false
@@ -54,6 +57,7 @@ final class AppController {
     private var virtualRoutingCooldownUntil: Date = .distantPast
 
     private var currentTrackFormat: AppleMusicTrackFormat?
+    private var trackRateRevision: UInt64?
     private var isAtmosFullPassthroughActive = false
     private var isAtmosEQOnlyActive = false
 
@@ -340,6 +344,7 @@ final class AppController {
     }
 
     private func handleManualReconnect() {
+        failedClock = nil
         pluginManager.refreshAvailablePlugins()
         if pluginManager.selectedDescriptor == nil, !pluginManager.isExplicitlyNoneSelected {
             pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
@@ -483,6 +488,8 @@ final class AppController {
     // MARK: - Per-Device Profile Persistence
 
     private func invalidateVolumeSession() {
+        atmosClock = nil
+        failedClock = nil
         volumeCheckTask?.cancel()
         volumeCheckTask = nil
         blockedVolumeTicket = nil
@@ -1073,6 +1080,7 @@ final class AppController {
     }
 
     private func toggleAutoSampleRate() {
+        guard preferences.sourceMode != .atmos714 else { return }
         preferences.isAutoSampleRateEnabled.toggle()
         updateStreamObserverState()
         if preferences.isAutoSampleRateEnabled {
@@ -1166,6 +1174,7 @@ final class AppController {
     private func handleDetectedTrackFormat(_ track: AppleMusicTrackFormat, forceReconnect: Bool = false) {
         guard !isSystemSleeping else { return }
         currentTrackFormat = track
+        trackRateRevision = sourceRevision
 
         let processes = CoreAudioHelpers.getAllAudioProcesses()
         let activity = currentActivity(from: processes)
@@ -1217,16 +1226,9 @@ final class AppController {
                selectedBundleIDs: preferences.selectedAppBundleIDs
            )
         {
-            if let track = currentTrackFormat {
+            if trackRateRevision == sourceRevision, let track = currentTrackFormat {
                 scheduleSampleRateSwitch(
                     targetRate: track.sampleRate,
-                    forceReconnectIfSameRate: forceReconnectIfSameRate
-                )
-                return true
-            }
-            if preferences.sourceMode == .atmos714 {
-                scheduleSampleRateSwitch(
-                    targetRate: Self.generalTargetSampleRate,
                     forceReconnectIfSameRate: forceReconnectIfSameRate
                 )
                 return true
@@ -1235,14 +1237,6 @@ final class AppController {
         }
 
         if !activity.musicOutputting && activity.otherMediaOutputting {
-            scheduleSampleRateSwitch(
-                targetRate: Self.generalTargetSampleRate,
-                forceReconnectIfSameRate: forceReconnectIfSameRate
-            )
-            return true
-        }
-
-        if preferences.sourceMode == .atmos714 && !activity.anyTargetOutputting {
             scheduleSampleRateSwitch(
                 targetRate: Self.generalTargetSampleRate,
                 forceReconnectIfSameRate: forceReconnectIfSameRate
@@ -1261,6 +1255,33 @@ final class AppController {
         routes.submit(request) { [weak self] next in await self?.applyRoute(next) }
     }
 
+    private func prepareAtmosClock(_ device: OutputDeviceInfo, _ receiver: VirtualReceiverDevice,
+                                   revision: UInt64) async {
+        guard preferences.sourceMode == .atmos714, revision == sourceRevision else { return }
+        let key = AtmosClock(device, receiver, session: preferences.volumeSession)
+        guard failedClock != key else { return }
+        let route = pipeline.routeRevision
+        func stillCurrent() -> Bool {
+            guard !isSystemSleeping, pipeline.canConfigureWhileStopped, pipeline.routeRevision == route,
+                  revision == sourceRevision, preferences.sourceMode == .atmos714,
+                  preferences.volumeSession == key.session, preferences.isDeviceEnabled(device.uid),
+                  let output = try? CoreAudioHelpers.getDefaultOutputDeviceID(),
+                  output == (virtualReceiver.isEngaged ? receiver.id : device.id),
+                  let active = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs),
+                  active.id == device.id, active.uid == device.uid else { return false }
+            return true
+        }
+        let actual = await key.negotiate(entry: atmosClock != key, current: stillCurrent,
+                                         read: { try CoreAudioHelpers.getOutputDeviceInfo(for: $0) },
+                                         write: { output, rate in
+            try await self.sampleRateController.switchSampleRate(device: output, to: rate)
+        })
+        guard !Task.isCancelled, sourceRevision == revision, key.session == preferences.volumeSession,
+              route == pipeline.routeRevision else { return }
+        if actual != nil && stillCurrent() { atmosClock = key; failedClock = nil }
+        else { failedClock = key }
+    }
+
     private func applyRoute(_ request: RouteTransactions.Request) async {
         guard !isSystemSleeping, !Task.isCancelled else { return }
         let device = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
@@ -1271,7 +1292,9 @@ final class AppController {
         guard plan.reconnect else { refreshUI(); return }
         cancelStandbyTimer()
         let ticket = UUID()
-        if plan.hardwareRate != nil { switchingTicket = ticket }
+        let revision = sourceRevision
+        if case .runningAtmos714 = desired { switchingTicket = ticket }
+        else if plan.hardwareRate != nil { switchingTicket = ticket }
         defer {
             if switchingTicket == ticket { switchingTicket = nil }
             if pendingDeviceCheck && !isSystemSleeping && !isSwitchingSampleRate && !Task.isCancelled {
@@ -1282,20 +1305,27 @@ final class AppController {
             }
         }
         let finished = await pipeline.transition(preserveTap: plan.reuse, prepare: {
+            guard revision == self.sourceRevision else { return }
             if request.restore { self.releaseVirtualReceiverIfEngaged() }
+            if case .runningAtmos714(let physical, let receiver) = desired {
+                await self.prepareAtmosClock(physical, receiver, revision: revision)
+                return
+            }
             guard let device, let rate = plan.hardwareRate, self.preferences.isAutoSampleRateEnabled,
                   self.preferences.isDeviceEnabled(device.uid),
                   self.virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: self.preferences.enabledDeviceUIDs)?.uid == device.uid else { return }
             // The final reconnect reads HAL again; never publish a guessed format on failure.
             _ = try? await self.sampleRateController.switchSampleRate(device: device, to: rate) {
                 guard plan.reuse, self.pipeline.canConfigureWhileStopped else { return }
-                if self.preferences.sourceMode == .atmos714 { self.virtualReceiver.syncVirtualSampleRate(rate) }
                 self.prepareActiveBRIRsWhileStopped(sampleRate: rate)
                 self.pipeline.updateSurroundSampleRateInPlace(rate)
             }
         }, finish: {
             guard !self.isSystemSleeping else { return }
-            self.reconnectPipeline(preserveTapIfPossible: plan.reuse, waitForSignalOnFadeIn: request.waitForSignal)
+            // A newer source change already queued its own transition and restore policy.
+            guard revision == self.sourceRevision else { return }
+            self.reconnectPipeline(preserveTapIfPossible: plan.reuse, waitForSignalOnFadeIn: request.waitForSignal,
+                                   afterClockTransaction: self.switchingTicket == ticket && self.preferences.sourceMode == .atmos714)
             if request.sourceChange {
                 let activity = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
                 self.arbitrateSampleRateIfNeeded(activity: activity)
@@ -1372,7 +1402,7 @@ final class AppController {
             sourceMode: preferences.sourceMode,
             selectedBundleIDs: preferences.selectedAppBundleIDs
         )
-        // Always observe Apple Music in Atmos 7.1.4 mode for lossless rate + Atmos intro hint!
+        // Keep format hints for channel routing even when track-driven clock changes are off.
         let needsAtmosDetection = (preferences.sourceMode == .atmos714) || (preferences.atmosMode != .fullProcessing)
         let shouldObserve = isMusicAppRunning()
             && musicInScope
@@ -1554,7 +1584,7 @@ final class AppController {
                    sourceMode: preferences.sourceMode,
                    selectedBundleIDs: preferences.selectedAppBundleIDs
                ),
-               let track = currentTrackFormat,
+               trackRateRevision == sourceRevision, let track = currentTrackFormat,
                let targetRate = SampleRateController.selectBestSupportedSampleRate(
                    target: track.sampleRate,
                    supported: sysDefault.availableSampleRates
@@ -1563,8 +1593,7 @@ final class AppController {
             {
                 scheduleSampleRateSwitch(targetRate: track.sampleRate, forceReconnectIfSameRate: true)
                 return
-            } else if (preferences.sourceMode == .atmos714 && preferences.isDeviceEnabled(sysDefault.uid))
-                || (!activity.musicOutputting && activity.otherMediaOutputting),
+            } else if !activity.musicOutputting && activity.otherMediaOutputting,
                 let targetRate = SampleRateController.selectBestSupportedSampleRate(
                     target: Self.generalTargetSampleRate,
                     supported: sysDefault.availableSampleRates
@@ -1632,9 +1661,6 @@ final class AppController {
             return
         }
 
-        if preferences.sourceMode == .atmos714 {
-            virtualReceiver.syncVirtualSampleRate(latestDevice.sampleRate)
-        }
         reconnectPipeline(preserveTapIfPossible: true, waitForSignalOnFadeIn: true)
     }
 
@@ -1899,6 +1925,10 @@ final class AppController {
     }
 
     private func scheduleSmoothSourceTransition(restoreVirtualFirst: Bool) {
+        sourceRevision &+= 1
+        atmosClock = nil
+        failedClock = nil
+        // Classification remains useful, but a previous source's rate is not a new request.
         enqueueRoute(.init(force: true, reuse: false, waitForSignal: false, restore: restoreVirtualFirst, sourceChange: true))
     }
 
@@ -1912,7 +1942,8 @@ final class AppController {
 
     private func reconnectPipeline(
         preserveTapIfPossible: Bool = false,
-        waitForSignalOnFadeIn: Bool = false
+        waitForSignalOnFadeIn: Bool = false,
+        afterClockTransaction: Bool = false
     ) {
         guard !isSystemSleeping else { return }
         cancelStandbyTimer()
@@ -1931,6 +1962,23 @@ final class AppController {
         _ = updateAtmosStateFlags(activity: activity)
 
         let startMode = resolveDesiredStartMode(processes: processes, realDevice: realDevice)
+        if case .runningAtmos714(let physical, let receiver) = startMode {
+            let key = AtmosClock(physical, receiver, session: preferences.volumeSession)
+            let aligned = AtmosClock.matches((try? CoreAudioHelpers.getNominalSampleRate(receiver.id)) ?? 0, physical.sampleRate)
+            if afterClockTransaction && atmosClock == key && !aligned { failedClock = key }
+            if failedClock == key {
+                pipeline.stop()
+                releaseVirtualReceiverIfEngaged()
+                syncPluginLifecycleForCurrentState()
+                refreshUI()
+                return
+            }
+            if atmosClock != key || !aligned {
+                // Startup, device changes and wake also go through the serialized worker.
+                scheduleSmoothReconnect(waitForSignalOnFadeIn: waitForSignalOnFadeIn)
+                return
+            }
+        }
         let isRunningTarget: Bool
         let wantsVirtualEngaged: Bool
         switch startMode {
@@ -2215,6 +2263,12 @@ final class AppController {
             model.canToggleBypass = false
         }
 
+        if failedClock != nil && preferences.sourceMode == .atmos714 {
+            model.visualState = .error
+            model.statusSummary = "Atmos Sample Rate Unavailable · Reconnect"
+            model.canToggleBypass = false
+        }
+
         if shouldRebuild {
             let processes = CoreAudioHelpers.getAllAudioProcesses()
             let musicPreset = availableBRIRPresets.first { $0.filename == preferences.musicBRIRFilename }
@@ -2259,7 +2313,7 @@ final class AppController {
             model.isSignalMonitorVisible = signalMonitorController.isVisible
             model.isLaunchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
             model.canToggleDeviceTakeover = (activeDevice != nil)
-            model.canToggleSampleRate = true
+            model.canToggleSampleRate = preferences.sourceMode != .atmos714
             model.canReconnect = true
             model.availablePluginNames = pluginManager.availablePlugins.map(\.menuTitle)
             model.selectedPluginName = pluginManager.selectedDescriptor?.menuTitle

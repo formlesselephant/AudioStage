@@ -91,7 +91,7 @@ struct MenuBarViewModel {
     var isExcludeCallsEnabled: Bool = true
     var selectableApps: [SelectableAppInfo] = []
     var isEnabledForDevice: Bool = false
-    var isAutoSampleRateEnabled: Bool = true
+    var isAutoSampleRateEnabled: Bool = false
     var atmosMode: AtmosMode = .eqOnly
     var atmosGain: AtmosGainPreset = .zero
     var outputGainDB: Float = 0.0

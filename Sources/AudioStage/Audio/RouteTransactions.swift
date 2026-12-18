@@ -54,7 +54,9 @@ struct RoutePlan {
     @MainActor init(request: RouteTransactions.Request, device: OutputDeviceInfo?, enabled: Bool,
                     desired: PipelineStartMode, pipeline: AudioPipelineCoordinator) {
         var rate: Double?
-        if enabled, let device, let requested = request.rate, requested.isFinite, requested > 0,
+        let acceptsTrackRate: Bool
+        if case .runningAtmos714 = desired { acceptsTrackRate = false } else { acceptsTrackRate = enabled }
+        if acceptsTrackRate, let device, let requested = request.rate, requested.isFinite, requested > 0,
            let chosen = SampleRateController.selectBestSupportedSampleRate(target: requested, supported: device.availableSampleRates),
            abs(chosen - device.sampleRate) >= 1 { rate = chosen }
         hardwareRate = rate

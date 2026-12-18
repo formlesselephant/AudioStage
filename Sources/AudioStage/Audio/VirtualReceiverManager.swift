@@ -251,10 +251,10 @@ final class VirtualReceiverManager {
         }
         try CoreAudioHelpers.setAtmos714ChannelLayout(on: virtualDevice.id)
 
-        if let currentBHRate = try? CoreAudioHelpers.getNominalSampleRate(virtualDevice.id),
-           abs(currentBHRate - sampleRate) >= 1.0
-        {
-            try? CoreAudioHelpers.setNominalSampleRate(sampleRate, on: virtualDevice.id)
+        // Clock writes belong to the serialized route transaction, never to graph startup.
+        guard AtmosClock.matches(try CoreAudioHelpers.getNominalSampleRate(physicalOutput.id), sampleRate),
+              AtmosClock.matches(try CoreAudioHelpers.getNominalSampleRate(virtualDevice.id), sampleRate) else {
+            throw CoreAudioError.invalidPropertyData("Atmos sample rates changed during setup")
         }
 
         if awaitingPhysicalCheck || !isEngaged || savedPhysicalOutputUID != physicalOutput.uid || engagedVirtualDevice?.id != virtualDevice.id {
@@ -288,17 +288,6 @@ final class VirtualReceiverManager {
         engagedVirtualDevice = virtualDevice
         isEngaged = true
         attachVolumeListeners(to: virtualDevice.id)
-    }
-
-    /// Synchronizes `BlackHole 16ch`'s nominal sample rate to match the physical DAC.
-    func syncVirtualSampleRate(_ sampleRate: Double) {
-        guard let virtualDevice = engagedVirtualDevice,
-              (try? CoreAudioHelpers.getDeviceUID(virtualDevice.id)) == virtualDevice.uid else { return }
-        if let current = try? CoreAudioHelpers.getNominalSampleRate(virtualDevice.id),
-           abs(current - sampleRate) >= 1.0
-        {
-            try? CoreAudioHelpers.setNominalSampleRate(sampleRate, on: virtualDevice.id)
-        }
     }
 
     /// Strictly restores macOS Default Output Device back to the real physical output device.
