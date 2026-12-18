@@ -11,7 +11,8 @@ final class SampleRateController {
     /// 4. Nearest available rate
     /// Returns `nil` for single-rate devices (e.g., Bluetooth headphones) so hardware isn't poked.
     static func selectBestSupportedSampleRate(target: Double, supported: [Double]) -> Double? {
-        let uniqueSorted = Array(Set(supported)).sorted()
+        guard target.isFinite, target > 0 else { return nil }
+        let uniqueSorted = Array(Set(supported.filter { $0.isFinite && $0 > 0 })).sorted()
         guard uniqueSorted.count > 1 else { return nil }
 
         if let exact = uniqueSorted.first(where: { abs($0 - target) < 1.0 }) {
@@ -52,6 +53,10 @@ final class SampleRateController {
         waiter.startListening()
         defer { waiter.stopListening() }
 
+        try Task.checkCancellation()
+        guard try CoreAudioHelpers.getDeviceUID(device.id) == device.uid else {
+            throw CoreAudioError.invalidPropertyData("Output changed before rate write")
+        }
         try CoreAudioHelpers.setNominalSampleRate(chosenRate, on: device.id)
 
         // Overlap CPU work (AU + AUSpatialMixer format update) with hardware/DAC re-clocking.
@@ -72,13 +77,14 @@ final class SampleRateController {
             }
         }
 
-        guard !Task.isCancelled else {
-            return (try? CoreAudioHelpers.getNominalSampleRate(device.id)) ?? chosenRate
-        }
+        try Task.checkCancellation()
 
         // Brief 15 ms post-lock settle cushion for external USB DAC digital filters before fade-in.
         try await Task.sleep(for: .milliseconds(15))
-        return (try? CoreAudioHelpers.getNominalSampleRate(device.id)) ?? chosenRate
+        guard try CoreAudioHelpers.getDeviceUID(device.id) == device.uid else {
+            throw CoreAudioError.invalidPropertyData("Output changed during rate switch")
+        }
+        return try CoreAudioHelpers.getNominalSampleRate(device.id)
     }
 }
 

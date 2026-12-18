@@ -149,7 +149,7 @@ final class AudioPipelineCoordinator {
             setMusicBRIREngineWhileStopped(nil)
             setAtmosBRIREngineWhileStopped(nil)
         }
-        if !preserveTap { state = currentOutputDevice.map { .paused($0) } ?? .idle }
+        state = currentOutputDevice.map { .paused($0) } ?? .idle
         return true
     }
 
@@ -208,26 +208,28 @@ final class AudioPipelineCoordinator {
         return state
     }
 
-    func suspendForSampleRateSwitch() async -> Bool {
-        var stopped = false
-        await runSerialized(stopping: true) {
-            let version = self.revision
+    /// Cancellation is optional before teardown, never after it. A synchronous restart
+    /// takes over the cleanup obligation by advancing revision. Capture the ticket inside
+    /// the serialized job, not after resuming the caller on the main actor.
+    @discardableResult
+    func transition(preserveTap: Bool, prepare: @escaping @MainActor () async -> Void = {},
+                    finish: @escaping @MainActor () -> Void) async -> Bool {
+        var completed = false
+        await runSerialized {
+            let before = self.revision
             if self.isIOProcRunning { await self.waitForMasterFadeOut() }
-            guard version == self.revision else { return }
+            guard before == self.revision else { return }
             guard !Task.isCancelled else { self.renderEngine.cancelMasterFadeOut(); return }
-            stopped = self.stopForConfiguration(preserveTap: true, keepBRIRs: true)
+            guard self.stopForConfiguration(preserveTap: preserveTap, keepBRIRs: preserveTap) else { return }
+            let ticket = self.revision
+            await prepare()
+            guard ticket == self.revision else { return }
+            finish()
+            // A no-op finish must not strand a muted Tap, even on cancellation.
+            if self.revision == ticket && preserveTap { self.stop(keepCustomBRIRs: true) }
+            completed = true
         }
-        return stopped && canConfigureWhileStopped
-    }
-
-    func fadeOutAndStop() async {
-        await runSerialized(stopping: true) {
-            let version = self.revision
-            if self.isIOProcRunning { await self.waitForMasterFadeOut() }
-            guard version == self.revision else { return }
-            guard !Task.isCancelled else { self.renderEngine.cancelMasterFadeOut(); return }
-            self.stop()
-        }
+        return completed
     }
 
     private func waitForMasterFadeOut() async {
@@ -239,12 +241,12 @@ final class AudioPipelineCoordinator {
     }
 
     /// Synchronous stops can preempt a queued operation. Never let its continuation mutate a new session.
-    private func runSerialized(stopping: Bool = false, _ operation: @escaping @MainActor () async -> Void) async {
+    private func runSerialized(_ operation: @escaping @MainActor () async -> Void) async {
         let previous = operationQueueTail
         let version = revision
         let job = Task { @MainActor in
             await previous?.value
-            guard !Task.isCancelled, self.revision == version || (stopping && self.canConfigureWhileStopped) else { return }
+            guard !Task.isCancelled, self.revision == version else { return }
             await operation()
         }
         operationQueueTail = job

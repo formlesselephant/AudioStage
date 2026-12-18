@@ -14,6 +14,7 @@ struct RenderLifetimeTests {
 
     @MainActor final class FakeHAL: PipelineHardware {
         var registered = false
+        var hasAggregate = false
         var currentTarget: TapTarget?
         var calls: [String] = []
         var fail: String?
@@ -24,13 +25,17 @@ struct RenderLifetimeTests {
         func prepare(target: TapTarget, deviceUID: String, reuseTap: Bool, renderer: RealtimeRenderEngine) throws {
             #expect(renderer.gate.drained)
             try step("prepare")
+            if !reuseTap || currentTarget != target { try step("createTap") }
             currentTarget = target
+            try step("createAggregate")
+            hasAggregate = true
+            try step("register")
             registered = true
         }
         func start() throws { try step("start") }
         func pause() throws { try step("pause") }
         func unregister() throws { try step("unregister"); registered = false }
-        func destroyAggregate() throws { try step("aggregate") }
+        func destroyAggregate() throws { try step("aggregate"); hasAggregate = false }
         func destroyTap() throws { try step("tap"); currentTarget = nil }
     }
 
@@ -183,7 +188,7 @@ struct RenderLifetimeTests {
         pipeline.setAURenderBlockWhileStopped { _, _, _, _, _, _ in -1 }
         #expect(pipeline.start(mode: mode, explicitOutputDevice: device) == .running(device))
         let first = rt.gate.session
-        let operation = Task { @MainActor in await pipeline.suspendForSampleRateSwitch() }
+        let operation = Task { @MainActor in await pipeline.transition(preserveTap: true, finish: {}) }
         operation.cancel()
         let stopped = await operation.value
         #expect(!stopped)

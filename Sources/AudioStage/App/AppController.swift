@@ -38,8 +38,8 @@ final class AppController {
     private var musicBRIRSwapTask: Task<Void, Never>?
     private var atmosBRIRSwapTask: Task<Void, Never>?
     private var brirBatchSwapTask: Task<Void, Never>?
-    private var sampleRateSwitchTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
+    private let routes = RouteTransactions()
+    private var pendingDeviceCheck = false
     private var standbyTimerTask: Task<Void, Never>?
     private var loudnessMatchTask: Task<Void, Never>?
     private var isMatchingDryLevel = false
@@ -1150,102 +1150,52 @@ final class AppController {
     }
 
     private func scheduleSampleRateSwitch(targetRate: Double, forceReconnectIfSameRate: Bool = false) {
-        sampleRateSwitchTask?.cancel()
-        sampleRateSwitchTask = Task { @MainActor [weak self] in
-            guard let self, !self.isSystemSleeping else { return }
+        enqueueRoute(.init(rate: targetRate, force: forceReconnectIfSameRate))
+    }
 
-            let device = self.virtualReceiver.resolveRealPhysicalOutputDevice(
-                preferredUIDs: self.preferences.enabledDeviceUIDs
-            )
-            let isDeviceEnabled = device.map { self.preferences.isDeviceEnabled($0.uid) } ?? false
-            let shouldBeRunning = isDeviceEnabled && !self.isAtmosFullPassthroughActive && !self.isStandbyActive
+    private func enqueueRoute(_ request: RouteTransactions.Request) {
+        routes.submit(request) { [weak self] next in await self?.applyRoute(next) }
+    }
 
-            if let device,
-               let targetHardwareRate = SampleRateController.selectBestSupportedSampleRate(
-                   target: targetRate,
-                   supported: device.availableSampleRates
-               ),
-               abs(device.sampleRate - targetHardwareRate) >= 1.0
-            {
-                self.isSwitchingSampleRate = true
-                defer { self.isSwitchingSampleRate = false }
-
-                if shouldBeRunning {
-                    guard await self.pipeline.suspendForSampleRateSwitch(),
-                          !Task.isCancelled, !self.isSystemSleeping else { return }
-
-                    let confirmedRate: Double
-                    do {
-                        confirmedRate = try await self.sampleRateController.switchSampleRate(
-                            device: device,
-                            to: targetHardwareRate,
-                            whileSwitching: { [weak self] in
-                                guard let self, self.pipeline.canConfigureWhileStopped else { return }
-                                if self.preferences.sourceMode == .atmos714 {
-                                    self.virtualReceiver.syncVirtualSampleRate(targetHardwareRate)
-                                }
-                                if self.pluginManager.audioUnit != nil {
-                                    do {
-                                        let updatedBlock = try self.pluginManager.updateSampleRate(targetHardwareRate)
-                                        self.pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: self.pluginManager.audioUnit)
-                                    } catch {
-                                        self.pipeline.setAURenderBlockWhileStopped(nil)
-                                        self.pluginLoadError = error.localizedDescription
-                                    }
-                                }
-                                self.prepareActiveBRIRsWhileStopped(sampleRate: targetHardwareRate)
-                                self.pipeline.updateSurroundSampleRateInPlace(targetHardwareRate)
-                            }
-                        )
-                    } catch {
-                        confirmedRate = (try? CoreAudioHelpers.getNominalSampleRate(device.id)) ?? device.sampleRate
-                    }
-
-                    guard !Task.isCancelled, !self.isSystemSleeping else { return }
-
-                    if self.pipeline.canConfigureWhileStopped, abs(confirmedRate - targetHardwareRate) >= 1.0 {
-                        if self.preferences.sourceMode == .atmos714 {
-                            self.virtualReceiver.syncVirtualSampleRate(confirmedRate)
-                        }
-                        if self.pluginManager.audioUnit != nil {
-                            let updatedBlock = try? self.pluginManager.updateSampleRate(confirmedRate)
-                            self.pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: self.pluginManager.audioUnit)
-                        }
-                        self.prepareActiveBRIRsWhileStopped(sampleRate: confirmedRate)
-                        self.pipeline.updateSurroundSampleRateInPlace(confirmedRate)
-                    }
-
-                    self.reconnectPipeline(preserveTapIfPossible: true, waitForSignalOnFadeIn: true)
-                    return
-                } else {
-                    await self.pipeline.fadeOutAndStop()
-                    guard !Task.isCancelled, !self.isSystemSleeping else { return }
-
-                    _ = try? await self.sampleRateController.switchSampleRate(
-                        device: device,
-                        to: targetHardwareRate
-                    )
-                    guard !Task.isCancelled, !self.isSystemSleeping else { return }
-                    self.reconnectPipeline()
-                    return
-                }
-            }
-
-            let isCurrentlyRunning = self.pipeline.isIOProcRunning
-            if forceReconnectIfSameRate || (shouldBeRunning && !isCurrentlyRunning) || (!shouldBeRunning && isCurrentlyRunning) {
-                if shouldBeRunning {
-                    guard await self.pipeline.suspendForSampleRateSwitch(),
-                          !Task.isCancelled, !self.isSystemSleeping else { return }
-                    self.reconnectPipeline(preserveTapIfPossible: true, waitForSignalOnFadeIn: true)
-                } else {
-                    await self.pipeline.fadeOutAndStop()
-                    guard !Task.isCancelled, !self.isSystemSleeping else { return }
-                    self.reconnectPipeline()
-                }
-            } else {
-                self.refreshUI()
+    private func applyRoute(_ request: RouteTransactions.Request) async {
+        guard !isSystemSleeping, !Task.isCancelled else { return }
+        let device = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
+        let desired = resolveDesiredStartMode(processes: CoreAudioHelpers.getAllAudioProcesses(), realDevice: device)
+        let plan = RoutePlan(request: request, device: device,
+                             enabled: preferences.isAutoSampleRateEnabled && (device.map { preferences.isDeviceEnabled($0.uid) } ?? false),
+                             desired: desired, pipeline: pipeline)
+        guard plan.reconnect else { refreshUI(); return }
+        isSwitchingSampleRate = plan.hardwareRate != nil
+        defer {
+            isSwitchingSampleRate = false
+            if pendingDeviceCheck && !isSystemSleeping {
+                pendingDeviceCheck = false
+                handleDeviceListChanged()
+                handleDefaultOutputDeviceChanged()
+                handleOutputSampleRateChanged()
             }
         }
+        let finished = await pipeline.transition(preserveTap: plan.reuse, prepare: {
+            if request.restore { self.releaseVirtualReceiverIfEngaged() }
+            guard let device, let rate = plan.hardwareRate, self.preferences.isAutoSampleRateEnabled,
+                  self.preferences.isDeviceEnabled(device.uid),
+                  self.virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: self.preferences.enabledDeviceUIDs)?.uid == device.uid else { return }
+            // The final reconnect reads HAL again; never publish a guessed format on failure.
+            _ = try? await self.sampleRateController.switchSampleRate(device: device, to: rate) {
+                guard plan.reuse, self.pipeline.canConfigureWhileStopped else { return }
+                if self.preferences.sourceMode == .atmos714 { self.virtualReceiver.syncVirtualSampleRate(rate) }
+                self.prepareActiveBRIRsWhileStopped(sampleRate: rate)
+                self.pipeline.updateSurroundSampleRateInPlace(rate)
+            }
+        }, finish: {
+            guard !self.isSystemSleeping else { return }
+            self.reconnectPipeline(preserveTapIfPossible: plan.reuse, waitForSignalOnFadeIn: request.waitForSignal)
+            if request.sourceChange {
+                let activity = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
+                self.arbitrateSampleRateIfNeeded(activity: activity)
+            }
+        })
+        if !finished, case .error = pipeline.state { releaseVirtualReceiverIfEngaged(); refreshUI() }
     }
 
     @discardableResult
@@ -1395,19 +1345,17 @@ final class AppController {
             guard let self, !Task.isCancelled, !self.isSystemSleeping, self.preferences.isAutoStandbyEnabled else {
                 return
             }
-            self.standbyTimerTask = nil
-
+            defer { if !Task.isCancelled { self.standbyTimerTask = nil } }
             let latestActivity = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
             guard !latestActivity.anyTargetOutputting else { return }
 
-            self.isStandbyActive = true
-            await self.pipeline.fadeOutAndStop()
-            guard !Task.isCancelled, !self.isSystemSleeping, self.isStandbyActive else { return }
-            let realDevice = self.virtualReceiver.resolveRealPhysicalOutputDevice(
-                preferredUIDs: self.preferences.enabledDeviceUIDs
-            )
-            _ = self.pipeline.start(mode: .standby, explicitOutputDevice: realDevice)
-            self.syncPluginLifecycleForCurrentState()
+            guard self.pipeline.isIOProcRunning else { return }
+            await self.pipeline.transition(preserveTap: false, finish: {
+                guard !self.isSystemSleeping else { return }
+                let latest = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
+                self.isStandbyActive = !Task.isCancelled && self.preferences.isAutoStandbyEnabled && !latest.anyTargetOutputting
+                self.reconnectPipeline()
+            })
         }
     }
 
@@ -1419,7 +1367,8 @@ final class AppController {
     // MARK: - System Event Handlers
 
     private func handleDefaultOutputDeviceChanged() {
-        guard !isSwitchingSampleRate, !isSystemSleeping else { return }
+        guard !isSystemSleeping else { return }
+        guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
 
         guard let sysDefault = try? CoreAudioHelpers.getDefaultOutputDeviceInfo() else {
             reconnectPipeline()
@@ -1535,7 +1484,8 @@ final class AppController {
     }
 
     private func handleDeviceListChanged() {
-        guard !isSwitchingSampleRate, !isSystemSleeping else { return }
+        guard !isSystemSleeping else { return }
+        guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
 
         if virtualReceiver.isEngaged && !virtualReceiver.isEngagedPhysicalOutputStillPresent() {
             handleMonitoredDeviceDisconnected()
@@ -1566,7 +1516,8 @@ final class AppController {
     }
 
     private func handleOutputSampleRateChanged() {
-        guard !isSwitchingSampleRate, !isSystemSleeping else { return }
+        guard !isSystemSleeping else { return }
+        guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
         guard let latestDevice = virtualReceiver.resolveRealPhysicalOutputDevice(
             preferredUIDs: preferences.enabledDeviceUIDs
         ) else { return }
@@ -1685,9 +1636,8 @@ final class AppController {
     }
 
     private func handleMonitoredDeviceDisconnected() {
-        guard !isSwitchingSampleRate, !isSystemSleeping else { return }
-        sampleRateSwitchTask?.cancel()
-        sampleRateSwitchTask = nil
+        guard !isSystemSleeping else { return }
+        routes.invalidate()
         cancelStandbyTimer()
         isStandbyActive = false
         releaseVirtualReceiverIfEngaged()
@@ -1840,19 +1790,7 @@ final class AppController {
     }
 
     private func scheduleSmoothSourceTransition(restoreVirtualFirst: Bool) {
-        reconnectTask?.cancel()
-        reconnectTask = Task { @MainActor [weak self] in
-            guard let self, !self.isSystemSleeping else { return }
-            await self.pipeline.fadeOutAndStop()
-            guard !Task.isCancelled, !self.isSystemSleeping else { return }
-            if restoreVirtualFirst {
-                self.releaseVirtualReceiverIfEngaged()
-            }
-            let activity = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
-            if !self.arbitrateSampleRateIfNeeded(activity: activity, forceReconnectIfSameRate: true) {
-                self.reconnectPipeline(preserveTapIfPossible: false, waitForSignalOnFadeIn: false)
-            }
-        }
+        enqueueRoute(.init(force: true, reuse: false, waitForSignal: false, restore: restoreVirtualFirst, sourceChange: true))
     }
 
     private func scheduleSmoothReconnect(
@@ -1860,23 +1798,7 @@ final class AppController {
         waitForSignalOnFadeIn: Bool = false,
         restoreVirtualOnStop: Bool = false
     ) {
-        reconnectTask?.cancel()
-        reconnectTask = Task { @MainActor [weak self] in
-            guard let self, !self.isSystemSleeping else { return }
-            if preserveTapIfPossible {
-                guard await self.pipeline.suspendForSampleRateSwitch() else { return }
-            } else {
-                await self.pipeline.fadeOutAndStop()
-            }
-            guard !Task.isCancelled, !self.isSystemSleeping else { return }
-            if restoreVirtualOnStop {
-                self.releaseVirtualReceiverIfEngaged()
-            }
-            self.reconnectPipeline(
-                preserveTapIfPossible: preserveTapIfPossible,
-                waitForSignalOnFadeIn: waitForSignalOnFadeIn
-            )
-        }
+        enqueueRoute(.init(force: true, reuse: preserveTapIfPossible, waitForSignal: waitForSignalOnFadeIn, restore: restoreVirtualOnStop))
     }
 
     private func reconnectPipeline(
@@ -2000,10 +1922,8 @@ final class AppController {
         atmosBRIRSwapTask = nil
         brirBatchSwapTask?.cancel()
         brirBatchSwapTask = nil
-        sampleRateSwitchTask?.cancel()
-        sampleRateSwitchTask = nil
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        routes.invalidate()
+        pendingDeviceCheck = false
         loudnessMatchTask?.cancel()
         loudnessMatchTask = nil
         isMatchingDryLevel = false
