@@ -42,7 +42,7 @@ final class AppController {
     private var pendingDeviceCheck = false
     private var volumeCheckTask: Task<Void, Never>?
     private var blockedVolumeTicket: UInt64?
-    private var volumeAlert: NSAlert?
+    private var volumeWarning: VolumeWarningPanel?
     private var standbyTimerTask: Task<Void, Never>?
     private var loudnessMatchTask: Task<Void, Never>?
     private var isMatchingDryLevel = false
@@ -312,6 +312,8 @@ final class AppController {
     }
 
     func shutdown() {
+        blockedVolumeTicket = nil
+        volumeWarning?.close()
         cancelAllBackgroundTasks()
 
         streamObserver.stop()
@@ -484,7 +486,7 @@ final class AppController {
         volumeCheckTask?.cancel()
         volumeCheckTask = nil
         blockedVolumeTicket = nil
-        if let alert = volumeAlert, NSApp.modalWindow === alert.window { NSApp.abortModal() }
+        volumeWarning?.close()
         preferences.endVolumeSession()
         pipeline.armVolumeCheck(preferences.volumeSession)
         virtualReceiver.beginPhysicalSession()
@@ -532,8 +534,8 @@ final class AppController {
             guard let self, !Task.isCancelled, ticket == self.preferences.volumeSession else { return }
             // Keep the muting Tap alive. Tearing it down can expose native playback.
             self.blockedVolumeTicket = ticket
-            self.refreshUI()
             self.showVolumeWarning()
+            self.refreshUI(rebuildSubmenus: false)
         }
     }
 
@@ -1013,22 +1015,29 @@ final class AppController {
     }
 
     private func showVolumeWarning() {
-        guard volumeAlert == nil, let ticket = blockedVolumeTicket,
-              ticket == preferences.volumeSession, let device = pipeline.currentOutputDevice,
-              pipeline.isIOProcRunning, !isSystemSleeping else { return }
+        guard let ticket = blockedVolumeTicket else { return }
+        // Let the first-signal task or menu tracking unwind. Never enter a nested run loop.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.blockedVolumeTicket == ticket,
+                  ticket == self.preferences.volumeSession, let device = self.pipeline.currentOutputDevice,
+                  self.pipeline.isIOProcRunning, !self.isSystemSleeping else { return }
+            if let existing = self.volumeWarning { existing.present(); return }
+            let controls = OutputControls(id: device.id, uid: device.uid)
+            // Use the session snapshot for display. No synchronous HAL query on window creation.
+            guard self.preferences.ownsVolumeSession(controls) else { return }
+            let panel = VolumeWarningPanel(deviceName: device.name) { [weak self] allow in
+                guard let self else { return }
+                self.volumeWarning = nil
+                if allow { self.allowUnverifiedOutput(ticket: ticket, device: device) }
+            }
+            self.volumeWarning = panel
+            panel.present()
+        }
+    }
+
+    private func allowUnverifiedOutput(ticket: UInt64, device: OutputDeviceInfo) {
         let controls = OutputControls(id: device.id, uid: device.uid)
-        guard preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls) else { return }
-        let alert = NSAlert()
-        volumeAlert = alert
-        defer { volumeAlert = nil }
-        alert.alertStyle = .critical
-        alert.messageText = "Output muted: volume not verified"
-        alert.informativeText = "\(device.name) may play at full volume. Remove headphones and turn down the hardware volume before continuing. Allowing output skips verification for this connection only."
-        alert.addButton(withTitle: "Keep Muted").keyEquivalent = "\r"
-        alert.addButton(withTitle: "Allow Output Once").keyEquivalent = ""
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn,
-              blockedVolumeTicket == ticket, preferences.volumeSession == ticket,
+        guard blockedVolumeTicket == ticket, preferences.volumeSession == ticket,
               !isSystemSleeping, pipeline.isIOProcRunning,
               pipeline.currentOutputDevice?.id == device.id, pipeline.currentOutputDevice?.uid == device.uid,
               preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls),

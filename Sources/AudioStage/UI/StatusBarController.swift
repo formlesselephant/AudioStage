@@ -303,6 +303,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.image?.accessibilityDescription = newModel.visualState.accessibilityDescription
         }
 
+        // The warning can arrive while a menu is tracking. Expose its recovery action
+        // without enumerating processes or rebuilding the plugin and device submenus.
+        allowOnceItem.isHidden = !newModel.canAllowOutputOnce
         // Skip menu header/submenu rebuilds while menu is closed to eliminate idle main-thread work.
         guard rebuildSubmenus else { return }
 
@@ -315,7 +318,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         privacySettingsItem.isHidden = !newModel.showPrivacySettingsAction
 
-        allowOnceItem.isHidden = !newModel.canAllowOutputOnce
         deviceTakeoverItem.isEnabled = newModel.canToggleDeviceTakeover
         deviceTakeoverItem.state = newModel.isEnabledForDevice ? .on : .off
 
