@@ -138,16 +138,17 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     @MainActor func onFirstSignal(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
         events.listen(.verifyVolume) { [weak self] in
-            guard let self else { return }
+            guard let self, self.isActive,
+                  self.invalidSession.load(ordering: .acquiring) != self.gate.session else { return }
             let pending = self.volumeTicket.load(ordering: .acquiring)
             if pending & 1 != 0 { handler(pending & ~1) }
         }
     }
 
     @MainActor func authorizeVolume(_ ticket: UInt64) -> Bool {
-        volumeTicket.compareExchange(expected: ticket | 1, desired: 0, ordering: .acquiringAndReleasing).exchanged
+        guard isActive, invalidSession.load(ordering: .acquiring) != gate.session else { return false }
+        return volumeTicket.compareExchange(expected: ticket | 1, desired: 0, ordering: .acquiringAndReleasing).exchanged
     }
-
 
     /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
     private let telemetryEnabledFlag = Atomic<Bool>(false)
@@ -768,7 +769,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return noErr
         }
         defer { gate.leave() }
-        guard activeFlag.load(ordering: .acquiring) else {
+        // A later well-formed block cannot rehabilitate an invalid graph while the
+        // control thread is still handling the fault or a pending volume decision.
+        guard activeFlag.load(ordering: .acquiring), invalidSession.load(ordering: .acquiring) != session else {
             zeroOutputBuffers(outBuffers)
             return noErr
         }
