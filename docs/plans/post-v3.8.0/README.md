@@ -95,6 +95,7 @@
 | 用户确认修订路线图 · 仅规划 | 纳入 ADR-10–12、延迟、异常数值、耐久和整链功耗；S5 以 ZL EQ 与耳机预设为主，S6 最终统一重构 | Alpha 1 仍为安装基线；尚未实现耳机预设或新采样率策略 | 下一步等明确授权 v3.9 Alpha 2；不开发、不安装、不采集、不发布。交互原型及调音另确认 |
 | v3.9.0 Alpha 2 `122c989` | [交付证据与回退](alpha2-checklist.md)：音量镜像修复、Atmos 96/48 与 Stereo 隔离、minos 26.0；三组各 83/83，390.0.2 已安装启动，96 kHz 同率接管 | 192 双链首轮 1 块超预算，复测 0/510；26 真机、48 回退、Stereo 撕裂及 S4 未结 | 等用户低音量验收；不测试 Atmos Bypass，不主动采集、推进 Alpha 3 或发布 |
 | Alpha 2 日常验收 | 用户日常使用未遇音频问题，按日常范围通过；[AU 窗口边缘阻力](research/ui.md)以正常 Monitor 为对照，留 S6.6 | 不替代未覆盖的专项及跨系统验证；保留 192 双链记录和 Atmos 旁路安全阻塞 | 建议下一步 Alpha 3 [S4.3](04-dsp.md) 离线研究，等授权；不主动放音、不改生产 DSP、不发布 |
+| Alpha 3.0 · 用户授权静默离线研究 | [S4.3 五组对照及归档重跑](research/alpha30/README.md) 完成，候选 B 保留原生 Stereo 直通，仅 Atmos 混合后保护；B+ 验证最小故障隔离 | Alpha 2 仍在用，未修改生产代码；Stereo 转场、插件故障降级、异常有限值及 Guard 语义待定，勿试听 Atmos Bypass | 等确认保护位置及 Alpha 3.1 实施授权；不启动安装、不采集、不发布 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
