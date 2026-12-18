@@ -4,6 +4,60 @@ import Testing
 
 @Suite("Offline aggregate layout")
 struct InputLayoutTests {
+    @Test func mixedAggregateBypassReadsOnlyTap() throws {
+        for widths: [UInt32] in [[8, 16], [16, 8]] {
+            let layout = try #require(TapInputLayout(aggregate: widths, physical: [8], channels: 16, planar: false))
+            let rt = RealtimeRenderEngine()
+            rt.gate.close()
+            rt.configureInput(layout)
+            rt.isBypassed = true
+            rt.setSampleRate(48000)
+            rt.setAtmosBRIREngine(try offlineImpulse())
+            rt.setDiscreteAtmosMode(active: true, builtInEngine: nil)
+            rt.isActive = true
+            rt.gate.open()
+            let input = AudioBufferList.allocate(maximumBuffers: 2)
+            input.unsafeMutablePointer.pointee.mNumberBuffers = 2
+            let data = UnsafeMutablePointer<Float>.allocate(capacity: 4096 + 8 + 512)
+            defer { data.deallocate(); input.unsafeMutablePointer.deallocate() }
+            data.initialize(repeating: 0, count: 4096 + 8 + 512)
+            for i in 0..<256 { data[i * 16] = 0.1 }
+            data[4096] = 0.3
+            let index = widths[0] == 16 ? 0 : 1
+            input[index] = AudioBuffer(mNumberChannels: 16, mDataByteSize: 16384, mData: data)
+            input[1-index] = AudioBuffer(mNumberChannels: 8, mDataByteSize: 32, mData: data + 4096)
+            var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 2048, mData: data + 4104))
+            var time = AudioTimeStamp()
+            for _ in 0..<20 { _ = rt.processIO(inNow: &time, inInputData: input.unsafeMutablePointer, outOutputData: &output) }
+            #expect(abs(data[4104 + 510] - 0.1) < 0.00001)
+            input[index].mData = nil
+            _ = rt.processIO(inNow: &time, inInputData: input.unsafeMutablePointer, outOutputData: &output)
+            #expect(data[4104 + 510] == 0)
+        }
+    }
+
+    @Test func ambiguousOrIncompleteLayoutsAreRejected() throws {
+        #expect(TapInputLayout(aggregate: [16,16], physical: [16], channels: 16, planar: false) == nil)
+        #expect(TapInputLayout(aggregate: [2,2], physical: [2], channels: 2, planar: false) == nil)
+        #expect(TapInputLayout(aggregate: [8], physical: [], channels: 16, planar: false) == nil)
+        let widths = Array(repeating: UInt32(1), count: 16)
+        let layout = try #require(TapInputLayout(aggregate: widths, physical: [], channels: 16, planar: true))
+        let input = AudioBufferList.allocate(maximumBuffers: 16)
+        defer { input.unsafeMutablePointer.deallocate() }
+        let data = UnsafeMutablePointer<Float>.allocate(capacity: 512)
+        defer { data.deallocate() }
+        input.unsafeMutablePointer.pointee.mNumberBuffers = 16
+        for i in 0..<16 { input[i] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 2048, mData: data) }
+        #expect(layout.frames(input) == 512)
+        input[3].mDataByteSize = 512
+        #expect(layout.frames(input) < 0)
+        input[3].mDataByteSize = 2048
+        input[6].mData = nil
+        #expect(layout.frames(input) < 0)
+        input.unsafeMutablePointer.pointee.mNumberBuffers = 15
+        #expect(layout.frames(input) < 0)
+    }
+
     @Test func unequalPlanarOutputNeverWritesPastDeclaredLength() {
         let rt = RealtimeRenderEngine()
         rt.isActive = true

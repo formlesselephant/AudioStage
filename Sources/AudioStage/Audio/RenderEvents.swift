@@ -6,7 +6,7 @@ import Synchronization
 /// semaphore on the empty -> pending transition. No dispatch source, Task or polling on HAL.
 /// The single sleeping relay (started only when registering handlers) owns the receive lifetime.
 final class RenderEvents: Sendable {
-    enum Event: UInt32, Sendable { case multichannel = 1, clipGuard = 2 }
+    enum Event: UInt32, Sendable { case multichannel = 1, clipGuard = 2, layout = 4 }
 
     private final class Channel: Sendable {
         let pending = Atomic<UInt32>(0)
@@ -22,7 +22,7 @@ final class RenderEvents: Sendable {
     }
 
     private let channel = Channel()
-    @MainActor private var handlers: [Event: @Sendable () -> Void] = [:]
+    @MainActor private var handlers: [Event: @MainActor @Sendable () -> Void] = [:]
     var isAvailable: Bool { channel != nil }
 
     @inline(__always) func post(_ event: Event) {
@@ -32,7 +32,7 @@ final class RenderEvents: Sendable {
         }
     }
 
-    @MainActor func listen(_ event: Event, handler: @escaping @Sendable () -> Void) {
+    @MainActor func listen(_ event: Event, handler: @escaping @MainActor @Sendable () -> Void) {
         let start = handlers.isEmpty
         handlers[event] = handler
         guard start, let channel else { return }
@@ -45,6 +45,7 @@ final class RenderEvents: Sendable {
                 DispatchQueue.main.async { [weak self, channel] in
                     guard let self else { return }
                     let bits = channel.pending.exchange(0, ordering: .acquiringAndReleasing)
+                    if bits & Event.layout.rawValue != 0 { self.handlers[.layout]?() }
                     if bits & Event.multichannel.rawValue != 0 { self.handlers[.multichannel]?() }
                     if bits & Event.clipGuard.rawValue != 0 { self.handlers[.clipGuard]?() }
                 }

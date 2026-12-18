@@ -104,6 +104,12 @@ final class AppController {
             self?.handlePluginInvalidated(name: pluginName)
         }
 
+        pipeline.onInvalidLayout { [weak self] in
+            self?.releaseVirtualReceiverIfEngaged()
+            self?.syncPluginLifecycleForCurrentState()
+            self?.refreshUI()
+        }
+
         pipeline.setOnLiveMultichannelChanged { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshUI()

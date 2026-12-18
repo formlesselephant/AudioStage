@@ -27,6 +27,8 @@ final class HALPipelineHardware: PipelineHardware {
         let reusable = reuseTap ? tap.reusableTap(for: target) : nil
         let uid = try reusable?.tapUID ?? tap.createTap(for: target).tapUID
         let device = try aggregate.createAggregateDevice(outputDeviceUID: deviceUID, tapUID: uid)
+        let layout = try TapInputLayout.resolve(aggregate: device, outputUID: deviceUID, tap: tap.tapID, target: target)
+        renderer.configureInput(layout)
         proc = try renderer.registerIOProc(on: device)
     }
 

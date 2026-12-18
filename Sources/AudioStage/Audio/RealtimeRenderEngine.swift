@@ -108,6 +108,24 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Lock-free RT-safe notifiers fired on `DispatchQueue.main`.
     private let events = RenderEvents()
+    // Only control code may replace this while closed and drained. Direct offline calls
+    // without HAL registration use the single stereo fixture layout.
+    private var tapLayout = TapInputLayout(aggregate: [2], physical: [], channels: 2, planar: false)!
+    private let invalidSession = Atomic<UInt64>(.max)
+
+    func configureInput(_ layout: TapInputLayout) {
+        precondition(gate.drained)
+        tapLayout = layout
+        invalidSession.store(.max, ordering: .releasing)
+    }
+
+    @MainActor func onInvalidLayout(_ recover: @escaping @MainActor @Sendable () -> Void) {
+        events.listen(.layout) { [weak self] in
+            guard let self, self.invalidSession.load(ordering: .acquiring) == self.gate.session,
+                  self.isActive else { return }
+            recover()
+        }
+    }
 
     /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
     private let telemetryEnabledFlag = Atomic<Bool>(false)
@@ -746,8 +764,14 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let isDiscreteAtmos = discreteAtmosActiveFlag.load(ordering: .acquiring)
             && (atmos.active.load(ordering: .acquiring) != 0 || discrete71Engine != nil)
         let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
-        let inFrames = isDiscreteAtmos ? discreteInputFrameCount(of: inBuffers) : stereoInputFrameCount(of: inBuffers)
-        let frames = min(inFrames, outFrames, Self.maxFrames)
+        let inFrames = tapLayout.frames(inBuffers)
+        guard inFrames >= 0, inFrames <= Self.maxFrames,
+              isDiscreteAtmos == (tapLayout.channels >= 8) else {
+            zeroOutputBuffers(outBuffers)
+            if invalidSession.exchange(session, ordering: .acquiringAndReleasing) != session { events.post(.layout) }
+            return noErr
+        }
+        let frames = min(inFrames, outFrames)
 
         guard frames > 0 else {
             zeroOutputBuffers(outBuffers)
@@ -1977,48 +2001,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         return Int(first.mDataByteSize) / stride
     }
 
-    @inline(__always)
-    private func frameCount(of buffers: UnsafeMutableAudioBufferListPointer) -> Int {
-        guard let first = buffers.first, first.mData != nil, first.mNumberChannels > 0 else {
-            return 0
-        }
-        let bytesPerFrame = Int(first.mNumberChannels) * MemoryLayout<Float>.size
-        guard bytesPerFrame > 0 else { return 0 }
-        return Int(first.mDataByteSize) / bytesPerFrame
-    }
-
-    /// Computes frame count for the stereo Process Tap stream at the tail of the Aggregate input list
-    /// (so a combo USB DAC/headset microphone occupying buffer 0 is never mistaken for the Tap).
-    @inline(__always)
-    private func stereoInputFrameCount(of buffers: UnsafeMutableAudioBufferListPointer) -> Int {
-        guard let last = buffers.last, last.mData != nil, last.mNumberChannels > 0 else {
-            return 0
-        }
-        let bytesPerFrame = Int(last.mNumberChannels) * MemoryLayout<Float>.size
-        guard bytesPerFrame > 0 else { return 0 }
-        return Int(last.mDataByteSize) / bytesPerFrame
-    }
-
-    @inline(__always)
-    private func discreteInputFrameCount(of buffers: UnsafeMutableAudioBufferListPointer) -> Int {
-        // Prefer the >=12-channel interleaved buffer (BlackHole 16ch) even if a headset mic occupies buffer 0.
-        for index in 0..<buffers.count {
-            let buf = buffers[index]
-            if buf.mNumberChannels >= 12, buf.mData != nil {
-                let bytesPerFrame = Int(buf.mNumberChannels) * MemoryLayout<Float>.size
-                return bytesPerFrame > 0 ? Int(buf.mDataByteSize) / bytesPerFrame : 0
-            }
-        }
-        for index in 0..<buffers.count {
-            let buf = buffers[index]
-            if buf.mNumberChannels >= 8, buf.mData != nil {
-                let bytesPerFrame = Int(buf.mNumberChannels) * MemoryLayout<Float>.size
-                return bytesPerFrame > 0 ? Int(buf.mDataByteSize) / bytesPerFrame : 0
-            }
-        }
-        return frameCount(of: buffers)
-    }
-
     /// Reads 12 discrete Atmos 7.1.4 channels (L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr)
     /// directly at native 0 dBFS from the 16-channel Process Tap, and returns `true` if ANY
     /// multichannel channel (`Ch 2..11`) exceeds `-96 dBFS`.
@@ -2027,9 +2009,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let thresh = Self.multichannelDetectThreshold
         var peakMC: Float = 0.0
 
-        // Case 1: Interleaved >=8-channel buffer (16ch Process Tap / BlackHole standard interleaved Float32).
-        for index in 0..<buffers.count {
-            let buf = buffers[index]
+        if tapLayout.planes == 1 {
+            let buf = buffers[tapLayout.offset]
             if buf.mNumberChannels >= 8, let data = buf.mData {
                 let channels = Int(buf.mNumberChannels)
                 let hasHeights = (channels >= 12)
@@ -2076,9 +2057,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             }
         }
 
-        // Case 2: Non-interleaved >=12 mono buffers fallback.
-        if buffers.count >= 12 {
-            let startIdx = max(0, buffers.count - 16)
+        if tapLayout.planes >= 12 {
+            let startIdx = tapLayout.offset
             if startIdx + 12 <= buffers.count,
                let p0 = buffers[startIdx + 0].mData?.assumingMemoryBound(to: Float.self),
                let p1 = buffers[startIdx + 1].mData?.assumingMemoryBound(to: Float.self),
@@ -2142,16 +2122,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         return false
     }
 
-    /// Reads stereo audio from the Process Tap at the tail of the Aggregate input buffer list,
-    /// bypassing any leading hardware microphone stream exposed by combo USB DACs or headsets.
+    /// Use exactly the planes whose lengths were checked for this callback.
     @inline(__always)
     private func readStereoInput(from buffers: UnsafeMutableAudioBufferListPointer, frameCount: Int) {
-        let count = buffers.count
-        if count >= 2,
-           buffers[count - 2].mNumberChannels == 1,
-           buffers[count - 1].mNumberChannels == 1,
-           let lData = buffers[count - 2].mData,
-           let rData = buffers[count - 1].mData
+        let start = tapLayout.offset
+        if tapLayout.planes == 2,
+           let lData = buffers[start].mData,
+           let rData = buffers[start + 1].mData
         {
             let srcL = lData.assumingMemoryBound(to: Float.self)
             let srcR = rData.assumingMemoryBound(to: Float.self)
@@ -2160,8 +2137,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return
         }
 
-        if let last = buffers.last, let data = last.mData {
-            let channels = Int(last.mNumberChannels)
+        if let data = buffers[start].mData {
+            let channels = Int(buffers[start].mNumberChannels)
             let src = data.assumingMemoryBound(to: Float.self)
             if channels >= 2 {
                 var idx = 0

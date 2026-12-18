@@ -82,6 +82,14 @@ final class AudioPipelineCoordinator {
     func finishLoudnessMatchMeasurement() -> LoudnessMatchMeasurement? { renderEngine.finishLoudnessMatchMeasurement() }
     func cancelLoudnessMatchMeasurement() { renderEngine.cancelLoudnessMatchMeasurement() }
     func consumePendingAutoClipTrimDB() -> Float { renderEngine.consumePendingAutoClipTrimDB() }
+    func onInvalidLayout(_ handler: @escaping @MainActor @Sendable () -> Void) {
+        renderEngine.onInvalidLayout { [weak self] in
+            guard let self, self.isIOProcRunning else { return }
+            if self.stop() { self.state = .error(self.currentOutputDevice, "Audio stream layout changed") }
+            handler()
+        }
+    }
+
     func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
         renderEngine.setOnLiveMultichannelChanged(handler)
     }
