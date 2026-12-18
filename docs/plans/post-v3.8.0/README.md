@@ -55,6 +55,9 @@
 | 规划基线 `afd486f` → S1 | [离线验收记录](01-safety.md)：18 项 Release 测试、24 个初始化用例、4 个 staging 用例通过 | 真机未测，A/U 仍未决 | 已授权继续 S2；真机前停止 |
 | S1 `c49edca` → S2 RC1 | [离线结果](02-realtime.md)：Release 29/29、ASan 29/29、TSan 11/11、9 套 BRIR 采样对照一致；本地测试包已验签 | [用户测试](rc1-checklist.md) 尚未执行；保留 S3/S4 已知风险和 A/U 全部研究项 | 原停点，后续由 SOP v2.0 授权替代 |
 | SOP v2.0 确认 | 复用 `5e14e1f` 对应 RC1，安装前为 3.8.0 | 已授权备份、安装、启动和基础核验 | 交付后等用户验收，不发布、不进入 S3 |
+| SOP `7809fd3` → RC1 本机交付 | 已备份并核验 3.8.0，原进程正常退出；原子交换安装 `/Applications/AudioStage.app` 3.8.1 构建 381.0.1，验签通过，启动快照 PID 1779，默认输出前后均为 MacBook Air Speakers | 未主动放音或手动切换设备；实际听感、AU 和路由恢复未验收 | **等用户按 [清单](rc1-checklist.md) 测试，不推送、不发布、不启动 S3** |
+
+RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
 后续每次结束一段工作追加：`日期 / HEAD 或差异范围 · 任务 ID · 执行命令及结果 · 失败/未测 · 对应证据路径 · 待用户确认 · 下一步及更新估时`。不要仅写“通过”。
 
