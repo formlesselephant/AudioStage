@@ -43,4 +43,7 @@
 3. 路由事务应在成功、失败、取消时都可追溯；支持格式时间轴应连续、延迟可解释、最终输出安全。未通过项列在[验证矩阵](../plans/post-v3.8.0/validation.md)，不要将目标写成已保证。
 4. 原生质感是长期产品要求。菜单、面板、警告及插件宿主窗口优先采用当前 macOS 的系统组件、布局、材质与交互，让系统决定 Liquid Glass 的适用位置和辅助功能降级，不仿制玻璃。修复性能或功能问题不得默默降低原生一致性。应用纯英文，说明优先使用 `·` 而非括号。任何新听感、默认值及交互决策，包括研究后决定维持现状，分别回填[声学研究](../plans/post-v3.8.0/research/audio.md)与[界面研究](../plans/post-v3.8.0/research/ui.md)，由用户定案。
 
-参考：[声学校准](ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) · [BRIR 制作](BRIR_PRODUCTION_SPEC.md) · [完整指南](../guides/COMPLETE_USER_GUIDE_CN.md)。常用复测设备包括 External Headphones、ADAM D3V、USB DAC、内建扬声器；典型 AU 为 AIAIAI TMA-2 EQ Machine。以现场可用设备为准。
+5. 长期结构目标：物理设备、单次安全授权和[耳机预设](../plans/post-v3.8.0/05-au-gain.md)身份分离；DAC 记忆可改选的耳机预设，不推断模拟耳机身份。当前实现见上表，不将规划当成已交付能力。
+6. [最终统一重构](../plans/post-v3.8.0/06-performance.md)是交付范围：统一只读控制面快照支撑 UI 和交互，随后整理项目文件、文档结构及内容。保留唯一进度入口、可验证历史与回退路径。
+
+参考：[声学校准](ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) · [BRIR 制作](BRIR_PRODUCTION_SPEC.md) · [完整指南](../guides/COMPLETE_USER_GUIDE_CN.md)。常用复测设备包括 External Headphones、ADAM D3V、USB DAC、内建扬声器；主力实测 AU 为用户使用的 ZL EQ，基础对照为 None。以现场版本与标识为准，不对其他 AU 承诺同等实测覆盖。
