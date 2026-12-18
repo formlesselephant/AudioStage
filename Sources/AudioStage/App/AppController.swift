@@ -43,7 +43,8 @@ final class AppController {
     private var standbyTimerTask: Task<Void, Never>?
     private var loudnessMatchTask: Task<Void, Never>?
     private var isMatchingDryLevel = false
-    private var isSwitchingSampleRate = false
+    private var switchingTicket: UUID?
+    private var isSwitchingSampleRate: Bool { switchingTicket != nil }
     private var isSystemSleeping = false
     private var isStandbyActive = false
     private var activeProfileDeviceUID: String?
@@ -1171,10 +1172,12 @@ final class AppController {
                              enabled: preferences.isAutoSampleRateEnabled && (device.map { preferences.isDeviceEnabled($0.uid) } ?? false),
                              desired: desired, pipeline: pipeline)
         guard plan.reconnect else { refreshUI(); return }
-        isSwitchingSampleRate = plan.hardwareRate != nil
+        cancelStandbyTimer()
+        let ticket = UUID()
+        if plan.hardwareRate != nil { switchingTicket = ticket }
         defer {
-            isSwitchingSampleRate = false
-            if pendingDeviceCheck && !isSystemSleeping {
+            if switchingTicket == ticket { switchingTicket = nil }
+            if pendingDeviceCheck && !isSystemSleeping && !isSwitchingSampleRate && !Task.isCancelled {
                 pendingDeviceCheck = false
                 handleDeviceListChanged()
                 handleDefaultOutputDeviceChanged()
@@ -1201,7 +1204,7 @@ final class AppController {
                 self.arbitrateSampleRateIfNeeded(activity: activity)
             }
         })
-        if !finished, case .error = pipeline.state { releaseVirtualReceiverIfEngaged(); refreshUI() }
+        if !finished, !Task.isCancelled, case .error = pipeline.state { releaseVirtualReceiverIfEngaged(); refreshUI() }
     }
 
     @discardableResult
@@ -1342,6 +1345,7 @@ final class AppController {
         guard case .running = pipeline.state else { return }
         guard standbyTimerTask == nil else { return }
 
+        let deadlineRevision = pipeline.routeRevision
         standbyTimerTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .seconds(Self.standbyTimeoutSeconds))
@@ -1356,12 +1360,16 @@ final class AppController {
             guard !latestActivity.anyTargetOutputting else { return }
 
             guard self.pipeline.isIOProcRunning else { return }
-            await self.pipeline.transition(preserveTap: false, finish: {
+            let finished = await self.pipeline.transition(preserveTap: false, expectedRevision: deadlineRevision, finish: {
                 guard !self.isSystemSleeping else { return }
                 let latest = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
                 self.isStandbyActive = !Task.isCancelled && self.preferences.isAutoStandbyEnabled && !latest.anyTargetOutputting
                 self.reconnectPipeline()
             })
+            if !finished, !Task.isCancelled, case .error = self.pipeline.state {
+                self.releaseVirtualReceiverIfEngaged()
+                self.refreshUI()
+            }
         }
     }
 
@@ -1535,8 +1543,8 @@ final class AppController {
         let fullPassthroughChanged = updateAtmosStateFlags(activity: activity)
 
         if activity.anyTargetOutputting {
+            cancelStandbyTimer()
             if isStandbyActive {
-                cancelStandbyTimer()
                 isStandbyActive = false
                 if !arbitrateSampleRateIfNeeded(activity: activity, forceReconnectIfSameRate: true) {
                     reconnectPipeline(preserveTapIfPossible: false, waitForSignalOnFadeIn: true)
@@ -1629,6 +1637,8 @@ final class AppController {
     private func handleMonitoredDeviceDisconnected() {
         guard !isSystemSleeping else { return }
         routes.invalidate()
+        switchingTicket = nil
+        pendingDeviceCheck = false
         cancelStandbyTimer()
         isStandbyActive = false
         releaseVirtualReceiverIfEngaged()
@@ -1797,6 +1807,7 @@ final class AppController {
         waitForSignalOnFadeIn: Bool = false
     ) {
         guard !isSystemSleeping else { return }
+        cancelStandbyTimer()
         pluginLoadError = nil
         brirLoadError = nil
 
@@ -1916,6 +1927,7 @@ final class AppController {
         brirBatchSwapTask?.cancel()
         brirBatchSwapTask = nil
         routes.invalidate()
+        switchingTicket = nil
         pendingDeviceCheck = false
         loudnessMatchTask?.cancel()
         loudnessMatchTask = nil

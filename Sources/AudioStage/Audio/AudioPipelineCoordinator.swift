@@ -36,6 +36,7 @@ final class AudioPipelineCoordinator {
     private var operationQueueTail: Task<Void, Never>?
     // Invalidate suspended control jobs even when a synchronous teardown fails mid-way.
     private var revision: UInt64 = 0
+    var routeRevision: UInt64 { revision }
 
     private(set) var requestedSpatialMode: SpatialMode = .off
     private(set) var isSpatialSuppressedForAtmos = false
@@ -220,8 +221,10 @@ final class AudioPipelineCoordinator {
     /// takes over the cleanup obligation by advancing revision. Capture the ticket inside
     /// the serialized job, not after resuming the caller on the main actor.
     @discardableResult
-    func transition(preserveTap: Bool, prepare: @escaping @MainActor () async -> Void = {},
+    func transition(preserveTap: Bool, expectedRevision: UInt64? = nil,
+                    prepare: @escaping @MainActor () async -> Void = {},
                     finish: @escaping @MainActor () -> Void) async -> Bool {
+        if let expectedRevision, expectedRevision != revision { return false }
         var completed = false
         await runSerialized {
             let before = self.revision

@@ -72,6 +72,34 @@ struct RouteTransactionTests {
         #expect(pipeline.stop())
     }
 
+    @Test func oldStandbyDeadlineCannotStopRestartedRoute() async {
+        let hal = RenderLifetimeTests.FakeHAL()
+        let pipeline = AudioPipelineCoordinator(renderEngine: RealtimeRenderEngine(), hardware: hal)
+        _ = pipeline.start(mode: mode, explicitOutputDevice: output)
+        let deadline = pipeline.routeRevision
+        _ = pipeline.start(mode: mode, explicitOutputDevice: output)
+        hal.calls.removeAll()
+        let stopped = await pipeline.transition(preserveTap: false, expectedRevision: deadline, finish: {
+            Issue.record("expired standby committed")
+        })
+        #expect(!stopped && pipeline.isIOProcRunning && hal.calls.isEmpty)
+        #expect(pipeline.stop())
+    }
+
+    @Test func wakeAfterStopSupersedesStandby() async {
+        let hal = RenderLifetimeTests.FakeHAL()
+        let pipeline = AudioPipelineCoordinator(renderEngine: RealtimeRenderEngine(), hardware: hal)
+        _ = pipeline.start(mode: mode, explicitOutputDevice: output)
+        var playing = false
+        let finished = await pipeline.transition(preserveTap: false, expectedRevision: pipeline.routeRevision, prepare: {
+            playing = true
+        }, finish: {
+            _ = pipeline.start(mode: playing ? mode : .standby, explicitOutputDevice: output)
+        })
+        #expect(finished && pipeline.isIOProcRunning)
+        #expect(pipeline.stop())
+    }
+
     @Test func everyStartFailureUnwindsPartialResources() {
         for step in ["createTap", "createAggregate", "register", "start"] {
             let hal = RenderLifetimeTests.FakeHAL()
