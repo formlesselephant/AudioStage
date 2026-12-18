@@ -6,21 +6,37 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_NAME="AudioStage"
 BUILD_CONFIG="${BUILD_CONFIG:-release}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-APP_BUNDLE="${PROJECT_DIR}/build/${APP_NAME}.app"
+APP_BUNDLE="${APP_OUTPUT_DIR:-${PROJECT_DIR}/build}/${APP_NAME}.app"
 
 cd "${PROJECT_DIR}"
 
 echo "==> Building ${APP_NAME} (${BUILD_CONFIG}, arm64)..."
-swift build -c "${BUILD_CONFIG}" --arch arm64 --disable-sandbox
+# CLT SwiftBuild passes --sysroot to clang, but without an explicit -isysroot
+# this toolchain records the deployment target as the SDK in LC_BUILD_VERSION.
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+BUILD_ARGS=(-c "${BUILD_CONFIG}" --arch arm64 --sdk "${SDK_PATH}"
+    -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "${SDK_PATH}")
+swift build "${BUILD_ARGS[@]}"
 
-BIN_PATH="$(swift build -c "${BUILD_CONFIG}" --arch arm64 --disable-sandbox --show-bin-path)/${APP_NAME}"
+BIN_PATH="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/${APP_NAME}"
 if [[ ! -f "${BIN_PATH}" ]]; then
     echo "Error: compiled binary not found at ${BIN_PATH}" >&2
     exit 1
 fi
 
-echo "==> Assembling ${APP_BUNDLE}..."
-rm -rf "${APP_BUNDLE}"
+MIN_OS="$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)"
+LOAD_COMMAND="$(xcrun vtool -show-build "${BIN_PATH}")"
+if [[ "$(awk '$1=="minos" {print $2}' <<< "$LOAD_COMMAND")" != "$MIN_OS" ||
+      "$(awk '$1=="sdk" {print $2}' <<< "$LOAD_COMMAND")" != "$SDK_VERSION" ]]; then
+    echo "Expected macOS $MIN_OS, SDK $SDK_VERSION; got: $LOAD_COMMAND" >&2
+    exit 1
+fi
+
+echo "==> Assembling ${APP_BUNDLE} (macOS $MIN_OS, SDK $SDK_VERSION)..."
+mkdir -p "$(dirname "${APP_BUNDLE}")"
+# Never erase an existing candidate. Use a fresh APP_OUTPUT_DIR for another build.
+mkdir "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
 
@@ -37,6 +53,6 @@ codesign --force --sign "${SIGN_IDENTITY}" \
     "${APP_BUNDLE}"
 
 echo "==> Verifying signature..."
-codesign --verify --verbose=2 "${APP_BUNDLE}"
+codesign --verify --strict --verbose=2 "${APP_BUNDLE}"
 
 echo "==> Done: ${APP_BUNDLE}"

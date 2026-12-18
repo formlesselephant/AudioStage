@@ -169,7 +169,7 @@ AudioStage Offline Bundle — Licenses & Third-Party Attributions
 EOF
 
 cat > "${BUNDLE_DIR}/离线安装说明.txt" << EOF
-AudioStage v${VERSION} 离线完整版安装说明（Apple Silicon / macOS 15.0+）
+AudioStage v${VERSION} 离线完整版安装说明（Apple Silicon / macOS $(plutil -extract LSMinimumSystemVersion raw "${APP_SOURCE}/Contents/Info.plist")+）
 ========================================================================
 
 本离线包无需访问 GitHub、无需 Homebrew、全程零联网即可安装完毕，内含：
@@ -256,9 +256,13 @@ if [[ "${ARCH}" != "arm64" ]]; then
     exit 1
 fi
 
-OS_MAJOR="$(sw_vers -productVersion | awk -F. '{print $1}')"
-if [[ "${OS_MAJOR}" -lt 15 ]]; then
-    echo "错误：AudioStage 需要 macOS 15.0 或更高版本（当前为 $(sw_vers -productVersion)）。" >&2
+MIN_OS="$(plutil -extract LSMinimumSystemVersion raw "${BUNDLE_DIR}/AudioStage.app/Contents/Info.plist")"
+CURRENT_OS="$(sw_vers -productVersion)"
+if ! awk -v actual="$CURRENT_OS" -v required="$MIN_OS" 'BEGIN {
+    split(actual, a, /[.]/); split(required, b, /[.]/)
+    for (i = 1; i <= 3; i++) if (a[i]+0 != b[i]+0) exit (a[i]+0 < b[i]+0)
+}'; then
+    echo "错误：AudioStage 需要 macOS ${MIN_OS} 或更高版本（当前为 ${CURRENT_OS}）。" >&2
     exit 1
 fi
 
