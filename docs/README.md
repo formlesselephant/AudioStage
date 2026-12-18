@@ -19,7 +19,9 @@ Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standar
 | :--- | :--- |
 | [Acoustic Calibration & BRIR Standard (v1.2-final)](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) | Two-layer Route B architecture, B&K 5128 target curve, 8 objective BRIR acceptance checks, and 9 production presets |
 | [BRIR Production Spec (v3.3.3 Archive + v3.7.0 Notes)](standards/BRIR_PRODUCTION_SPEC.md) | Deterministic MIMO BRIR DSP pipeline, HeSuVi 14ch / Atmos 22ch channel maps, and acoustic measurement archive |
-| [Project Playbook](standards/PROJECT_PLAYBOOK.md) | Developer architecture handbook, RT-safety rules, build/sign/install SOP, and release checklist |
+| [Project Playbook](standards/PROJECT_PLAYBOOK.md) | Architecture, safety boundaries and handoff rules |
+| [Engineering SOP](standards/ENGINEERING_SOP.md) | Development authorization, regression tests, local Git and handoff |
+| [Release SOP](standards/RELEASE_SOP.md) | RC installation, rollback, user acceptance and formal release |
 
 ### Experimental Reports (`reports/`)
 | Document | Description |
