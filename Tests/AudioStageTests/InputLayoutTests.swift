@@ -58,6 +58,27 @@ struct InputLayoutTests {
         #expect(layout.frames(input) < 0)
     }
 
+    @MainActor @Test func inconsistentFramesMuteAndRetireOnce() async {
+        let hal = RenderLifetimeTests.FakeHAL()
+        let rt = RealtimeRenderEngine()
+        let pipeline = AudioPipelineCoordinator(renderEngine: rt, hardware: hal)
+        let output = OutputDeviceInfo(id: 3, uid: "fake", name: "fake", sampleRate: 48000, availableSampleRates: [])
+        var recovered = 0
+        pipeline.onInvalidLayout { recovered += 1 }
+        _ = pipeline.start(mode: .running(.allSystem(excludedProcessIDs: [])), explicitOutputDevice: output)
+        let samples = UnsafeMutablePointer<Float>.allocate(capacity: 1024)
+        defer { samples.deallocate() }
+        samples.initialize(repeating: 0.25, count: 1024)
+        var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 1024, mData: samples))
+        var dest = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 2048, mData: samples + 512))
+        var time = AudioTimeStamp()
+        for _ in 0..<8 { _ = rt.processIO(inNow: &time, inInputData: &input, outOutputData: &dest, session: rt.gate.session) }
+        let silent = UnsafeBufferPointer(start: samples + 512, count: 512).allSatisfy { $0 == 0 }
+        #expect(silent)
+        for _ in 0..<200 where recovered == 0 { try? await Task.sleep(for: .milliseconds(1)) }
+        #expect(recovered == 1 && !hal.registered && hal.currentTarget == nil)
+    }
+
     @Test func unequalPlanarOutputNeverWritesPastDeclaredLength() {
         let rt = RealtimeRenderEngine()
         rt.isActive = true

@@ -2,6 +2,16 @@ import CoreAudio
 import Foundation
 import Synchronization
 
+protocol RateChangeIO: AnyObject {
+    @MainActor func startListening()
+    @MainActor func stopListening()
+    @MainActor var isLocked: Bool { get }
+    @MainActor func uid() throws -> String
+    @MainActor func rate() throws -> Double
+    @MainActor func write(_ rate: Double) throws
+    @MainActor func wait(_ duration: Duration) async throws
+}
+
 @MainActor
 final class SampleRateController {
     /// Picks the best hardware sample rate supported by the output device:
@@ -47,17 +57,18 @@ final class SampleRateController {
     func switchSampleRate(
         device: OutputDeviceInfo,
         to chosenRate: Double,
+        transport: (any RateChangeIO)? = nil,
         whileSwitching: @MainActor () -> Void = {}
     ) async throws -> Double {
-        let waiter = NominalRateWaiter(deviceID: device.id, targetRate: chosenRate)
+        let waiter = transport ?? NominalRateWaiter(deviceID: device.id, targetRate: chosenRate)
         waiter.startListening()
         defer { waiter.stopListening() }
 
         try Task.checkCancellation()
-        guard try CoreAudioHelpers.getDeviceUID(device.id) == device.uid else {
+        guard try waiter.uid() == device.uid else {
             throw CoreAudioError.invalidPropertyData("Output changed before rate write")
         }
-        try CoreAudioHelpers.setNominalSampleRate(chosenRate, on: device.id)
+        try waiter.write(chosenRate)
 
         // Overlap CPU work (AU + AUSpatialMixer format update) with hardware/DAC re-clocking.
         whileSwitching()
@@ -68,29 +79,34 @@ final class SampleRateController {
                 if waiter.isLocked || Task.isCancelled {
                     break
                 }
-                if let current = try? CoreAudioHelpers.getNominalSampleRate(device.id),
+                if let current = try? waiter.rate(),
                    abs(current - chosenRate) < 1.0
                 {
                     break
                 }
-                try await Task.sleep(for: .milliseconds(5))
+                try await waiter.wait(.milliseconds(5))
             }
         }
 
         try Task.checkCancellation()
 
         // Brief 15 ms post-lock settle cushion for external USB DAC digital filters before fade-in.
-        try await Task.sleep(for: .milliseconds(15))
-        guard try CoreAudioHelpers.getDeviceUID(device.id) == device.uid else {
+        try await waiter.wait(.milliseconds(15))
+        try Task.checkCancellation()
+        guard try waiter.uid() == device.uid else {
             throw CoreAudioError.invalidPropertyData("Output changed during rate switch")
         }
-        return try CoreAudioHelpers.getNominalSampleRate(device.id)
+        return try waiter.rate()
     }
 }
 
 /// Non-isolated HAL property listener for `kAudioDevicePropertyNominalSampleRate` so Swift 6
 /// never inserts a MainActor queue assertion on Core Audio's listener dispatch queue.
-private final class NominalRateWaiter: @unchecked Sendable {
+private final class NominalRateWaiter: RateChangeIO, @unchecked Sendable {
+    func uid() throws -> String { try CoreAudioHelpers.getDeviceUID(deviceID) }
+    func rate() throws -> Double { try CoreAudioHelpers.getNominalSampleRate(deviceID) }
+    func write(_ rate: Double) throws { try CoreAudioHelpers.setNominalSampleRate(rate, on: deviceID) }
+    func wait(_ duration: Duration) async throws { try await Task.sleep(for: duration) }
     private static let listenerQueue = DispatchQueue(
         label: "io.github.formlesselephant.AudioStage.sample-rate-waiter",
         qos: .userInteractive
@@ -110,7 +126,7 @@ private final class NominalRateWaiter: @unchecked Sendable {
         lockedFlag.load(ordering: .acquiring)
     }
 
-    func startListening() {
+    nonisolated func startListening() {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -140,7 +156,7 @@ private final class NominalRateWaiter: @unchecked Sendable {
         }
     }
 
-    func stopListening() {
+    nonisolated func stopListening() {
         guard let block = listenerBlock else { return }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,

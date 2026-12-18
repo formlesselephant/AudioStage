@@ -72,6 +72,16 @@ struct RouteTransactionTests {
         #expect(pipeline.stop())
     }
 
+    @Test func waitingPausedAndStandbyAreDistinctEvenWithoutATap() {
+        let hal = RenderLifetimeTests.FakeHAL()
+        let pipeline = AudioPipelineCoordinator(renderEngine: RealtimeRenderEngine(), hardware: hal)
+        _ = pipeline.start(mode: .standby, explicitOutputDevice: output)
+        for next: PipelineStartMode in [.waitingForAudio, .paused, .standby] {
+            let plan = RoutePlan(request: .init(rate: 48000), device: output, enabled: true, desired: next, pipeline: pipeline)
+            #expect(plan.reconnect == (next != .standby))
+        }
+    }
+
     @Test func oldStandbyDeadlineCannotStopRestartedRoute() async {
         let hal = RenderLifetimeTests.FakeHAL()
         let pipeline = AudioPipelineCoordinator(renderEngine: RealtimeRenderEngine(), hardware: hal)

@@ -66,9 +66,15 @@ struct RoutePlan {
             target = .multichannelDevice(deviceUID: virtual.uid, sampleRate: physical.sampleRate)
         default: target = nil
         }
+        let modeMatches: Bool
+        switch (desired, pipeline.state) {
+        case (.standby, .standby), (.paused, .paused), (.waitingForAudio, .waitingForAudio),
+             (.running, .running), (.runningAtmos714, .running): modeMatches = true
+        default: modeMatches = false
+        }
         let matches = pipeline.currentTapTarget == target
         reuse = request.reuse && sameDevice && matches && target != nil
         let changedRate = abs((pipeline.currentOutputDevice?.sampleRate ?? 0) - (device?.sampleRate ?? 0)) >= 0.5
-        reconnect = request.force || rate != nil || !sameDevice || !matches || changedRate || (target != nil) != pipeline.isIOProcRunning
+        reconnect = request.force || rate != nil || !sameDevice || !matches || !modeMatches || changedRate || (target != nil) != pipeline.isIOProcRunning
     }
 }

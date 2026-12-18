@@ -741,12 +741,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let outBuffers = UnsafeMutableAudioBufferListPointer(outOutputData)
         guard outBuffers.count > 0 else { return noErr }
 
-        let outFrames = Self.outputFrameCount(outBuffers)
-        guard outFrames > 0, outFrames <= Self.maxFrames else {
-            zeroOutputBuffers(outBuffers)
-            return noErr
-        }
-
         guard gate.enter(session) else {
             zeroOutputBuffers(outBuffers)
             return noErr
@@ -764,8 +758,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let isDiscreteAtmos = discreteAtmosActiveFlag.load(ordering: .acquiring)
             && (atmos.active.load(ordering: .acquiring) != 0 || discrete71Engine != nil)
         let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
+        let outFrames = Self.outputFrameCount(outBuffers)
+        if outFrames == 0 {
+            var empty = true
+            for i in 0..<outBuffers.count where outBuffers[i].mDataByteSize != 0 { empty = false; break }
+            if empty { return noErr }
+        }
         let inFrames = tapLayout.frames(inBuffers)
-        guard inFrames >= 0, inFrames <= Self.maxFrames,
+        guard outFrames > 0, outFrames <= Self.maxFrames,
+              inFrames == 0 || inFrames == outFrames,
               isDiscreteAtmos == (tapLayout.channels >= 8) else {
             zeroOutputBuffers(outBuffers)
             if invalidSession.exchange(session, ordering: .acquiringAndReleasing) != session { events.post(.layout) }
@@ -963,7 +964,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 var timestamp = AudioTimeStamp()
                 timestamp.mSampleTime = sampleTimeCounter
                 timestamp.mHostTime = inNow.pointee.mHostTime
-                timestamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+                timestamp.mFlags = AudioTimeStampFlags.sampleTimeValid.union(.hostTimeValid)
 
                 let status = renderBlock(
                     &actionFlags,
