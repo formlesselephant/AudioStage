@@ -75,6 +75,17 @@
 
 ### 2.4 仅在单独授权后做真机测试
 
+#### Apple Music 双库采样方案 · 歌单已备，未授权采集
+
+用户确认：按住 Option 启动 Music 切换两个独立 `.musiclibrary`，平时几乎全部下载后播放，日常使用 AutoMix。两份测试歌单已备，以库内实际曲目为准。先 Stereo 后 Atmos，只换库一次；换库重启 Music 时重新定位进程、分段记录并清除旧队列关联。无需为了覆盖格式重新下载或改动曲库。
+
+- 限当前 Mac、Music 1.7.2、内建 3.5 mm 与 TMA-2。不做跨版本矩阵，不用扩展坞 AUX。先通过 [RC2 初始化保护](01-safety.md)，再获准采集。仅预备歌单，不要求播放、删除下载或改变资料库设置。
+- 区分资料库、Apple Music 实际播放格式、AudioStage 捕获模式和硬件实际采样率。先读当前设置，不假定两套库设置彼此独立。Apple 的[无损音质](https://support.apple.com/zh-cn/guide/music/mus90b573cbb/mac)和[杜比全景声](https://support.apple.com/zh-cn/109354)设置会影响实际格式。下载与流播放分开标注，不以专辑徽标代替播放证据。
+- **S · Stereo 库为主**：Test-S 顺序为 Billie Eilish《bad guy》原专辑、Daft Punk《Giorgio by Moroder》十周年版、Eagles《Hotel California》1976 录音室版、Pink Floyd《Speak to Me》→《Breathe (In the Air)》同一 50 周年重制版。以 Atmos 关闭、Stereo 捕获为基线；无随机、无混播。前三首各约 10 秒，按实际格式选两首不同速率做 A→B→A。最后两首自然衔接一次，不手动跳过结尾。以 96 kHz 和一个不同采样率为核心，192 kHz 可选，不强求凑齐档位。
+- **A · Atmos 库为补充**：Test-A 只需 Billie Eilish《BIRDS OF A FEATHER》专辑版作为 Atmos 候选，及一首该库当前实际按 Stereo 播放的对照。优先复用 S 中已在该库且符合条件的曲目，不强制下载。固定 AudioStage Atmos 7.1.4 路由，手动播放 Stereo→Atmos→Stereo，避免把手动改路由误判为格式识别。若无法确认两种格式，记缺样本，不强行调整下载。不得使用 Atmos Bypass。
+- **独立 AutoMix 对照，在切换到 Atmos 库前做**：从 Stereo 现有下载中选两首不同专辑、实际非高解析度无损的 Apple Music 订阅曲目，开启 AutoMix 并让队列自然推进一次。记录实际过渡行为，不以开关代替生效证据。无合适曲目时记为未覆盖，不要求降质或重下。按 [Apple 支持](https://support.apple.com/zh-cn/105067)，高解析度无损不适用自动过渡；[Mac 使用手册](https://support.apple.com/zh-cn/guide/music/muse5e9ec085/mac) 说明专辑和部分类型可能不过渡。Pink Floyd 连曲只检验自然衔接，不据此判断 AutoMix。
+- AI 关联相对时间、匿名队列 ID、格式提示、首帧、设备速率及恢复结果。区分源格式、可选硬件目标与实际回读；缺日志记未知，不判断为错误格式。只保留脱敏事件，不采集 PCM、账户、全量私人日志。若需要用户配合，只核对少量有歧义的正在播放标识和异常。
+
 - [ ] 提前记原物理输出、系统实际默认输出、采样率、音量/静音、应用配置、用户原本是否使用 BlackHole，准备低音量回退路径。先用低电平（例如 −30 dBFS PCM）和无插件路径，禁止满幅测试向量外放。无麦克风、无输入子设备、不请求麦克风权限。
 - [ ] 物理耳机、USB DAC、固定音量/只静音、多输入声卡分别验证音量单次镜像与静音、无橙点、真实信号来源；12 路逐声道，先 Built-in/Bypass 后 BRIR/AU，再启自动变频、待机和 Apple Music。核实实际默认输出、OSStatus、信号与听感，不能只看菜单。
 - [ ] 连续切歌、自动与外部变频、切应用范围、热拔、休眠/唤醒、重启后恢复。破坏性故障默认只用模拟；不能为了测试擅自重启系统音频服务。测试结束核对并恢复用户原状态，期间用户主动改动优先。
