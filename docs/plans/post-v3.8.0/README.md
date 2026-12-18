@@ -93,6 +93,7 @@
 | Alpha 1 用户反馈 · Alpha 2 规划 | 用户称其余已测场景正常，基础验收通过但保留 [Atmos 变频问题与旧版聚焦过强](research/audio.md)。确认 macOS 27 主力、26.0 低成本兼容，Alpha 1 仍为 minos 27.0 | 优先修复 [镜像漏降音量](01-safety.md)，验证 26 部署；Atmos 模式策略待确认。非逐项专项验收，Stereo 撕裂未判定解决 | 认可后续规划，待确认 Alpha 2 开工及交互范围；不改生产 DSP、不采集 Music、不发布 |
 | Alpha 2 选率策略确认 | [A4](research/audio.md)：进入 Atmos 优先 96 kHz，回退 48 kHz，强制关闭跟曲变频 | 仅记录产品决策，Alpha 1 行为未变 | 待确认 Alpha 2 开工；S5/S6 仍规划于 v3.10，不提前实施 |
 | 用户确认修订路线图 · 仅规划 | 纳入 ADR-10–12、延迟、异常数值、耐久和整链功耗；S5 以 ZL EQ 与耳机预设为主，S6 最终统一重构 | Alpha 1 仍为安装基线；尚未实现耳机预设或新采样率策略 | 下一步等明确授权 v3.9 Alpha 2；不开发、不安装、不采集、不发布。交互原型及调音另确认 |
+| v3.9.0 Alpha 2 `122c989` | [交付证据与回退](alpha2-checklist.md)：音量镜像修复、Atmos 96/48 与 Stereo 隔离、minos 26.0；三组各 83/83，390.0.2 已安装启动，96 kHz 同率接管 | 192 双链首轮 1 块超预算，复测 0/510；26 真机、48 回退、Stereo 撕裂及 S4 未结 | 等用户低音量验收；不测试 Atmos Bypass，不主动采集、推进 Alpha 3 或发布 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
