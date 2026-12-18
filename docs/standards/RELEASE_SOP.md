@@ -4,6 +4,8 @@
 
 ## 4 · 本地候选交付
 
+系统基线遵循[开发手册](PROJECT_PLAYBOOK.md)。变更目标或工具链时，分别核对 `Package.swift` 部署目标、`LSMinimumSystemVersion`、本机 `xcrun --show-sdk-version` 与最终可执行文件 `xcrun vtool -show-build` 中的 `minos`、`sdk`；前两项应与 `minos` 一致，SDK 不必等于最低版本。若链接记录与预期不符，先查实际构建命令，不事后篡改 Mach-O。记录实际测试系统与原生 UI 回归结果，发布说明以交付包为准，不提前变更旧版本支持声明。
+
 工程验收通过且到达授权的应用交付节点后自动执行。用户不需要手动解压安装。一次连续开发只在交付节点中断旧进程。若明确只编译或不中断，记录待安装状态。
 
 1. **锁定产物。** 记录源码 commit、构建参数、版本和唯一构建号、签名方式、可执行文件及 ZIP SHA-256。复用已验收包；新建时参考 [build-app.sh](../../Scripts/build-app.sh) 在隔离目录组装 arm64 Release，签名前核对 Info.plist、标识、最低系统和权限。现有脚本固定重建 `build/AudioStage.app`，不要盲跑覆盖旧资产。用 `ditto` 保留包结构，压缩前及重新解包后 `codesign --verify --strict`。ad-hoc 不等于公证。

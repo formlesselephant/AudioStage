@@ -52,7 +52,7 @@
 
 ## 不能丢的技术边界
 
-1. macOS 15+、Apple Silicon arm64、Swift 6 严格并发、Apple 原生框架、零新增第三方依赖。无新守护进程，不以大规模换语言或换音频图解决局部问题。
+1. 面向 macOS 26/27，用户本机优先，详见[开发手册](../../standards/PROJECT_PLAYBOOK.md)。Apple Silicon arm64、Swift 6 严格并发、Apple 原生框架、零新增第三方依赖。无新守护进程，不以大规模换语言或换音频图解决局部问题。
 2. **Route B**：Stereo 原生 Process Tap；Atmos 对指向 BlackHole 16ch 的流做 Process Tap，BlackHole 只作虚拟输出载体。禁麦克风采集、麦克风授权与橙点，不把它作为输入子设备。音量镜像至物理 DAC，不重复数字衰减。未启用设备不主动接管。
 3. **Layer 1**：Accelerate UPOLS MIMO BRIR，双耳共享输入频谱、各渲染链独立可变历史；加载期在内存中做中置 0° 校准。保留 5:3 与恒功率环绕能力，参数及默认听感见 A1。禁止改写、删除或覆盖用户原始 WAV，实验仅在隔离副本或合成数据上进行。
 4. **Layer 2**：空间化后接 AU，`fullState` 按物理设备 UID 与插件 ID 隔离；不能把耳机 EQ 烘进 BRIR。**Stage 3**：2 ms 立体声联动、−1 dBFS 采样峰值限制、Auto Clip Guard、30 Hz 实时监测能力；关闭 Monitor 时额外统计可完全关停，独立的显式 Match 和必要安全处理除外。采样峰值不等同 dBTP。
@@ -79,6 +79,7 @@
 | `5287f0b` 后用户授权 RC2，独立候选线已交付 | `release/v3.8.1-rc2` 源码 `1464be4`，证据 `git show b1dc923:docs/plans/post-v3.8.0/rc2-checklist.md`；已安装启动 381.0.2 | 用户确认首次放行前限高，失败自动弹窗、默认静音、仅本次手动放行。**本开发线尚未同步保护** | 等用户低音量验收；Music 双库采集另行授权，之后同步修复，不发布 |
 | RC2 用户验收通过 | APM2 降噪耳机音量控制生效，无异常 | TMA-2 直插原场景未覆盖；本线尚未同步 RC2 | 等 Music 双库采集授权，之后同步修复，不发布 |
 | RC3 已交付 · 3.9 仍未同步 | 独立候选 `dde6ad4` 非模态警告；[RC2 Music 实测及跨线淡出研究](03-routing.md) | 用户要求 3.8 变频仅调研；3.9 若无撕裂不追改旧线 | 等 RC3 窗口验收，后续先同步安全补丁和验证 3.9 基础变频，再决定何时继续 Music；当前不采集、不发布 |
+| RC3 反馈 · 仅更新规划 | 用户确认不再卡顿，外观未通过；确立 macOS 26/27 本机优先和系统原生质感原则 | [U3 警告方案](research/ui.md) 待验证，本线仍未同步安全补丁 | 等明确授权；不开发、不安装、不采集、不发布。后续 Music 仍以 3.9 基础变频稳定为前提 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 

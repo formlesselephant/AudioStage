@@ -16,7 +16,8 @@
 
 ## 产品和安全边界
 
-- Apple Silicon arm64、macOS 15+、Swift 6 严格并发、Apple 原生框架、零第三方 SwiftPM 依赖。菜单栏应用，无 Dock 主窗口或独立守护进程。支持仅用 Command Line Tools 构建。
+- 系统目标：macOS 26/27，以用户当前 Mac 的实际体验为验收依据。后续最低部署目标规划为 26.0，优先用当前 SDK；不为 macOS 15 或更早版本新增兼容层，不承诺未实测的版本。若关键体验确需 27 专属 API，先说明取舍，不为兼容牺牲主力环境。历史制品按实际构建记录。
+- Apple Silicon arm64、Swift 6 严格并发、Apple 原生框架、零第三方 SwiftPM 依赖。菜单栏应用，无 Dock 主窗口或独立守护进程。支持仅用 Command Line Tools 构建。
 - 物理设备按 UID 记忆，未启用不接管。Route B：Stereo 原生 Process Tap；Atmos 捕获指向 BlackHole 16ch 的流，后者只是虚拟输出载体，不能作为输入子设备。禁止麦克风采集、权限和橙点。退出应恢复原物理输出，必须实际验证，不能承诺任何故障下都成功。
 - 音量镜像到物理 DAC，禁止重复数字衰减。RC1 首次接管的 42% 是可写设备的上限，不能抬高较低声道，不代表安全声压。区分静音、主元素和左右元素能力。设备 ID 可复用，写前核身份与读值，写后回读。
 - 保护 `~/Library/Application Support/AudioStage/` 下的 BRIRs、Personal、Presets、Raw、配置和插件状态。未经专项授权不得改写、删除或覆盖用户 WAV。只用临时副本或合成数据，生产预设和个人资产隔离。当前正式预设 9 套，发布按已审核清单，不按数量推断身份。
@@ -40,6 +41,6 @@
 1. 宿主 IOProc 调用链不堆分配、不等待锁、不切 Actor、不做 Objective-C 派发、日志、文件 I/O 或资源析构。提前分配。HAL、AU、转换器回调核实非隔离构造与执行上下文，避免继承 MainActor。不能用 unchecked Sendable 掩盖竞态。
 2. 最后一次真实读者退出后才允许释放。保留 Tap 不等于允许重配 AU 或 BRIR；超时、淡化完成、裸指针交换都不是退役证据。控制面保留强所有者，停机失败保留可恢复状态。
 3. 路由事务应在成功、失败、取消时都可追溯；支持格式时间轴应连续、延迟可解释、最终输出安全。未通过项列在[验证矩阵](../plans/post-v3.8.0/validation.md)，不要将目标写成已保证。
-4. 应用纯英文，菜单保持原生风格，说明优先使用 `·` 而非括号。任何新听感、默认值及交互决策，包括研究后决定维持现状，分别回填[声学研究](../plans/post-v3.8.0/research/audio.md)与[界面研究](../plans/post-v3.8.0/research/ui.md)，由用户定案。
+4. 原生质感是长期产品要求。菜单、面板、警告及插件宿主窗口优先采用当前 macOS 的系统组件、布局、材质与交互，让系统决定 Liquid Glass 的适用位置和辅助功能降级，不仿制玻璃。修复性能或功能问题不得默默降低原生一致性。应用纯英文，说明优先使用 `·` 而非括号。任何新听感、默认值及交互决策，包括研究后决定维持现状，分别回填[声学研究](../plans/post-v3.8.0/research/audio.md)与[界面研究](../plans/post-v3.8.0/research/ui.md)，由用户定案。
 
 参考：[声学校准](ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) · [BRIR 制作](BRIR_PRODUCTION_SPEC.md) · [完整指南](../guides/COMPLETE_USER_GUIDE_CN.md)。常用复测设备包括 External Headphones、ADAM D3V、USB DAC、内建扬声器；典型 AU 为 AIAIAI TMA-2 EQ Machine。以现场可用设备为准。
