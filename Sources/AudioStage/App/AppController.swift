@@ -119,6 +119,7 @@ final class AppController {
         }
 
         pipeline.onFirstSignal { [weak self] ticket in self?.confirmFirstSignal(ticket) }
+        pipeline.onRenderStatus { [weak self] in self?.refreshUI(rebuildSubmenus: false) }
         pipeline.setOnLiveMultichannelChanged { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshUI()
@@ -416,7 +417,8 @@ final class AppController {
 
     private func handleAutoClipGuardTriggered() {
         let excessDB = pipeline.consumePendingAutoClipTrimDB()
-        guard preferences.isAutoClipGuardEnabled,
+        guard case .running = pipeline.state, !pipeline.isBypassed,
+              !pipeline.hasAUOutputFault, preferences.isAutoClipGuardEnabled,
               preferences.outputGainDB > 0.05,
               excessDB > 0.0
         else {
@@ -428,7 +430,8 @@ final class AppController {
     }
 
     private func matchDryLevel() {
-        guard case .running = pipeline.state, !pipeline.isBypassed else { return }
+        guard case .running = pipeline.state, !pipeline.isBypassed,
+              !pipeline.hasAUOutputFault, pluginLoadError == nil else { return }
         loudnessMatchTask?.cancel()
         isMatchingDryLevel = true
         pipeline.beginLoudnessMatchMeasurement()
@@ -1143,6 +1146,7 @@ final class AppController {
             guard await self.pipeline.setAURenderBlockSmooth(nil),
                   !Task.isCancelled, self.pipeline.isAUDetached else { return }
             self.pluginManager.selectNonePlugin()
+            self.pipeline.requireAU(false)
             self.persistCurrentDeviceProfile()
             self.refreshUI()
         }
@@ -1881,6 +1885,7 @@ final class AppController {
     }
 
     private func handlePluginInvalidated(name: String) {
+        pipeline.requireAU(true)
         activeLoadTask?.cancel()
         activeLoadTask = nil
         pluginWindowController.hide()
@@ -1894,6 +1899,7 @@ final class AppController {
     }
 
     private func loadPlugin(_ descriptor: AUPluginDescriptor, openWindowOnReady: Bool) {
+        pipeline.requireAU(true)
         activeLoadTask?.cancel()
         pluginLoadError = nil
 
@@ -2013,6 +2019,7 @@ final class AppController {
         if let realDevice, isRunningTarget {
             prepareActiveBRIRsWhileStopped(sampleRate: realDevice.sampleRate)
 
+            pipeline.requireAU(pluginManager.selectedDescriptor != nil)
             if pluginManager.audioUnit != nil {
                 pluginManager.applyPendingDeviceStateIfNeeded()
                 do {
@@ -2224,10 +2231,20 @@ final class AppController {
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "Plugin Error · \(pluginLoadError)"
                 model.canToggleBypass = false
+            } else if pipeline.hasAUOutputFault && !pipeline.isBypassed {
+                model.visualState = .error
+                model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
+                model.statusSummary = "Plugin Output Muted · Reconnect"
+                model.canToggleBypass = false
             } else if let brirLoadError {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "BRIR Error · \(brirLoadError)"
+                model.canToggleBypass = true
+            } else if pipeline.isUsingAtmosFold && pipeline.isLiveMultichannelActive && !pipeline.isBypassed {
+                model.visualState = .error
+                model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
+                model.statusSummary = "Spatial Renderer Unavailable · Stereo Downmix"
                 model.canToggleBypass = true
             } else if pipeline.isBypassed {
                 model.visualState = .bypassed
@@ -2305,7 +2322,7 @@ final class AppController {
             model.isMatchingDryLevel = isMatchingDryLevel
             model.canMatchDryLevel = {
                 if case .running = pipeline.state {
-                    return !pipeline.isBypassed
+                    return !pipeline.isBypassed && !pipeline.hasAUOutputFault && pluginLoadError == nil
                 }
                 return false
             }()

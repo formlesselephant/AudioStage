@@ -77,6 +77,8 @@ final class AudioPipelineCoordinator {
     func setAtmosGainLinear(_ gain: Float) { renderEngine.setAtmosGainLinear(gain) }
     func setOutputGainLinear(_ gain: Float) { renderEngine.setOutputGainLinear(gain) }
     var clipCount: UInt64 { renderEngine.clipCount }
+    var hasAUOutputFault: Bool { renderEngine.hasAUOutputFault }
+    var isUsingAtmosFold: Bool { renderEngine.isUsingAtmosFold }
     func resetClipCount() { renderEngine.resetClipCount() }
     func readTelemetrySnapshot() -> RenderTelemetrySnapshot { renderEngine.readTelemetrySnapshot() }
     func beginLoudnessMatchMeasurement() { renderEngine.beginLoudnessMatchMeasurement() }
@@ -97,6 +99,10 @@ final class AudioPipelineCoordinator {
     }
     func authorizeVolume(_ ticket: UInt64) -> Bool { renderEngine.authorizeVolume(ticket) }
 
+    func requireAU(_ required: Bool) { renderEngine.requireAU(required) }
+    func onRenderStatus(_ handler: @escaping @MainActor @Sendable () -> Void) {
+        renderEngine.onRenderStatus(handler)
+    }
     func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
         renderEngine.setOnLiveMultichannelChanged(handler)
     }
@@ -527,7 +533,10 @@ final class AudioPipelineCoordinator {
             } else { discrete71Engine = try Discrete71HRTFEngine(sampleRate: rate) }
             discrete71SampleRate = rate
             renderEngine.setDiscreteAtmosMode(active: true, builtInEngine: discrete71Engine)
-        } catch { disposeDiscrete(keepAtmos: false) }
+        } catch {
+            // The Tap is still multichannel. Use the protected fold, not a stereo read.
+            disposeDiscrete(keepAtmos: true)
+        }
     }
 
     private func disposeDiscrete(keepAtmos: Bool) {

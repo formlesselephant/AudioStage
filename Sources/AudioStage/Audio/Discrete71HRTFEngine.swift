@@ -141,6 +141,8 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
     }
 
     /// Real-time 12-channel discrete Atmos 7.1.4 rendering entry point (zero allocations, zero locks).
+    private(set) var usingBedFallback = false
+
     func render(
         chL: UnsafePointer<Float>,
         chR: UnsafePointer<Float>,
@@ -217,6 +219,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         var hrtfValid = false
         if let unit = audioUnit {
             let byteSize = UInt32(count * MemoryLayout<Float>.size)
+            outputABL.unsafeMutablePointer.pointee.mNumberBuffers = 2
             outputABL[0] = AudioBuffer(
                 mNumberChannels: 1,
                 mDataByteSize: byteSize,
@@ -233,6 +236,8 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
             timestamp.mSampleTime = sampleTimeCounter
             timestamp.mFlags = .sampleTimeValid
 
+            hrtfOutL.update(repeating: 0, count: count)
+            hrtfOutR.update(repeating: 0, count: count)
             let status = AudioUnitRender(
                 unit,
                 &actionFlags,
@@ -241,14 +246,28 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
                 UInt32(count),
                 outputABL.unsafeMutablePointer
             )
-            hrtfValid = (status == noErr)
+            hrtfValid = status == noErr && AUOutputSafety.valid(outputABL, hrtfOutL, hrtfOutR, bytes: byteSize)
+            if hrtfValid {
+                for i in 0..<count where !hrtfOutL[i].isFinite || !hrtfOutR[i].isFinite {
+                    hrtfValid = false
+                    break
+                }
+            }
         }
         sampleTimeCounter += Double(count)
 
+        usingBedFallback = !hrtfValid
         if hrtfValid {
             for frame in 0..<count {
                 destLeft[frame] += hrtfOutL[frame]
                 destRight[frame] += hrtfOutR[frame]
+            }
+        } else {
+            // Front, centre and filtered LFE were already rendered above. Fold only
+            // the missing buses, with the same coefficients as the Dry reference.
+            for i in 0..<count {
+                destLeft[i] += (chLs[i] + chLb[i]) * Self.centerScale + (chTfl[i] + chTrl[i]) * 0.5
+                destRight[i] += (chRs[i] + chRb[i]) * Self.centerScale + (chTfr[i] + chTrr[i]) * 0.5
             }
         }
     }

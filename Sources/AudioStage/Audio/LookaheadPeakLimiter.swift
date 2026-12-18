@@ -12,13 +12,13 @@ import Foundation
 ///   guaranteeing `smoothGain <= ceiling / peak` at the exact sample any transient exits the delay line.
 /// - **Adaptive Release**: Fast `50 ms` release for isolated transients, smoothly extending up to `180 ms`
 ///   under sustained limiting to prevent audible pumping.
-/// - **Final Backstop**: Stereo-linked `-0.1 dBFS` (`0.9885531`) safety clamp strictly for NaN/Inf or extreme
-///   non-finite spikes; only backstop hits set `clipped = true`.
+/// - **Final Backstop**: Stereo-linked correction to the configured sample ceiling for
+///   numerical outliers. Only backstop hits set `clipped = true`.
 final class LookaheadPeakLimiter: @unchecked Sendable {
     static let lookaheadSeconds: Double = 0.002
-    /// `-1.0 dBFS` ISP-safe ceiling.
+    /// `-1.0 dBFS` sample peak, not a true-peak guarantee.
     static let defaultCeilingLinear: Float = 0.8912509
-    /// `-0.1 dBFS` hard safety backstop (never reached for finite audio under normal lookahead operation).
+    /// Maximum configurable sample ceiling, not a second limiting stage.
     static let backstopCeilingLinear: Float = 0.9885531
     private static let fastReleaseSeconds: Double = 0.050
     private static let slowReleaseSeconds: Double = 0.180
@@ -33,6 +33,9 @@ final class LookaheadPeakLimiter: @unchecked Sendable {
     private let delayL: UnsafeMutablePointer<Float>
     private let delayR: UnsafeMutablePointer<Float>
     private var delayLength: Int = 95
+    var latencyFrames: Int { delayLength }
+    /// RT reader only. A shared Dry envelope must not be charged to Wet gain.
+    var hasReleased: Bool { unityStreak == lookaheadFrames }
     private var delayIndex: Int = 0
 
     // Pre-allocated monotonic deque for exact O(1) sliding-window minimum gain over `lookaheadFrames`.
@@ -213,11 +216,12 @@ final class LookaheadPeakLimiter: @unchecked Sendable {
             }
         }
 
-        // 6. Final stereo-linked safety backstop (-0.1 dBFS) strictly for unexpected spikes.
+        // 6. Extreme finite spikes can lose precision in the moving sum. Correct only
+        // outliers beyond Float rounding noise, preserving the channel ratio.
         let outPk = max(abs(yL), abs(yR))
-        if outPk > Self.backstopCeilingLinear {
+        if outPk > ceiling + 1e-6 {
             clipped = true
-            let backstopScale = Self.backstopCeilingLinear / outPk
+            let backstopScale = ceiling / outPk
             yL *= backstopScale
             yR *= backstopScale
         }

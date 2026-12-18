@@ -749,7 +749,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             } else {
                 srText = String(format: "%.1f kHz", srKHz)
             }
-            let totalFrames = t.bufferFrames + (t.isBypassed ? 0 : t.limiterLookaheadFrames)
+            let totalFrames = t.bufferFrames + (t.isBypassed && !t.isDiscreteAtmos ? 0 : t.limiterLookaheadFrames)
             let latencyMs = (Double(totalFrames) / max(8_000.0, t.sampleRate)) * 1000.0
             rateLatencyLabel.stringValue = String(format: "%@ · %.1f ms", srText, latencyMs)
         } else {
@@ -785,7 +785,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             clipButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.16).cgColor
             clipButton.isEnabled = true
             clipButton.toolTip = "Click to clear clip counter"
-        } else if state.isRunning && !t.isBypassed && t.limiterGRdB <= -0.1 {
+        } else if state.isRunning && (!t.isBypassed || t.isDiscreteAtmos) && t.limiterGRdB <= -0.1 {
             clipButton.title = String(format: "Limit · %.1f dB", t.limiterGRdB)
             clipButton.contentTintColor = .systemYellow
             clipButton.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.16).cgColor
