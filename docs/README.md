@@ -20,6 +20,8 @@ Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standar
 | [Acoustic Calibration & BRIR Standard (v1.2-final)](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) | Two-layer Route B architecture, B&K 5128 target curve, 8 objective BRIR acceptance checks, and 9 production presets |
 | [BRIR Production Spec (v3.3.3 Archive + v3.7.0 Notes)](standards/BRIR_PRODUCTION_SPEC.md) | Deterministic MIMO BRIR DSP pipeline, HeSuVi 14ch / Atmos 22ch channel maps, and acoustic measurement archive |
 | [Project Playbook](standards/PROJECT_PLAYBOOK.md) | Architecture, safety boundaries and handoff rules |
+| [Portable collaboration SOP](standards/ai-sop/README.md) | Roles, evidence, resource coordination and reusable handoff templates |
+| [Project control desk](management/CONTROL.md) | Lead session, task briefs and independent review dispatch |
 | [Engineering SOP](standards/ENGINEERING_SOP.md) | Development authorization, regression tests, local Git and handoff |
 | [Release SOP](standards/RELEASE_SOP.md) | RC installation, rollback, user acceptance and formal release |
 
@@ -39,6 +41,8 @@ Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standar
 | [PLAN_ATMOS_SILENCE.md](plans/PLAN_ATMOS_SILENCE.md) | Atmos silence/auto-switching diagnostics and resolution |
 
 ## 文档总导航
+
+[主会话控制台与委托入口](management/CONTROL.md) · [通用协作 SOP 与模板](standards/ai-sop/README.md) · [主会话汇合协议](plans/post-v3.8.0/review.md)
 
 - **新手初次上手**：直接阅读 [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md)（或 [English Complete Guide](guides/COMPLETE_USER_GUIDE.md)）。
 - **想为自己的耳机制作精准校准 EQ**：阅读 [耳机校准 EQ AI 制作指南](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md)，有参考耳机时可配合 [Headphone A/B Matcher 使用指南](guides/HEADPHONE_AB_MATCHER_GUIDE.md) 进行双机同步实耳微调。
