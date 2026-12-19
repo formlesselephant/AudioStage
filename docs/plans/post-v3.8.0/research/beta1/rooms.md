@@ -21,6 +21,8 @@
 
 保留三轮，Hall 与 Wide 均优先考虑 50%，尚未证明优于 Off。经用户授权，[Focus ABC 0.2](../../../../../Tools/FocusAB/README.md) 每轮随机排列 Off / 50% / Current，Off 仅关闭 Center Focus，仍保留同一 BRIR。建议使用 Wide 同一片段，分别记录房间空间感与人声定位，先选整体偏好再 Reveal。若无差异可并列，不据此自动更改正式版。
 
+交付 `e8c9b2b`：主工作区 `build/candidates/Focus ABC.app`，0.2 build 2，arm64 ad-hoc，minos 26.0 / SDK 27.2。可执行 SHA-256 `368e0bf9026c36f30333d29ca5fdb7df1236a05789e78ed927eea4cc1998d17b`，`FocusABC-0.2-2-arm64.zip` 为 `669edf7734502d43552ceabc62c6e7f4100fa7cb0fbd55dac16cb35b556f88e1`，`build/backups/FocusAB-0.1-1-before-ABC.zip` 为 `73c64b58617337144620d5bb9236d86a15fd7c19b86518cf116556a6892a8d90`。两包解压验签与内容比对通过。退出新版即可用保留的旧工具。
+
 ## 对照方法
 
 运行 `python3 rooms.py <Beta 1 run.sh 输出目录>`。按摘要锁定 270 行主测量和 90 行早期测量，复用现有隔离证据，不分析用户听歌习惯。九套等权，以 96 kHz Medium 为选择集，Full 和 48/192 kHz 只复核方向；房间相同，不是假装独立听者验证。RMS 为相对 Off 匹配总能量后的频谱形状偏差，不是悦耳度；ILD 和早期 ITD 的绝对值只用于提示居中风险。差/和下降是居中信号双耳差异的减少，不能直接换算为声场宽度。
