@@ -2,7 +2,7 @@
 
 English | [简体中文](#文档总导航)
 
-Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standards, measurement reports, and historical engineering plans are organized below by reader goal.
+The published guides describe `v3.8.0`. Development plans, candidate observations and engineering decisions below are not release announcements. Contributors: start with the [role-specific entry point](../AGENTS.md).
 
 ## Documentation Map
 
@@ -42,10 +42,12 @@ Welcome to the AudioStage documentation (`v3.8.0`). All guides, acoustic standar
 
 ## 文档总导航
 
-[主会话控制台与委托入口](management/CONTROL.md) · [通用协作 SOP 与模板](standards/ai-sop/README.md) · [主会话汇合协议](plans/post-v3.8.0/review.md)
+正式版使用指南描述 v3.8.0；开发计划和候选观察不代表已发布功能。新会话先按 [AGENTS](../AGENTS.md) 选择阅读范围。
+
+[协作适配与文档重构计划](management/DOCUMENTATION_PLAN.md) · [主会话控制台与委托入口](management/CONTROL.md) · [通用协作 SOP 与模板](standards/ai-sop/README.md) · [主会话汇合协议](plans/post-v3.8.0/review.md)
 
 - **新手初次上手**：直接阅读 [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md)（或 [English Complete Guide](guides/COMPLETE_USER_GUIDE.md)）。
 - **想为自己的耳机制作精准校准 EQ**：阅读 [耳机校准 EQ AI 制作指南](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md)，有参考耳机时可配合 [Headphone A/B Matcher 使用指南](guides/HEADPHONE_AB_MATCHER_GUIDE.md) 进行双机同步实耳微调。
 - **深入了解声学标准与 BRIR 制作**：查阅 [声学校准与 BRIR 标准](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) 与 [BRIR 制作工程规范](standards/BRIR_PRODUCTION_SPEC.md)。
-- **继续 v3.8.0 后的规划**：先读 [路线图与接力状态](plans/post-v3.8.0/README.md)。听感和 UI 设计仍待研究，未最终确认。
+- **继续 v3.8.0 后的规划**：先读 [路线图与接力状态](plans/post-v3.8.0/README.md)。已确认的产品边界与待决事项分列在[用户决策登记册](plans/post-v3.8.0/decisions.md)，不要按早期研究问题推断当前结论。
 - **参与开发与构建**：查阅 [项目开发手册](standards/PROJECT_PLAYBOOK.md) 与 [设计方案索引](plans/README.md)。

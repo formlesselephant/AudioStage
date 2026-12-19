@@ -18,6 +18,7 @@
 | DEC-08 | Beta 3 已批准保留 −3.5 dB 目标、2 ms、−1 dBFS Sample Peak、联动与自适应释放，不加实时 TP。无 EQ 的限幅证据与静态 EQ 近似并存，非真实插件保证 | [RC 1](rc3901-checklist.md)、[无 EQ](research/beta31/README.md)、[静态近似](research/beta33/README.md)。A6 不是重新调 limiter |
 | DEC-09 | 已确认独立命名、创建和保存耳机预设；DAC 记上次成功应用的可改关联，耳机可跨 DAC，不猜插孔后型号，BRIR 独立。主力实测 None 与 ZL EQ，保留通用 AU 边界 | [S5](05-au-gain.md)、ADR-10/11。共享、编辑、迁移和具体归属未批准 |
 | DEC-10 | 必做统一只读状态、全应用 UI 与交互重构、工程及文档重整。已批准规划采用产品定义前置、视觉实施后置；不是设计稿或 v3.10 开工授权 | [S6](06-performance.md)、ADR-05/06/08/12、[Phase 0](phase0.md) |
+| DEC-20 | 用户已确认全应用原生 UI 选择顺序：完整系统组件 → 公开配置 → 原生组合 → 必要且获准的自定义窗口或布局；禁止仿造系统已有视觉效果 | [手册中的原则与验收](../../standards/PROJECT_PLAYBOOK.md#dec-20-原生-ui-选择顺序) · [U1–U5](research/ui.md)。不改变 DEC-03 静音与非阻塞约束，R-11 修法及 D6 视觉仍待确认 |
 
 ## 后续只在这些节点集中确认
 
