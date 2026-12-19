@@ -108,6 +108,7 @@
 | Alpha 4.2 · 日常验收通过 | 用户反馈「没有任何问题」，保留 390.0.5 日常使用 | 不扩大为插件、设备或故障场景逐项验收 | 下一步建议 Alpha 4.3 先离线研究 Stereo 旁路转场与变频连续性；等授权，不采集、不发布 |
 | Alpha 4.3 · 用户授权静默研究 | [六种转场与模拟变频](research/alpha43/README.md)完成，693 行重复及 ASan 一致，168 行原渲染器控制一致 | 稳定 Dry 延迟尚待取舍，未证实真实 ZL EQ 延迟或 192→44.1 根因；Alpha 4.2 继续运行 | 建议暂不改转场和变频，等用户确认是否收口并授权 Beta 研究；真实采集、开发、安装、发布均未启动 |
 | Beta 1.0 · Alpha 收口，先研究再试听 | 用户同意进入 Beta；[Center Focus 九套预设研究](research/beta1/README.md)完成，396 行复跑及 ASan 一致、144 行原样控制一致 | Alpha 4.2 继续使用，变频特异性未定位；未改生产代码、未安装、未采集或播放 | 下一步建议现行与 50% 双路径插值即时等响 A/B；准备实际实验前先确认。未选定新调音，未授权发布 |
+| Beta 1.1 · 用户同意本地音频 A/B | [房间分配研究](research/beta1/rooms.md)与[独立 Focus AB 0.1](../../../Tools/FocusAB/README.md) `fe5c425`，13,051 种同均值组合，另测 512 种只降不升；建议先统一 50% 对照现行 | 本机主工作区 `build/candidates/Focus AB.app`，可执行 SHA-256 `0b33c169df0f3a1f42a216be89c843704c86ec5a92406e8ccbae79fc2f962944`，签名通过，静默启动 PID 29987；退出工具即可回退，Alpha 4.2 PID 28691 未改 | 等用户手动试听并 Reveal，未播放、未更改设备、未选定最终调音；不推送或发布 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
