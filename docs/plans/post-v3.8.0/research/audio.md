@@ -14,7 +14,7 @@
 
 ## A1 · Center Focus 与 Surround（原规划 6.4）
 
-更新：[Beta 1.5](../beta15-checklist.md) 已按用户决定落地可选 25%，不再盲听。以下早期问题仅作历史对照。[Beta 2.1](beta21/README.md) 建议按有效扬声器对分配 Surround，不完整对的份额留在前方，等待产品确认。
+更新：[Beta 1.5](../beta15-checklist.md) 已按用户决定落地可选 25%，不再盲听。以下早期问题仅作历史对照。[Beta 2.1](beta21/README.md) 提出的按有效扬声器对分配 Surround 已由用户批准，[Beta 2.3](../beta23-checklist.md) 已实施，不完整对的份额留在前方。
 
 [Beta 1.3 · 真实音乐与统一强度](beta13/README.md)：用户确认四段三组对照均在 Cinema Hall；八个离线片段显示 4–6 kHz 改变不能由整体响度解释。优先研究固定 25%，未选定正式方案。
 
@@ -32,7 +32,7 @@ Alpha 1 用户反馈：Center Focus 效果过强，旧版本已有，不归因�
 
 ## A2 · 中置 0°、SRC、Auto Level、Room Tail 与 Headroom
 
-[Beta 2.0 初筛](beta20/README.md) · [Beta 2.1 跨窗与回退](beta21/README.md) · [Beta 2.2 移位与长尾边界](beta22/README.md)。Hall WDR 高采样率 Full 确认超长移位失效；建议把确定性修复与复杂置信度策略分开。固定相似度阈值会误拒正式房间，优先处理空窗和跨窗，保留零起点半帧及复杂反射风险。仅研究。
+[Beta 2.0 初筛](beta20/README.md) · [Beta 2.1 跨窗与回退](beta21/README.md) · [Beta 2.2 移位与长尾边界](beta22/README.md)。Hall WDR 高采样率 Full 确认超长移位失效；建议把确定性修复与复杂置信度策略分开。[Beta 2.3](../beta23-checklist.md) 已修复空窗、跨窗、零起点、超长及回绕边界，Auto Level 改完整有效长度。固定相似度阈值会误拒正式房间，复杂反射策略未引入。
 
 - 对照 `BRIRLibrary.swift:625–807,885–911,989–1061`。20 ms 预延迟合成中置被分裂、零起点脉冲重采样积分偏差见 [历史数据](../validation.md)。这不是所有正式预设都有该问题的证据。
 - 分别测试：原固定窗口 vs 直达声定位；无信号、极弱、翻转、完全同相、早反射比直达声强、直达落在 15 ms 之外、晚尾不对称。测相对 FL/FR 的到达时差、直达 ILD/ITD、极性、频段相消、早晚能量比与晚尾相关，避免把房间空间信息一并对称化。旧标准 `|ITD| < 15 µs`、直达 `|ILD| < 0.05 dB` 只作历史对照，先确定窗与测法。
