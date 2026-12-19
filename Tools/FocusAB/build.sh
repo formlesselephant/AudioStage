@@ -4,7 +4,7 @@ cd "$(git rev-parse --show-toplevel)"
 fixtures=$(cd "${1:?pass isolated BRIR copies}" && pwd); shift
 out=$(mktemp -d "$PWD/.build/FocusAB.XXXXXXXX")
 echo "$out"
-app="$out/Focus AB.app"; contents="$app/Contents"
+app="$out/Focus ABC.app"; contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources/Rooms"
 while IFS= read -r row; do
     file=${row:66}
@@ -23,7 +23,7 @@ for mode in normal address; do
 done
 cmp "$out/normal.log" "$out/address.log"
 if [[ ${CHECK_ONLY:-0} == 1 ]]; then exit 0; fi
-swiftc "${flags[@]}" "${sources[@]}" Tools/FocusAB/Window.swift -o "$contents/MacOS/FocusAB"
+swiftc "${flags[@]}" "${sources[@]}" Tools/FocusAB/Window.swift -o "$contents/MacOS/FocusABC"
 cp Tools/FocusAB/Info.plist "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
 codesign --force --sign - "$app"

@@ -2,10 +2,14 @@ import AVFoundation
 import Synchronization
 
 typealias Stereo = SIMD2<Float>
-struct PairAB: Sendable {
-    let a,b: [Stereo]
+enum Focus: String, CaseIterable, Sendable {
+    case current = "Current", half = "50%", off = "Off"
+}
+struct Trial: Sendable {
+    let a,b,c: [Stereo]
     let rate: Int
-    let swapped: Bool
+    let order: [Focus]
+    var reveal: String { "A = \(order[0].rawValue)   ·   B = \(order[1].rawValue)   ·   C = \(order[2].rawValue)" }
 }
 enum ABError: String, LocalizedError {
     case range = "Choose a start with at least 2 seconds remaining."
@@ -42,19 +46,27 @@ func level(_ samples: [Stereo],_ rate: Int) -> Double {
     }
     return 10*log10(sum/Double(samples.count))-0.691
 }
-func match(_ a: [Stereo],_ b: [Stereo],_ rate: Int,_ swapped: Bool) throws -> PairAB {
-    let x = level(a,rate), y = level(b,rate)
-    guard x.isFinite,y.isFinite,min(x,y) > -80 else { throw ABError.signal }
-    let target = min(-23.0,x,y)
-    let ga = Float(pow(10,(target-x)/20)), gb = Float(pow(10,(target-y)/20))
-    func peak(_ p: [Stereo]) -> Float {
-        p.reduce(0){ max($0,abs($1.x),abs($1.y)) }
+func match(_ on: [Stereo],_ off: [Stereo],_ rate: Int,_ order: [Focus]) throws -> Trial {
+    guard !on.isEmpty,on.count == off.count,order.count == 3,Set(order).count == 3 else { throw ABError.signal }
+    // Interpolate the untrimmed endpoints, never the already level-matched versions.
+    let half = zip(on,off).map { ($0+$1)*0.5 }
+    let signals: [Focus:[Stereo]] = [.current:on,.half:half,.off:off]
+    let levels = signals.mapValues { level($0,rate) }
+    guard levels.values.allSatisfy({ $0.isFinite && $0 > -80 }) else { throw ABError.signal }
+    let target = min(-23,levels.values.min()!)
+    let gains = levels.mapValues { Float(pow(10,(target-$0)/20)) }
+    var trim: Float = 1
+    for (key,signal) in signals {
+        let peak = signal.reduce(Float.zero){ max($0,abs($1.x),abs($1.y)) }
+        trim = min(trim,0.5/(peak*gains[key]!))
     }
-    let trim = min(1,0.5/max(peak(a)*ga,peak(b)*gb))
-    let first = a.map{$0*(ga*trim)}, second = b.map{$0*(gb*trim)}
-    return PairAB(a:swapped ? second:first,b:swapped ? first:second,rate:rate,swapped:swapped)
+    func scaled(_ key: Focus) -> [Stereo] {
+        let g = gains[key]! * trim
+        return signals[key]!.map { $0*g }
+    }
+    return Trial(a:scaled(order[0]),b:scaled(order[1]),c:scaled(order[2]),rate:rate,order:order)
 }
-func prepare(_ url: URL,_ dir: URL,_ room: String,_ second: Int,_ swapped: Bool) throws -> PairAB {
+func prepare(_ url: URL,_ dir: URL,_ room: String,_ second: Int,_ order: [Focus] = Focus.allCases.shuffled()) throws -> Trial {
     let file = try AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false)
     let fmt = file.processingFormat
     guard fmt.channelCount==2, [44100.0,48000,88200,96000,176400,192000].contains(fmt.sampleRate) else { throw ABError.format }
@@ -70,7 +82,7 @@ func prepare(_ url: URL,_ dir: URL,_ room: String,_ second: Int,_ swapped: Bool)
     guard let preset = lib.preset(forFilename:room) else { throw ABError.room }
     let brir = try lib.loadAndPrepare(preset:preset,targetSampleRate:fmt.sampleRate,roomTail:.control)
     guard brir.activeSpeakers[2],let engine = MIMOConvolverEngine(prepared:brir) else { throw ABError.room }
-    var on = [Stereo](repeating:.zero,count:count), half = on
+    var on = [Stereo](repeating:.zero,count:count), off = on
     var l = [Float](repeating:0,count:512),r = l, left = l,right = l
     for enabled in [true,false] {
         engine.resetState()
@@ -88,39 +100,50 @@ func prepare(_ url: URL,_ dir: URL,_ room: String,_ second: Int,_ swapped: Bool)
                 if j>=0 && j<count {
                     let w = min(1,Float(min(j,count-1-j))/Float(rate/20))
                     let sample = Stereo(l[i],r[i])*(0.5-0.5*cosf(.pi*w))
-                    if enabled { on[j] = sample } else { half[j] = (sample+on[j])*0.5 }
+                    if enabled { on[j] = sample } else { off[j] = sample }
                 }
             }
         }
     }
-    return try match(on,half,rate,swapped)
+    return try match(on,off,rate,order)
 }
 
-// One render reader. Only the requested target crosses threads.
+// One render reader. Retarget from the actual three-way mix, even mid-ramp.
 final class Feed: Sendable {
-    private let pair: PairAB
-    private let target = Atomic<Bool>(false)
-    private let step: Float
-    private let state = Atomic<UInt64>(0)
-    private let stopping = Atomic<Bool>(false)
-    private let fade = Atomic<Float>(1)
-    init(_ p: PairAB,initialB: Bool = false) {
-        pair=p; step=1/(Float(p.rate)*0.025)
-        target.store(initialB,ordering:.relaxed)
-        state.store(UInt64(Float(initialB ? 1:0).bitPattern),ordering:.relaxed)
+    private let trial: Trial
+    private let target = Atomic<Int>(0), stopping = Atomic<Bool>(false)
+    private let position = Atomic<Int>(0), destination = Atomic<Int>(0)
+    private let weightB = Atomic<Float>(0), weightC = Atomic<Float>(0)
+    private let remaining = Atomic<Int>(0), fade = Atomic<Float>(1)
+    private let frames: Int
+    init(_ p: Trial, initial: Int = 0) {
+        trial=p; frames=Int((Double(p.rate)*0.025).rounded())
+        select(initial); destination.store(initial,ordering:.relaxed)
+        weightB.store(initial==1 ? 1:0,ordering:.relaxed)
+        weightC.store(initial==2 ? 1:0,ordering:.relaxed)
     }
     func fadeOut() { stopping.store(true,ordering:.relaxed) }
-    func select(_ b: Bool) { target.store(b,ordering:.relaxed) }
+    func select(_ index: Int) {
+        if (0...2).contains(index) { target.store(index,ordering:.relaxed) }
+    }
     func next() -> Stereo {
-        let old = state.load(ordering:.relaxed)
-        var position = Int(old >> 32)
-        let previous = Float(bitPattern:UInt32(truncatingIfNeeded:old))
-        let blend = target.load(ordering:.relaxed) ? min(1,previous+step) : max(0,previous-step)
-        let y = pair.a[position]*(1-blend)+pair.b[position]*blend
-        position += 1; if position==pair.a.count { position=0 }
-        state.store((UInt64(position)<<32) | UInt64(blend.bitPattern),ordering:.relaxed)
+        let i = position.load(ordering:.relaxed), index = target.load(ordering:.relaxed)
+        var left = remaining.load(ordering:.relaxed)
+        if destination.load(ordering:.relaxed) != index {
+            destination.store(index,ordering:.relaxed); left=frames
+        }
+        var b = weightB.load(ordering:.relaxed), c = weightC.load(ordering:.relaxed)
+        if left > 0 {
+            b += ((index==1 ? 1:0)-b)/Float(left)
+            c += ((index==2 ? 1:0)-c)/Float(left)
+            c = min(c,1-b)
+            weightB.store(b,ordering:.relaxed); weightC.store(c,ordering:.relaxed)
+            remaining.store(left-1,ordering:.relaxed)
+        }
+        let y = trial.a[i]*(1-b-c)+trial.b[i]*b+trial.c[i]*c
+        position.store(i+1==trial.a.count ? 0:i+1,ordering:.relaxed)
         if stopping.load(ordering:.relaxed) {
-            let gain = max(0,fade.load(ordering:.relaxed)-step)
+            let gain = max(0,fade.load(ordering:.relaxed)-1/Float(frames))
             fade.store(gain,ordering:.relaxed)
             return y*gain
         }

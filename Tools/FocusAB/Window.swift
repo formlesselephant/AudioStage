@@ -28,24 +28,24 @@ private func node(_ feed: Feed,_ format: AVAudioFormat) -> AVAudioSourceNode {
     let build = NSButton(title:"Prepare",target:nil,action:#selector(render))
     let play = NSButton(title:"Play",target:nil,action:#selector(toggle))
     let reveal = NSButton(title:"Reveal",target:nil,action:#selector(show))
-    let select = NSSegmentedControl(labels:["A","B"],trackingMode:.selectOne,target:nil,action:#selector(change))
+    let select = NSSegmentedControl(labels:["A","B","C"],trackingMode:.selectOne,target:nil,action:#selector(change))
     let ready = NSButton(checkboxWithTitle:"Spatial processing is off downstream and volume is low.",target:nil,action:#selector(refresh))
     let rooms = Bundle.main.resourceURL!.appendingPathComponent("Rooms")
-    var url: URL?, pair: PairAB?, engine: AVAudioEngine?, feed: Feed?
+    var url: URL?, trial: Trial?, engine: AVAudioEngine?, feed: Feed?
     var busy = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu(), app = NSMenu(), edit = NSMenu()
         let appItem=NSMenuItem(), editItem=NSMenuItem()
         menu.addItem(appItem); appItem.submenu=app
-        app.addItem(withTitle:"Quit Focus AB",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        app.addItem(withTitle:"Quit Focus ABC",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         menu.addItem(editItem); editItem.submenu=edit; edit.title="Edit"
         edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         edit.addItem(withTitle:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
         NSApp.mainMenu=menu
-        window.title="Focus AB — Stereo · Nearfield · Medium"
+        window.title="Focus ABC — Stereo · Nearfield · Medium"
         window.delegate=self; window.isReleasedWhenClosed=false
         for b in [choose,build,play,reveal,ready] { b.target=self }
-        select.target=self; select.selectedSegment=0; select.setWidth(82,forSegment:0); select.setWidth(82,forSegment:1)
+        select.target=self; select.selectedSegment=0; for i in 0..<3 { select.setWidth(82,forSegment:i) }
         room.addItems(withTitles:((try? FileManager.default.contentsOfDirectory(atPath:rooms.path)) ?? []).filter{$0.hasSuffix(".wav")}.sorted())
         room.selectItem(withTitle:"Cinema - ASH Hall.wav"); room.target=self; room.action=#selector(clear)
         start.widthAnchor.constraint(equalToConstant:65).isActive=true
@@ -65,11 +65,11 @@ private func node(_ feed: Feed,_ format: AVAudioFormat) -> AVAudioSourceNode {
     @objc func refresh() {
         let idle = engine == nil && !busy
         choose.isEnabled=idle; build.isEnabled=idle && url != nil; room.isEnabled=idle; start.isEnabled=idle
-        ready.isEnabled=idle; play.isEnabled=pair != nil && ready.state == .on && !busy
-        select.isEnabled=pair != nil && !busy; reveal.isEnabled=select.isEnabled
+        ready.isEnabled=idle; play.isEnabled=trial != nil && ready.state == .on && !busy
+        select.isEnabled=trial != nil && !busy; reveal.isEnabled=select.isEnabled
         play.title=engine == nil ? "Play":"Stop"
     }
-    @objc func clear() { pair=nil; status.stringValue="Prepare a new comparison."; refresh() }
+    @objc func clear() { trial=nil; status.stringValue="Prepare a new comparison."; refresh() }
     @objc func openFile() {
         let panel=NSOpenPanel(); panel.allowedContentTypes=[.audio]
         panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Download")
@@ -83,20 +83,20 @@ private func node(_ feed: Feed,_ format: AVAudioFormat) -> AVAudioSourceNode {
         clear()
         guard let seconds=Int(start.stringValue) else { status.stringValue="Enter a whole number of seconds."; return }
         let folder=rooms
-        busy=true; status.stringValue="Rendering both versions…"; refresh()
+        busy=true; status.stringValue="Rendering three versions…"; refresh()
         Task {
             do {
-                let q = try await Task.detached(priority:.userInitiated) { try prepare(url,folder,name,seconds,Bool.random()) }.value
-                pair=q; select.selectedSegment=0
-                status.stringValue="Ready · \(seconds) s start · \(q.a.count/q.rate) s loop. Switch A/B while playing. Reveal after choosing."
+                let q = try await Task.detached(priority:.userInitiated) { try prepare(url,folder,name,seconds) }.value
+                trial=q; select.selectedSegment=0
+                status.stringValue="Ready · \(seconds) s start · \(q.a.count/q.rate) s loop. Switch A/B/C while playing. Reveal after choosing."
             } catch { status.stringValue=error.localizedDescription }
             busy=false; refresh()
         }
     }
-    @objc func change() { feed?.select(select.selectedSegment==1) }
+    @objc func change() { feed?.select(select.selectedSegment) }
     @objc func show() {
-        guard let pair else { return }
-        status.stringValue=pair.swapped ? "A = 50%   ·   B = Current" : "A = Current   ·   B = 50%"
+        guard let trial else { return }
+        status.stringValue=trial.reveal
     }
     func stop() { engine?.stop(); engine=nil; feed=nil; refresh() }
     @objc func toggle() {
@@ -105,8 +105,8 @@ private func node(_ feed: Feed,_ format: AVAudioFormat) -> AVAudioSourceNode {
             Task { try? await Task.sleep(for:.milliseconds(100)); busy=false; stop() }
             return
         }
-        guard let pair,ready.state == .on,!busy,let format=AVAudioFormat(standardFormatWithSampleRate:Double(pair.rate),channels:2) else { return }
-        let graph=AVAudioEngine(), source=Feed(pair,initialB:select.selectedSegment==1)
+        guard let trial,ready.state == .on,!busy,let format=AVAudioFormat(standardFormatWithSampleRate:Double(trial.rate),channels:2) else { return }
+        let graph=AVAudioEngine(), source=Feed(trial,initial:select.selectedSegment)
         let player=node(source,format)
         graph.attach(player); graph.connect(player,to:graph.mainMixerNode,format:format)
         do { try graph.start(); engine=graph; feed=source; refresh() }
