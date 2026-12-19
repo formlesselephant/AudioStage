@@ -98,6 +98,7 @@
 | Alpha 3.0 · 用户授权静默离线研究 | [S4.3 五组对照及归档重跑](research/alpha30/README.md) 完成，候选 B 保留原生 Stereo 直通，仅 Atmos 混合后保护；B+ 验证最小故障隔离 | Alpha 2 仍在用，未修改生产代码；Stereo 转场、插件故障降级、异常有限值及 Guard 语义待定，勿试听 Atmos Bypass | 等确认保护位置及 Alpha 3.1 实施授权；不启动安装、不采集、不发布 |
 | Alpha 3.1 · 用户授权实施 | [B+ 工程验收与回退](alpha31-checklist.md) `6ee81f9`；三套各 97/97，既有 PCM 一致，最终三轮 0/3210 超预算，390.0.3 候选和实际安装备份已验 | 安装前反复读到另一路活动输出，仍运行 Alpha 2，勿试听 Atmos Bypass | 等用户暂停或明确允许本次短暂中断，再复核并安装启动；不自动推进 Alpha 4 或发布 |
 | Alpha 3.1 · 用户确认已暂停 | 其他输出 0；Alpha 2 PID 20746 正常退出，默认恢复内建耳机 96 kHz，旧恢复记录清除；同卷交换后启动 `/Applications/AudioStage.app` 3.9.0 / 390.0.3，唯一 PID 24739，路径、短时存活、签名、摘要与[候选及回退清单](alpha31-checklist.md)核对通过 | 默认 BlackHole 16ch、系统耳机均 96 kHz，新记录 engaged；仅同率接管，未放音、未验证实际 AU 或听感 | 等用户日常体验；不自动推进 Alpha 4 或发布 |
+| Alpha 3.1 · 日常验收通过 | 用户反馈「正常的」，保留 390.0.3 作为日常版本 | 未逐项确认实际插件、旁路转场或故障场景，不扩大验收范围 | 下一步 Alpha 4 先离线验证 FIFO、LFE 对齐、旁路历史与 Stereo 转场；等待授权，不发布 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
