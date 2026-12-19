@@ -390,6 +390,9 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         guard count > 0 else { return }
 
         let allowSurround = format.hasSurroundChannels
+        // Never draw Side energy from the front for a missing or one-sided pair.
+        let sides = activeSpeakers[3] && activeSpeakers[4]
+        let rears = activeSpeakers[5] && activeSpeakers[6]
         let allowCenter = format.hasCenterChannel && activeSpeakers[2]
         let targetSideGain: Float
         let targetRearGain: Float
@@ -399,12 +402,12 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             targetRearGain = 0.0
         } else if modeRaw == 3 {
             // Surround 6.0: gFrontSide = sqrt(1 - gSide^2 - gRear^2) -> exact 0.000 dB constant-power conservation!
-            targetSideGain = wideEnvelopment ? 0.52 : 0.42
-            targetRearGain = wideEnvelopment ? 0.48 : 0.36
+            targetSideGain = sides ? (wideEnvelopment ? 0.52 : 0.42) : 0
+            targetRearGain = rears ? (wideEnvelopment ? 0.48 : 0.36) : 0
         } else {
             // Surround 4.0: gFrontSide = sqrt(1 - gRear^2) -> exact 0.000 dB constant-power conservation!
             targetSideGain = 0.0
-            targetRearGain = wideEnvelopment ? 0.65 : 0.50
+            targetRearGain = rears ? (wideEnvelopment ? 0.65 : 0.50) : 0
         }
 
         // 25% from Off (1, 0) toward the legacy (0.780, 0.468) matrix.
@@ -505,8 +508,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         if measureSpeakers {
             var targetMask: UInt8 = 0b0000_0011 // L, R
             if useCenter { targetMask |= (1 << 2) } // C
-            if allowSurround && modeRaw == 3 { targetMask |= (1 << 3) | (1 << 4) } // Ls, Rs
-            if allowSurround && (modeRaw == 2 || modeRaw == 3) { targetMask |= (1 << 5) | (1 << 6) } // Lb, Rb
+            if targetSideGain > 0 { targetMask |= (1 << 3) | (1 << 4) } // Ls, Rs
+            if targetRearGain > 0 { targetMask |= (1 << 5) | (1 << 6) } // Lb, Rb
             lastStereoActiveMask = targetMask
 
             let invCount = 1.0 / Float(count)

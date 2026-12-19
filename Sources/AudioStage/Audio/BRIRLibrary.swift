@@ -609,10 +609,9 @@ final class BRIRLibrary: @unchecked Sendable {
 
     /// Calibrates the 0° Center speaker IR pair (`cToL`, `cToR`) at load time (zero RT cost):
     /// 1. Aligns `cToL` and `cToR` direct-sound ITD (`200–1500 Hz`) to `0 µs`.
-    /// 2. Symmetrizes direct sound (`0..10 ms` after direct peak) with a `5 ms` half-cosine transition,
-    ///    preserving 100% original stereo late room reflections (`> 15 ms`).
-    /// 3. Phase- and polarity-aligns `C` to the `(FL + FR)` phantom center direct arrival (`200–1500 Hz`),
-    ///    eliminating coherent `1–4 kHz` comb-filter image shifts when `Center Focus` is active.
+    /// 2. Symmetrizes early sound with a 5 ms transition, retaining separate late reflections.
+    /// 3. Estimates the common shift and polarity relative to the front phantom center.
+    /// If either estimate or any transform fails, keep the original pair.
     static func calibrateCenterChannel(
         flToL: [Float],
         flToR: [Float],
@@ -622,23 +621,39 @@ final class BRIRLibrary: @unchecked Sendable {
         cToR: [Float],
         sampleRate: Double
     ) -> (cToL: [Float], cToR: [Float]) {
-        let count = min(cToL.count, cToR.count)
-        guard count >= 64 else { return (cToL, cToR) }
         let sr = max(8_000.0, sampleRate)
+        guard min(cToL.count, cToR.count) >= 64, sr <= 768_000 else { return (cToL, cToR) }
+        // Only a substantial arrival at sample zero needs negative-time workspace
+        // between the two shifts. Tiny SRC pre-ringing must not move the analysis window.
+        let first = max(abs(cToL[0]), abs(cToR[0]))
+        let peak = max(abs(cToL[indexOfAbsMax(cToL)]), abs(cToR[indexOfAbsMax(cToR)]))
+        let pad = first > max(1e-8, 0.05 * peak) ? Int(sr * 0.002) : 0
+        func padded(_ x: [Float]) -> [Float] {
+            pad == 0 ? x : [Float](repeating: 0, count: pad) + x
+        }
+        guard let (l, r) = alignedCenter(flToL: padded(flToL), flToR: padded(flToR),
+            frToL: padded(frToL), frToR: padded(frToR), cToL: padded(cToL), cToR: padded(cToR),
+            sampleRate: sr) else { return (cToL, cToR) }
+        return pad == 0 ? (l, r) : (Array(l.dropFirst(pad)), Array(r.dropFirst(pad)))
+    }
 
+    private static func alignedCenter(
+        flToL: [Float], flToR: [Float], frToL: [Float], frToR: [Float],
+        cToL: [Float], cToR: [Float], sampleRate sr: Double
+    ) -> ([Float], [Float])? {
+        let count = min(cToL.count, cToR.count)
         let directPeakL = indexOfAbsMax(cToL)
         let directPeakR = indexOfAbsMax(cToR)
         let directPeak = (directPeakL + directPeakR) / 2
 
         // 1. Align C->L and C->R to 0 µs ITD in 200–1500 Hz (clamped to ±1.5 ms).
-        let (lagLR, _) = crossCorrelationLagAndPolarity(
+        guard let (lagLR, _) = crossCorrelationLagAndPolarity(
             ref: cToL,
             target: cToR,
             sampleRate: sr,
             allowPolarityFlip: false
-        )
-        let cLAligned = fractionalShiftFFT(cToL, shiftSamples: -0.5 * lagLR)
-        let cRAligned = fractionalShiftFFT(cToR, shiftSamples: 0.5 * lagLR)
+        ), let cLAligned = fractionalShiftFFT(cToL, shiftSamples: -0.5 * lagLR),
+           let cRAligned = fractionalShiftFFT(cToR, shiftSamples: 0.5 * lagLR) else { return nil }
 
         // 2. Direct-sound symmetrization (0..10 ms + 5 ms cosine fade), keeping >15 ms late tail intact.
         let endDirect = min(count, directPeak + Int((0.010 * sr).rounded()))
@@ -661,7 +676,7 @@ final class BRIRLibrary: @unchecked Sendable {
 
         // 3. Phase & polarity align C to (FL + FR) phantom direct arrival in 200–1500 Hz.
         let phLen = min(count, flToL.count, flToR.count, frToL.count, frToR.count)
-        guard phLen >= 64 else { return (cLSym, cRSym) }
+        guard phLen >= 64 else { return nil }
         var phantom = [Float](repeating: 0, count: phLen)
         var cMono = [Float](repeating: 0, count: phLen)
         for i in 0..<phLen {
@@ -669,15 +684,13 @@ final class BRIRLibrary: @unchecked Sendable {
             cMono[i] = 0.5 * (cLSym[i] + cRSym[i])
         }
 
-        let (cShift, polarity) = crossCorrelationLagAndPolarity(
+        guard let (cShift, polarity) = crossCorrelationLagAndPolarity(
             ref: phantom,
             target: cMono,
             sampleRate: sr,
             allowPolarityFlip: true
-        )
-
-        var cLOut = fractionalShiftFFT(cLSym, shiftSamples: cShift)
-        var cROut = fractionalShiftFFT(cRSym, shiftSamples: cShift)
+        ), var cLOut = fractionalShiftFFT(cLSym, shiftSamples: cShift),
+           var cROut = fractionalShiftFFT(cRSym, shiftSamples: cShift) else { return nil }
         if polarity < 0.0 {
             for i in 0..<cLOut.count { cLOut[i] = -cLOut[i] }
             for i in 0..<cROut.count { cROut[i] = -cROut[i] }
@@ -699,33 +712,38 @@ final class BRIRLibrary: @unchecked Sendable {
     }
 
     /// Computes fractional sample lag (positive => shift `target` right/later to align with `ref`)
-    /// and optional polarity sign (`+1` or `-1`) over `200–1500 Hz` in the first `15 ms` (8x oversampled).
+    /// and optional polarity over 200–1500 Hz in a shared arrival window (8x oversampled).
     private static func crossCorrelationLagAndPolarity(
         ref: [Float],
         target: [Float],
         sampleRate: Double,
         allowPolarityFlip: Bool
-    ) -> (lagSamples: Double, polarity: Float) {
-        let winLen = min(ref.count, target.count, max(64, Int((0.015 * sampleRate).rounded())))
+    ) -> (lagSamples: Double, polarity: Float)? {
         let baseFFT = 4096
+        let winLen = min(baseFFT, ref.count, target.count, Int((0.015 * sampleRate).rounded()))
+        let bound = Int((0.0015 * sampleRate).rounded())
+        func onset(_ x: [Float]) -> Int? {
+            let peak = abs(x[indexOfAbsMax(x)])
+            guard peak > 1e-8 else { return nil }
+            return x.firstIndex { abs($0) >= 0.05 * peak }
+        }
+        guard let a = onset(ref), let b = onset(target), abs(a - b) <= bound else { return nil }
+        // Move both windows together if either arrival risks being cut off.
+        let offset = max(a, b) + bound >= winLen ? max(0, min(a, b) - 2 * bound) : 0
+        guard max(a, b) < offset + winLen else { return nil }
         let halfBase = baseFFT / 2
         let osFactor = 8
         let osFFT = baseFFT * osFactor
         let halfOS = osFFT / 2
 
-        guard let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(baseFFT), .FORWARD),
-              let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(osFFT), .INVERSE)
-        else {
-            return (0.0, 1.0)
-        }
-        defer {
-            vDSP_DFT_DestroySetup(fwd)
-            vDSP_DFT_DestroySetup(inv)
-        }
+        guard let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(baseFFT), .FORWARD) else { return nil }
+        defer { vDSP_DFT_DestroySetup(fwd) }
+        guard let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(osFFT), .INVERSE) else { return nil }
+        defer { vDSP_DFT_DestroySetup(inv) }
 
         func forwardSpectrum(_ src: [Float]) -> ([Float], [Float]) {
             var time = [Float](repeating: 0, count: baseFFT)
-            for i in 0..<min(winLen, baseFFT) { time[i] = src[i] }
+            for i in 0..<min(winLen, src.count - offset) { time[i] = src[offset + i] }
             var inRe = [Float](repeating: 0, count: halfBase)
             var inIm = [Float](repeating: 0, count: halfBase)
             var outRe = [Float](repeating: 0, count: halfBase)
@@ -749,7 +767,7 @@ final class BRIRLibrary: @unchecked Sendable {
 
         let minBin = max(1, Int(floor(200.0 * Double(baseFFT) / sampleRate)))
         let maxBin = min(halfBase - 1, Int(ceil(1500.0 * Double(baseFFT) / sampleRate)))
-        guard minBin <= maxBin else { return (0.0, 1.0) }
+        guard minBin <= maxBin else { return nil }
 
         var csRe = [Float](repeating: 0, count: halfOS)
         var csIm = [Float](repeating: 0, count: halfOS)
@@ -791,28 +809,34 @@ final class BRIRLibrary: @unchecked Sendable {
             }
         }
 
+        // An empty correlation otherwise wins at the first (most negative) lag.
+        guard bestVal.isFinite, bestVal > 0, abs(bestLagOS) < maxLagOS else { return nil }
         let polarity: Float = (allowPolarityFlip && bestSigned < 0.0) ? -1.0 : 1.0
         return (Double(bestLagOS) / Double(osFactor), polarity)
     }
 
     /// Fractional-sample time shift via FFT linear phase rotation (positive `shiftSamples` delays signal).
-    private static func fractionalShiftFFT(_ signal: [Float], shiftSamples: Double) -> [Float] {
+    private static func fractionalShiftFFT(_ signal: [Float], shiftSamples: Double) -> [Float]? {
         guard !signal.isEmpty, abs(shiftSamples) >= 1e-4 else { return signal }
         let n = signal.count
+        // An integral shift is exactly a zero-filled copy. This also avoids leaving
+        // the packed Nyquist bin unchanged for odd displacements.
+        if shiftSamples == shiftSamples.rounded() {
+            let shift = Int(shiftSamples)
+            var output = [Float](repeating: 0, count: n)
+            guard abs(shift) < n else { return output }
+            for i in max(0, -shift)..<min(n, n - shift) { output[i + shift] = signal[i] }
+            return output
+        }
+        // Reserve space for the entire shift plus a guard for fractional interpolation.
+        let required = n + Int(ceil(abs(shiftSamples))) + 128
+        guard required <= 1_048_576 else { return nil }
         var fftSize = 64
-        while fftSize < n && fftSize < 131_072 {
-            fftSize <<= 1
-        }
-        guard fftSize >= n,
-              let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .FORWARD),
-              let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .INVERSE)
-        else {
-            return signal
-        }
-        defer {
-            vDSP_DFT_DestroySetup(fwd)
-            vDSP_DFT_DestroySetup(inv)
-        }
+        while fftSize < required { fftSize <<= 1 }
+        guard let fwd = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .FORWARD) else { return nil }
+        defer { vDSP_DFT_DestroySetup(fwd) }
+        guard let inv = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(fftSize), .INVERSE) else { return nil }
+        defer { vDSP_DFT_DestroySetup(inv) }
 
         let half = fftSize / 2
         var time = [Float](repeating: 0, count: fftSize)
@@ -865,7 +889,8 @@ final class BRIRLibrary: @unchecked Sendable {
         var result = [Float](repeating: 0, count: n)
         for i in 0..<n {
             let v = time[i] * scale
-            result[i] = v.isFinite ? v : 0.0
+            guard v.isFinite else { return nil }
+            result[i] = v
         }
         return result
     }
@@ -887,7 +912,9 @@ final class BRIRLibrary: @unchecked Sendable {
         guard maxLen > 0 else { return 1.0 }
 
         var fftSize = 1024
-        while fftSize < maxLen && fftSize < 65_536 {
+        // Cover the full selected tail (up to one second), not just its first 65,536 frames.
+        guard maxLen <= 1_048_576 else { return 1.0 }
+        while fftSize < maxLen {
             fftSize <<= 1
         }
         let halfFFT = fftSize / 2
