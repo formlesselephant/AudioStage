@@ -110,6 +110,7 @@
 | Beta 1.0 · Alpha 收口，先研究再试听 | 用户同意进入 Beta；[Center Focus 九套预设研究](research/beta1/README.md)完成，396 行复跑及 ASan 一致、144 行原样控制一致 | Alpha 4.2 继续使用，变频特异性未定位；未改生产代码、未安装、未采集或播放 | 下一步建议现行与 50% 双路径插值即时等响 A/B；准备实际实验前先确认。未选定新调音，未授权发布 |
 | Beta 1.1 · 用户同意本地音频 A/B | [房间分配研究](research/beta1/rooms.md)与[独立 Focus AB 0.1](../../../Tools/FocusAB/README.md) `fe5c425`，13,051 种同均值组合，另测 512 种只降不升；建议先统一 50% 对照现行 | 本机主工作区 `build/candidates/Focus AB.app`，可执行 SHA-256 `0b33c169df0f3a1f42a216be89c843704c86ec5a92406e8ccbae79fc2f962944`，签名通过，静默启动 PID 29987；退出工具即可回退，Alpha 4.2 PID 28691 未改 | 等用户手动试听并 Reveal，未播放、未更改设备、未选定最终调音；不推送或发布 |
 | Beta 1.1 · [首两轮盲听](research/beta1/rooms.md) | 用户两次均偏好 A，均揭晓 A = 50%、B = Current | 首轮空间融合及脱头更好，第二轮结像更好；同字母映射，不等于全房间验收 | 50% 为首选候选；建议保留第二轮片段换 Cinema Wide 对照，未定最终参数或改生产代码 |
+| Beta 1.1 · [第三轮 Wide](research/beta1/rooms.md) | A = 50% 更有大房间感；B = Current 结像较好、声像更近；差异小于 Hall | 未选整体赢家，不确定逐房间强度 | 用户要求下次加入 Off 对照，三组随机盲切；本轮不重做，工具与生产调音未改 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
