@@ -5,6 +5,7 @@
 ## 按角色分流
 
 - **AS-039-AUD-001 至 008 子会话**：先看[审查共同规则](docs/tasks/AUDIT_RULES.md)首段，按其中命令仅读路线图末行核对批次许可。未明确开放本人任务则停，不建目录。通过后读 `docs/tasks/<完整任务编号>/BRIEF.md` 和必要约束。不要读取其他任务、控制台或主会话汇合材料。只有 007 可看规定的历史。源码只读；只有明确允许回传才能在本人指定轮次写报告和状态。无提交、测试、安装或发布权限。
+- **AS-039-VAL 子会话**：只读[验证共同规则](docs/tasks/VALIDATION_RULES.md)、本人任务书、规定的规范与路线图末行，按单项委托执行。采用 VAL 最小核对集，不核实际安装、进程或其他任务成果。准备授权不含编译运行，停止时明确报告是否已领取及释放。
 - **其他子会话**：按任务书读取项目约束与必要阶段卡、[通用协作 SOP](docs/standards/ai-sop/COLLABORATION_SOP.md)和相应专属 SOP。材料或权限不明先停；不替主会话签收、合并或扩大范围。
 - **项目主会话及正常维护**：先读[控制台](docs/management/CONTROL.md)、[开发手册](docs/standards/PROJECT_PLAYBOOK.md)、[工程 SOP](docs/standards/ENGINEERING_SOP.md)、[交付与发布 SOP](docs/standards/RELEASE_SOP.md)、[路线图末条](docs/plans/post-v3.8.0/README.md)，按任务查[协作与审核规范](docs/standards/ai-sop/README.md)及各阶段卡。恢复会话核对环境、Git、实际安装及运行版本，不把旧记录当现场。新会话不自动取得主会话身份。主会话复盘时主动筛选通用经验，每批写入独立 SOP 库前均需该批明确授权，即使只登记反馈也不例外。
 
