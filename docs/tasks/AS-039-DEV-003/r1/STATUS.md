@@ -1,0 +1,3 @@
+AS-039-DEV-003 r1 · Submitted · LOAD-1 已结束，未占 D 槽，无在途资源。已冻结并复读 REPORT.md，SHA-256 `a8ce7c4e1cb9bb2a0527ff38e925ae37d36d7954e5046bd8a0f45ef646242952`。W 仅新增 ProfilePreservationTests.swift 草案，SHA-256 `25ef532faba564f9e446a05bb8f1fcd4d6bec68847e5c741d6313bedbbcefe0e`。接缝仅报告建议，未改生产、未编译执行。静态预测唯一副本删除、跨设备误领与整表覆盖；G0 未完成，待负责人审接缝后另派，不自行恢复。
+
+领取记录 · Running · 技术核验通过，阅旧测试前预登记：D fa9fa8af718b00706e61bdc0cebe0b7075e5dd56，W rc3/g0-003 干净且 HEAD=C，共库及对象匹配。假设首个领取 A 在失败后仍独占。正控正常迁移、缺失、正常双档；每目标两次全新初态。普通文件挡根或 Devices，核首次 A 命中、阻挡文件、blob/全局字节和标志，解除后 A/B 两序及重开复读；预判无条件删除或 B 误领。合法 JSON 单坏/全坏逐项核类型，写 A 后核原字节与独立 B，预判空表重写。无动态分母，不证明暂读错、完整 apply/save 或真实环境 · LOAD-1 · 未占用窗口，未编译、未执行。
