@@ -106,6 +106,7 @@
 | Alpha 4.2 · 用户授权实施 | [旁路历史、空间 mixer 与 AU 恢复](alpha42-checklist.md) `99422ee`，三套各 118/118，常规 PCM 一致，候选 390.0.5 与实际安装备份已验 | 反复读到其他活动输出 1，未替换或退出 Alpha 4.1；Apple AUDelay 测试不代表 ZL EQ 已验 | 等用户暂停或允许本次短暂中断，复核后安装启动；不自动推进 Alpha 4.3 或发布 |
 | Alpha 4.2 · 安装启动 | 其他活动输出复查为 0；Alpha 4.1 PID 27442 正常退出，默认恢复内建耳机，旧记录清除；同卷交换后 `/Applications/AudioStage.app` 3.9.0 / 390.0.5，唯一 PID 28691，短时存活、签名、摘要及内容与[候选](alpha42-checklist.md)一致 | 默认 BlackHole 16ch 和系统耳机均 96 kHz，恢复记录 engaged；未主动放音，实际 ZL EQ 和听感待验 | 等用户日常体验，不自动推进 Alpha 4.3 或发布 |
 | Alpha 4.2 · 日常验收通过 | 用户反馈「没有任何问题」，保留 390.0.5 日常使用 | 不扩大为插件、设备或故障场景逐项验收 | 下一步建议 Alpha 4.3 先离线研究 Stereo 旁路转场与变频连续性；等授权，不采集、不发布 |
+| Alpha 4.3 · 用户授权静默研究 | [六种转场与模拟变频](research/alpha43/README.md)完成，693 行重复及 ASan 一致，168 行原渲染器控制一致 | 稳定 Dry 延迟尚待取舍，未证实真实 ZL EQ 延迟或 192→44.1 根因；Alpha 4.2 继续运行 | 建议暂不改转场和变频，等用户确认是否收口并授权 Beta 研究；真实采集、开发、安装、发布均未启动 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
