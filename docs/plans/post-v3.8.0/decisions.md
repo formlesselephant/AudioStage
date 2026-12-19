@@ -10,7 +10,7 @@
 |---|---|---|
 | DEC-01 | macOS 26.0 下限，27 主验收；Apple Silicon、Swift 6、原生质感、应用英文。96 主力、192 稳定目标、384 尽力，不让用户调帧长 | [手册](../../standards/PROJECT_PLAYBOOK.md)、[Alpha 2](alpha2-checklist.md)、ADR-02/07。平台或实测需求改变才重评 |
 | DEC-02 | Route B、无麦克风；仅启用设备会话接管。新连接与首信号双检，66% 写入上限、68% 量化容差，只降不升。固定 DAC 每连接放行，不随预设保存 | [S1](01-safety.md)、ADR-01/09。不能把硬件百分比当成安全声压 |
-| DEC-03 | 固定 DAC 警告保留 RC3.1 非激活紧凑原生方案，默认 Keep Muted，浅深色已验收。不是全部 U3 或整个 UI 的批准 | [U3](research/ui.md)、Alpha 1。仅回归或明确改版时重新展示 |
+| DEC-03 | 固定 DAC 警告保留 RC3.1 非激活紧凑原生方案，默认 Keep Muted，浅深色已验收。不是全部 U3 或整个 UI 的批准 | [U3](research/ui.md)、Alpha 1。后续 [R-11](risks.md) 重新核对外观与系统警告方案；不撤销默认静音及非阻塞要求，不代表授权改版 |
 | DEC-04 | Atmos 进入优先共同 96、回退 48，禁跟曲变频。Stereo 无偏好默认关、保留已有偏好。外部变频、双档失败与退出行为按已交付范围核对，不重新选择工作率 | [Alpha 2](alpha2-checklist.md)、A4。不同初始率及真实回退覆盖另列 |
 | DEC-05 | 已批准 Atmos 最终混合后保护、原生 Stereo 稳定旁路直通、固定图内调度延迟与跳过 Wet 后历史失效。转场代价的处置另见 DEC-11 | [Alpha 3.1](alpha31-checklist.md)、[4.1](alpha41-checklist.md)、[4.2](alpha42-checklist.md)、ADR-03/04 |
 | DEC-06 | Center Focus 无偏好 Off、保留历史开关，开启前置 Mid 0.945、中置 0.117 的 25% 插值。盲听结束，不再复听，不改成按曲或房间调节 | [Beta 1.5](beta15-checklist.md)、决议 `8e6d0a0`。历史统计疑点不重开产品选择 |
