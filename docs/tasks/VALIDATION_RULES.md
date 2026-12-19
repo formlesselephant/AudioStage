@@ -6,9 +6,14 @@
 
 ## 启动须同时满足
 
-1. 核 [AGENTS](../../AGENTS.md)、[工程 SOP](../standards/ENGINEERING_SOP.md)、[协作](../standards/ai-sop/COLLABORATION_SOP.md)、[证据](../standards/ai-sop/REVIEW_SOP.md)、[资源](../standards/ai-sop/RESOURCE_POLICY.md)、本人任务书。只取 `rg '^\|' docs/plans/post-v3.8.0/README.md | tail -1`，首格须为 `AS-039 VAL Open` 且明列本人完整 ID、轮次与范围；Paused、AUD Open、材料不全或版本偏差均停。
-2. 另须用户单项明确委托。负责人在派工前给出隔离根绝对路径、允许导出清单、可运行命令及过滤器、独立缓存/输出/defaults、资源窗口、写集、交接和保留期。缺一不启动；不得自行补权。核 `git rev-parse --show-toplevel`、分支 `development/v3.9.0`、`git cat-file -t` 与限定路径差异。唯一生产及测试对象 `0a0d070de4869ef98b45fc73ee3a8dcd4b5392af`，3.9.0/390.0.9；任务书取派工时项目文档，不从 RC 对象找新任务书。
+1. 核 [AGENTS](../../AGENTS.md)、[工程 SOP](../standards/ENGINEERING_SOP.md)、[协作](../standards/ai-sop/COLLABORATION_SOP.md)、[证据](../standards/ai-sop/REVIEW_SOP.md)、[资源](../standards/ai-sop/RESOURCE_POLICY.md)、本人任务书。只取 `rg '^\|' docs/plans/post-v3.8.0/README.md | tail -1`，首格须为 `AS-039 VAL Open` 且明列本人完整 ID、轮次与范围；Paused、AUD Open、材料不全或下列源码基线不符均停。
+2. 另须用户单项明确委托。负责人在派工前给出隔离根绝对路径、允许导出清单、可运行命令及过滤器、独立缓存/输出/defaults、资源窗口、写集、交接和保留期。缺一不启动；不得自行补权。核 `git rev-parse --show-toplevel`、分支 `development/v3.9.0`、`git cat-file -t` 与限定路径差异。唯一生产及测试对象 `0a0d070de4869ef98b45fc73ee3a8dcd4b5392af`。任务书取本次委派时项目文档，不从 RC 对象找新任务书。当前 HEAD 可有文档提交，不能替代固定对象。
 3. 每项使用未参与原实现或对应审查的新会话。知道待证假设，非盲审。先独立列预期、反例、判据及不可证明项，再看现有测试；不读其他任务成果、汇合结论、真实日志或历史私人数据。既有暴露先声明。首选 001→002→003→004，LOAD-2 默认串行；仅批准的静态子项 LOAD-0。无跨任务结果依赖，不共享可写夹具。
+
+## RC 2 身份核验 · 源码与交付物分开
+
+- **VAL 核对固定源码**。设 `C=0a0d070de4869ef98b45fc73ee3a8dcd4b5392af`。`git cat-file -t "$C"` 应为 commit；`git rev-parse "$C:Sources" "$C:Tests" "$C:Resources/Info.plist"` 依次应为 `2e0a42f0eb281ba95921d8713c0eedb630608661`、`6a609eb522cbcc5b08670c0fade3307b1652c888`、`d3ecfcbe06973b28dc9c009ec4c7bc08c089ce07`。`git show "$C:Resources/Info.plist"` 的源码模板预期为 **3.8.0 / 1**，仅在终端核对，不导出、不改写。`git diff --name-status "$C" HEAD -- Sources Tests Scripts Tools Resources Package.swift` 与这些路径的工作区及索引状态应无差异。固定对象、模板、分支或限定范围异常均停报。
+- **3.9.0 / 390.0.9 仅标识已交付的 RC 2 制品，不是源码 plist 的期望值**。两处值按各自层级核验，不要求相等。制品由负责人另行核对，VAL 不访问 ZIP、已安装应用、运行进程或真实配置来消除此差异。不得把模板改成候选号、改用其他提交或跳过核验。
 
 ## 获批后仍受限
 

@@ -6,7 +6,7 @@
 - [里程碑与用户授权末条](../plans/post-v3.8.0/README.md) · [用户决策与 D1–D8](../plans/post-v3.8.0/decisions.md) · [风险与覆盖](../plans/post-v3.8.0/risks.md) · [RC 2 交付记录](../plans/post-v3.8.0/research/rc2/README.md) · [Phase 0](../plans/post-v3.8.0/phase0.md)。架构约束沿用路线图 ADR-01–12，不另建副本。
 - [工程](../standards/ENGINEERING_SOP.md) · [交付](../standards/RELEASE_SOP.md) · [通用 SOP](../standards/ai-sop/README.md) · [主会话审核流程](../plans/post-v3.8.0/review.md) · [任务共同条款](../tasks/AUDIT_RULES.md)。
 - **AUD 已归档，VAL-001 r1 可单独委派**：[八项审核与 D1 汇合](../plans/post-v3.8.0/rc2-review.md) · [DOC-3 交接复盘](DOCUMENTATION_PLAN.md) · [证据索引](../plans/README.md)。AUD 001–008 的 r1 均 Accepted，已归档，不重启。007 原稿留在原工作树，不暂存；复核见[双摘要](../tasks/AS-039-AUD-007/r1/REVIEW.md)。RC 2 仍阻塞，未授权修复或发布。
-- **下一步**：用户已批准先规划 VAL-001。任务书已列隔离路径与命令；实际执行须用户向新会话单独委托并确认资源窗口。批次以路线图末行与用户最新限制为准。用户偏好简报，只报结果、重要风险和需要决定的事；必要细节写进可接力的项目记录，追问再展开。
+- **下一步**：VAL-001 首次委托在准入核验时 Blocked，未领取 r1，无实验结果。负责人已核对模板与交付件，按修订后的[共同规则](../tasks/VALIDATION_RULES.md)重新委托；原独立会话可继续，但须用户再次确认 LOAD-2 窗口。批次以路线图末行与用户最新限制为准。用户偏好简报，只报结果、重要风险和需要决定的事；必要细节写进可接力的项目记录，追问再展开。
 
 ## 通用规范来源与回馈
 
@@ -29,9 +29,9 @@
 
 [共同准入与隔离条件](../tasks/VALIDATION_RULES.md) · [VAL-001 音量与路由](../tasks/AS-039-VAL-001/BRIEF.md) · [VAL-002 档案、AU 与增益](../tasks/AS-039-VAL-002/BRIEF.md) · [VAL-003 RT 与 DSP](../tasks/AS-039-VAL-003/BRIEF.md) · [VAL-004 房间、素材与交付](../tasks/AS-039-VAL-004/BRIEF.md)。不沿用 AUD 委托，不预建 r1，不以任务书代替执行授权。002–004 仍 Proposed。
 
-用户确认当前没有并行构建、基准或建模后，可在开发工作树新开一个独立会话，单独发送以下委托。未确认窗口或未获委托则等待。执行进度以本人交接文件为准。
+用户确认当前没有并行构建、基准或建模后，在开发工作树中只向原独立会话或一位新执行者发送以下委托。未确认窗口或未获委托则等待。执行进度以本人交接文件为准。
 
-> 执行 AS-039-VAL-001 r1。我确认本轮 LOAD-2 串行窗口，授权按 BRIEF 和 VALIDATION_RULES 在指定隔离根做无声合成验证，仅回传本人 STATUS 和 REPORT；不改生产、不碰真实设备和配置、不提交。冻结后停止。
+> 重新委托 AS-039-VAL-001 r1。请重读最新 BRIEF、VALIDATION_RULES 和路线图末行，从准入核验开始。我重新确认本轮 LOAD-2 串行窗口，授权按任务书 在指定隔离根做无声合成验证，仅回传本人 STATUS 和 REPORT；不改生产、不碰真实设备和配置、不提交。冻结后停止。
 
 ## 主会话恢复与检查进度
 
