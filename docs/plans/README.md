@@ -5,6 +5,8 @@
 - [听感与声学研究](post-v3.8.0/research/audio.md) · [UI 与功耗研究](post-v3.8.0/research/ui.md) — 两项均待研究、未最终确认。
 - [审查证据与验收](post-v3.8.0/validation.md) · [本轮不实施](post-v3.8.0/deferred.md)。
 
+- [复审分线及新会话指令](post-v3.8.0/review.md) · [用户决策](post-v3.8.0/decisions.md) · [风险与验收覆盖](post-v3.8.0/risks.md) · [v3.10 产品定义](post-v3.8.0/phase0.md)。
+
 ## 历史资料（保留原位置，供查证当时的设计）
 
 | 文件 | 用途 |

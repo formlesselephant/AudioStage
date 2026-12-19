@@ -1,6 +1,6 @@
 # AudioStage · 接力入口
 
-先读 [开发手册](docs/standards/PROJECT_PLAYBOOK.md)、[工程 SOP](docs/standards/ENGINEERING_SOP.md)、[交付与发布 SOP](docs/standards/RELEASE_SOP.md) 和 [当前路线图末条记录](docs/plans/post-v3.8.0/README.md)。按阶段读对应验证与研究卡。恢复会话重新核对环境、Git、实际安装及运行版本，不把记录当现场。
+先读 [开发手册](docs/standards/PROJECT_PLAYBOOK.md)、[工程 SOP](docs/standards/ENGINEERING_SOP.md)、[交付与发布 SOP](docs/standards/RELEASE_SOP.md) 和 [当前路线图末条记录](docs/plans/post-v3.8.0/README.md)。普通任务按阶段读对应验证与研究卡。受托独立复审时按[分线交接](docs/plans/post-v3.8.0/review.md)隔离材料：A 线只取路线图末条和协议开头至 A 指令标题，不读旧问题或 B 稿；B 线不读 A 稿。两线都不写仓库。恢复会话重新核对环境、Git、实际安装及运行版本，不把记录当现场。
 
 - 中文简洁回复，应用纯英文。引用项目文件用可点击的绝对 file 链接。图用 Mermaid，优先 flowchart LR，节点标签单行双引号，无括号和 HTML。
 - 用户本轮明确限制优先。只读、规划、文档任务不隐含开发或安装；缺工具先问。保护用户改动、配置、原始 WAV 和个人素材。

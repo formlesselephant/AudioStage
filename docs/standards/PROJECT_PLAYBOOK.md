@@ -2,7 +2,7 @@
 
 [接力入口](../../AGENTS.md) · [开发与验证](ENGINEERING_SOP.md) · [安装与发布](RELEASE_SOP.md) · [当前路线图](../plans/post-v3.8.0/README.md)
 
-本版替代旧手册的开发、安装和发布规定。历史设计、旧参数和体验目标不是当前验收结果。约定由 AI 负责工程与本机交付，用户负责产品选择、实际体验与发布授权。进度只在路线图和阶段记录维护，流程只在两份 SOP 维护。
+本版替代旧手册的开发、安装和发布规定。历史设计、旧参数和体验目标不是当前验收结果。约定由 AI 负责工程与本机交付，用户负责产品选择、实际体验与发布授权。当前进度与授权只看路线图末条。产品选择查[用户决策](../plans/post-v3.8.0/decisions.md)，已知现象和验收空白查[问题与覆盖](../plans/post-v3.8.0/risks.md)，实验依据留阶段卡，执行流程留两份 SOP。独立复审按[分线协议](../plans/post-v3.8.0/review.md)限制阅读范围；不得把新会话交接当作新授权。
 
 ## 工程取舍优先级
 
@@ -24,16 +24,16 @@
 
 ## 模块地图与当前实现基线
 
-路径相对 [Sources/AudioStage](../../Sources/AudioStage)。以下介绍 v3.8.0 至 RC1 的实现，不是未来调音决定。
+路径相对 [Sources/AudioStage](../../Sources/AudioStage)。以下为 v3.9.0 RC 2 的职责边界，不是未来调音决定。
 
 | 模块 | 职责与边界 |
 |---|---|
 | App | AudioStageApp 管单实例和退出；AppController 编排偏好、路由、恢复、异步操作。Apple Music 日志只是提示，不是硬件真值 |
 | Audio 控制面 | AudioPipelineCoordinator 协调启停与切换，PipelineHardware 隔离 HAL；Tap、Aggregate、虚拟接收器、设备监听与变频各自管理句柄和状态 |
-| Audio 实时面 | RealtimeRenderEngine 执行 IOProc；RC1 RenderGate 控制会话与单读者准入，RenderSlot 保活并延迟退役，RenderEvents 合并事件 |
+| Audio 实时面 | RealtimeRenderEngine 执行 IOProc；RenderGate 控制会话与单读者准入，RenderSlot 保活并延迟退役，RenderEvents 合并事件 |
 | Layer 1 | BRIRLibrary 加载、内存中置校准；MIMOConvolverEngine 使用 Accelerate UPOLS、双耳共享输入频谱、独立链历史和 DC/Nyquist 特殊处理；另有内置 HRTF 与 BS2B。Beta 1.5 起 Center Focus 无偏好默认 Off，开启为旧矩阵的 25% 插值，Surround 恒功率 |
 | Layer 2 | AUPluginManager 管空间化后 AU；AUStateStore 按物理 UID 和插件 ID 隔离 fullState。编辑窗口缓存不代表允许提前卸载 DSP |
-| Stage 3 | 标称 2 ms 前瞻、立体声联动、−1 dBFS Sample Peak 限制器及 Auto Clip Guard；Signal Monitor 目标 30 Hz。不是 True Peak 保证，Atmos Dry 混合与实际延迟仍待验收 |
+| Stage 3 | 标称 2 ms 前瞻、立体声联动、−1 dBFS Sample Peak 限制器及 Auto Clip Guard；Signal Monitor 目标 30 Hz。不是 True Peak 保证。Atmos 在最终混合后保护；算法与房间、插件、硬件延迟分列，不宣称实测端到端 |
 | UI 与持久化 | StatusBarController、PluginWindowController、SignalMonitorWindowController、PreferencesStore；状态与渲染解耦，空闲功耗必须实测 |
 
 ## 不可破坏的工程原则
@@ -44,6 +44,6 @@
 4. 原生质感是长期产品要求。菜单、面板、警告及插件宿主窗口优先采用当前 macOS 的系统组件、布局、材质与交互，让系统决定 Liquid Glass 的适用位置和辅助功能降级，不仿制玻璃。修复性能或功能问题不得默默降低原生一致性。应用纯英文，说明优先使用 `·` 而非括号。任何新听感、默认值及交互决策，包括研究后决定维持现状，分别回填[声学研究](../plans/post-v3.8.0/research/audio.md)与[界面研究](../plans/post-v3.8.0/research/ui.md)，由用户定案。
 
 5. 长期结构目标：物理设备、单次安全授权和[耳机预设](../plans/post-v3.8.0/05-au-gain.md)身份分离；DAC 记忆可改选的耳机预设，不推断模拟耳机身份。当前实现见上表，不将规划当成已交付能力。
-6. [最终统一重构](../plans/post-v3.8.0/06-performance.md)是交付范围：统一只读控制面快照支撑 UI 和交互，随后整理项目文件、文档结构及内容。保留唯一进度入口、可验证历史与回退路径。
+6. [产品定义](../plans/post-v3.8.0/phase0.md)前置，视觉实施后置。[最终统一重构](../plans/post-v3.8.0/06-performance.md)是交付范围：统一只读控制面快照支撑 UI 和交互，随后整理项目文件、文档结构及内容。保留唯一进度入口、可验证历史与回退路径。
 
 参考：[声学校准](ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) · [BRIR 制作](BRIR_PRODUCTION_SPEC.md) · [完整指南](../guides/COMPLETE_USER_GUIDE_CN.md)。常用复测设备包括 External Headphones、ADAM D3V、USB DAC、内建扬声器；主力实测 AU 为用户使用的 ZL EQ，基础对照为 None。以现场版本与标识为准，不对其他 AU 承诺同等实测覆盖。
