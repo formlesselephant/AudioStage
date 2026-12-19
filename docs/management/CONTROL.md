@@ -5,8 +5,8 @@
 - 开发根目录 `/Users/elephant/Developer/experiments/AudioStage-v3.9-dev`，分支 `development/v3.9.0`。相邻 `AudioStage` 为旧回退工作区，不在那里执行本批任务。
 - [里程碑与用户授权末条](../plans/post-v3.8.0/README.md) · [用户决策与 D1–D8](../plans/post-v3.8.0/decisions.md) · [风险与覆盖](../plans/post-v3.8.0/risks.md) · [RC 2 交付记录](../plans/post-v3.8.0/research/rc2/README.md) · [Phase 0](../plans/post-v3.8.0/phase0.md)。架构约束沿用路线图 ADR-01–12，不另建副本。
 - [工程](../standards/ENGINEERING_SOP.md) · [交付](../standards/RELEASE_SOP.md) · [通用 SOP](../standards/ai-sop/README.md) · [主会话审核流程](../plans/post-v3.8.0/review.md) · [任务共同条款](../tasks/AUDIT_RULES.md)。
-- **AS-039 Paused**：[八项审核与 D1 汇合](../plans/post-v3.8.0/rc2-review.md) · [DOC-3 交接复盘](DOCUMENTATION_PLAN.md) · [证据索引](../plans/README.md)。AUD 001–008 的 r1 均 Accepted，已归档，不重启。007 原稿留在原工作树，不暂存；复核见[双摘要](../tasks/AS-039-AUD-007/r1/REVIEW.md)。RC 2 仍阻塞，未授权验证、修复或发布。
-- **下一步**：等用户决定是否先开 VAL-001。派工前另核准隔离路径、命令和资源窗口；批次以路线图末行与用户最新限制为准。用户偏好简报，只报结果、重要风险和需要决定的事；必要细节写进可接力的项目记录，追问再展开。
+- **AUD 已归档，VAL-001 r1 可单独委派**：[八项审核与 D1 汇合](../plans/post-v3.8.0/rc2-review.md) · [DOC-3 交接复盘](DOCUMENTATION_PLAN.md) · [证据索引](../plans/README.md)。AUD 001–008 的 r1 均 Accepted，已归档，不重启。007 原稿留在原工作树，不暂存；复核见[双摘要](../tasks/AS-039-AUD-007/r1/REVIEW.md)。RC 2 仍阻塞，未授权修复或发布。
+- **下一步**：用户已批准先规划 VAL-001。任务书已列隔离路径与命令；实际执行须用户向新会话单独委托并确认资源窗口。批次以路线图末行与用户最新限制为准。用户偏好简报，只报结果、重要风险和需要决定的事；必要细节写进可接力的项目记录，追问再展开。
 
 ## 通用规范来源与回馈
 
@@ -25,9 +25,13 @@
 | 生产链路 | [001 安全与路由](../tasks/AS-039-AUD-001/BRIEF.md) · [002 实时与并发](../tasks/AS-039-AUD-002/BRIEF.md) · [003 DSP](../tasks/AS-039-AUD-003/BRIEF.md) · [004 AU 与持久化](../tasks/AS-039-AUD-004/BRIEF.md) |
 | 系统与证据 | [005 性能与架构](../tasks/AS-039-AUD-005/BRIEF.md) · [006 测试可信度](../tasks/AS-039-AUD-006/BRIEF.md) · [007 历史对账](../tasks/AS-039-AUD-007/BRIEF.md) · [008 跨模块与发行](../tasks/AS-039-AUD-008/BRIEF.md) |
 
-## 计划中的独立验证 · Proposed，未开放
+## 独立验证 · 仅 VAL-001 r1 Ready
 
-[共同准入与隔离条件](../tasks/VALIDATION_RULES.md) · [VAL-001 音量与路由](../tasks/AS-039-VAL-001/BRIEF.md) · [VAL-002 档案、AU 与增益](../tasks/AS-039-VAL-002/BRIEF.md) · [VAL-003 RT 与 DSP](../tasks/AS-039-VAL-003/BRIEF.md) · [VAL-004 房间、素材与交付](../tasks/AS-039-VAL-004/BRIEF.md)。不沿用 AUD 委托，不预建 r1，不以任务书代替执行授权。
+[共同准入与隔离条件](../tasks/VALIDATION_RULES.md) · [VAL-001 音量与路由](../tasks/AS-039-VAL-001/BRIEF.md) · [VAL-002 档案、AU 与增益](../tasks/AS-039-VAL-002/BRIEF.md) · [VAL-003 RT 与 DSP](../tasks/AS-039-VAL-003/BRIEF.md) · [VAL-004 房间、素材与交付](../tasks/AS-039-VAL-004/BRIEF.md)。不沿用 AUD 委托，不预建 r1，不以任务书代替执行授权。002–004 仍 Proposed。
+
+用户确认当前没有并行构建、基准或建模后，可在开发工作树新开一个独立会话，单独发送以下委托。未确认窗口或未获委托则等待。执行进度以本人交接文件为准。
+
+> 执行 AS-039-VAL-001 r1。我确认本轮 LOAD-2 串行窗口，授权按 BRIEF 和 VALIDATION_RULES 在指定隔离根做无声合成验证，仅回传本人 STATUS 和 REPORT；不改生产、不碰真实设备和配置、不提交。冻结后停止。
 
 ## 主会话恢复与检查进度
 
