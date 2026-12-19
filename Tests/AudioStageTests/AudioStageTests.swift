@@ -333,7 +333,19 @@ struct AudioStageTests {
         // 3. Nearfield + Center Focus (L, R, C)
         renderSettled(mode: .nearfield, centerFocus: true)
         #expect(convolver.lastStereoActiveMask == 0b0000_0111)
-        #expect(convolver.lastStereoSpeakerRMS.2 > 0.05)
+        // Independent one-pole and gain-envelope reference for the sixth metered block.
+        let pole = exp(-2 * Double.pi * 200 / sr)
+        let smoothing = exp(-1 / (0.012 * sr))
+        var low = 0.0, power = 0.0
+        for i in 0..<(6 * frames) {
+            let mid = Double(inL[i % frames] + inR[i % frames]) * 0.5
+            low = pole * low + (1 - pole) * mid
+            let gain = 0.117 * (1 - pow(smoothing, Double(i + 1)))
+            let c = (mid - low) * sqrt(2.0) * gain
+            if i >= 5 * frames { power += c * c }
+        }
+        let centerRMS = Float(sqrt(power / Double(frames)))
+        #expect(abs(convolver.lastStereoSpeakerRMS.2 - centerRMS) < 0.00001)
 
         // 4. Surround 4.0 (L, R, Lb, Rb)
         renderSettled(mode: .surround4, centerFocus: false)
@@ -490,8 +502,8 @@ struct AudioStageTests {
         #expect(maxLateDiff > 0.10)
     }
 
-    @Test("MIMOConvolverEngine 5:3 Center Focus preserves mono loudness and splits FrontMid:Center cleanly")
-    func mimoConvolverFiveThreeCenterFocus() throws {
+    @Test("MIMOConvolverEngine gentle Center Focus uses the quarter-strength speaker ratio")
+    func mimoConvolverQuarterCenterFocus() throws {
         var ir = [Float](repeating: 0, count: 2048)
         ir[64] = 1.0
         var speakerIRs = [[Float]](repeating: [Float](repeating: 0, count: 2048), count: 22)
@@ -546,10 +558,9 @@ struct AudioStageTests {
             )
         }
         let sp = convolver.lastStereoSpeakerRMS
-        // FrontMid gain = 0.780, Center gain = 0.468 * sqrt(2) (single speaker vs stereo pair)
-        // Expected C / L RMS ratio = (0.468 * sqrt(2)) / 0.780 = 0.8485
-        let expectedRatio: Float = (0.468 * 1.41421356) / 0.780
+        // The high-pass branch keeps the existing √2 compensation for the center speaker.
+        let expectedRatio: Float = (0.117 * 1.41421356) / 0.945
         let ratio = sp.2 / max(sp.0, 1e-6)
-        #expect(abs(ratio - expectedRatio) < 0.02)
+        #expect(abs(ratio - expectedRatio) < 0.005)
     }
 }

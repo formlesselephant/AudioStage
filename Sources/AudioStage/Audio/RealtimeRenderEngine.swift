@@ -81,7 +81,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let bypassedFlag = Atomic<Bool>(false)
     private let spatialModeRaw = Atomic<UInt8>(SpatialMode.off.rawIndex)
     private let wideEnvelopmentFlag = Atomic<Bool>(false)
-    private let centerFocusFlag = Atomic<Bool>(true)
+    private let centerFocusFlag = Atomic<Bool>(false)
 
     /// Lock-free master fade-out control for clickless switches & DMA-drained hardware teardown.
     private let masterMuteFlag = Atomic<Bool>(false)

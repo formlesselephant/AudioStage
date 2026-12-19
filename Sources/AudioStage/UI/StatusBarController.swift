@@ -73,7 +73,7 @@ struct MenuBarViewModel {
     var isBypassed: Bool = false
     var spatialMode: SpatialMode = .off
     var isWideEnvelopmentEnabled: Bool = false
-    var isCenterFocusEnabled: Bool = true
+    var isCenterFocusEnabled: Bool = false
     var isAtmos714Active: Bool = false
     var isLiveMultichannelActive: Bool = false
     var isAtmos714Available: Bool = false

@@ -419,14 +419,9 @@ final class PreferencesStore {
         }
     }
 
-    /// Anchors >200 Hz Mid vocal core to the BRIR's real 0-degree Center speaker (`FL/FR + C` coherent-loudness trimmed, default `true`).
+    /// Opt in to gentle Mid steering. Missing preferences are Off; saved choices remain authoritative.
     var isCenterFocusEnabled: Bool {
-        get {
-            if defaults.object(forKey: centerFocusKey) == nil {
-                return true
-            }
-            return defaults.bool(forKey: centerFocusKey)
-        }
+        get { defaults.bool(forKey: centerFocusKey) }
         set {
             defaults.set(newValue, forKey: centerFocusKey)
         }
