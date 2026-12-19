@@ -2,7 +2,7 @@
 
 [总览](README.md) · 候选 C / v3.10.0 · Alpha 1–2
 
-前提：[02 退役协议](02-realtime.md)、[03 路由身份](03-routing.md) 可复用。音量感知、切换声音和界面设计均未定案，分别见 [A4–A6](research/audio.md) 与 [U2–U4](research/ui.md)。路径相对 v3.8.0 `Sources/AudioStage/`。
+前提：[02 退役协议](02-realtime.md)、[03 路由身份](03-routing.md) 可复用。本页为后续计划，不是当前缺陷清单。下文原问题及行号相对 v3.8.0 `Sources/AudioStage/`，实施前重核；已定的时钟、限制器和预设方向见 [决策册](decisions.md)。待决项包括 [A6 的相对响度与两项增益范围](research/audio.md#r-12-多声道相对响度与增益范围)、Match、Guard 及 [U2–U5](research/ui.md)。
 
 ## S5.1 两阶段插件会话 · P1-16 / P1-17 / P1-18
 

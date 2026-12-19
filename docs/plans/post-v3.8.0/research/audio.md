@@ -73,6 +73,23 @@ Alpha 1 用户在 Atmos 输入开启 Auto Sample Rate 时感到变频间断长�
 - 分别对比单峰与连续窗口/累计 GR，比较安静主歌→响亮副歌、孤立鼓点、持续压缩音乐、对白停顿、近静音。记录未匹配响度差、峰值、限制时长、自动调整次数、写档次数和最终偏差；试听切换是否更公平、是否因一个瞬态导致整首变轻、是否出现阶梯感。
 - 硬要求：即时安全保护不能等待统计，Guard 不自动抬高增益，Match 不跨设备或配置提交。测量时长、阈值、持久化交互及提示仍待定；结合 [U3](ui.md)。
 
+### R-12 多声道相对响度与增益范围
+
+**用户反馈与目标**：日用时多声道比 Stereo 明显偏轻，希望适当扩大 Atmos Gain 及 Output Gain 的可选范围，减少切换时手动调音量。尚无两版母带、实际内容分支、插件状态、增益档位或衰减量的现场测量。不要把听感差直接记作固定数字衰减，也不把建议上限当作已批准的默认值。
+
+**RC 2 代码定位，非实测**：`0a0d070` 的 [PreferencesStore](../../../../Sources/AudioStage/Persistence/PreferencesStore.swift) 72–126、162–163、509–534、596–610 与 [StatusBarController](../../../../Sources/AudioStage/UI/StatusBarController.swift) 466–473、505–561 决定用户可选档位，两项无偏好时均为 0 dB，可随设备档案恢复。菜单以实际枚举为准，不采用旧引擎注释中的范围。
+
+| 控件 | 实际手动选择 | 作用位置与边界 |
+|---|---|---|
+| Atmos Gain | −6、−4、−2、0、+2、+4 dB | 多声道 Wet 渲染为双耳后、与 Stereo 支路交叉淡化前、AU 前；约 25 ms 平滑时间常数。按实际多声道支路生效，分支选择受额外声道活动、Music 提示和短暂保持影响，不能只看歌曲标签或捕获模式。Atmos 载体内走 Stereo 支路的内容不加它 |
+| Output Gain | −6、−4、−2、−1、0、+1、+2、+4、+6 dB | AU 后两路共用 Wet 增益，15 ms 斜坡。存储钳位 ±12 dB 不是现有手动菜单范围；非档位 Matched 项仅显示。两项均不直接改变稳定 Dry 或硬件音量 |
+
+[RealtimeRenderEngine](../../../../Sources/AudioStage/Audio/RealtimeRenderEngine.swift) 494–507、916–939、1010–1106、1164–1169、1288–1302、1393–1407、1839–1858、2121：Atmos 输入的最终混合后有限制器；Dry 不吃两项增益，但混合输出可受保护。两项内部线性 setter 的防御边界不是可用上限或安全承诺。[AppController](../../../../Sources/AudioStage/App/AppController.swift) 404–457：Guard 在合格条件下只回退正 Output Gain，不直接回退 Atmos Gain；Match Dry Level 比同段 Wet/Dry，不是两种发行版本的等响匹配。
+
+**待 D2/D4 研究，非开工**：先区分同一 Atmos 路由内的 Stereo / 多声道与切换捕获模式两种场景，固定设备、耳机、播放器音量与响度均衡设置，记录各自房间、Auto Level、AU 及电平。用同源可控多声道和 Stereo 参考隔离渲染差异；另获授权后才可用相同曲目的不同混音比较真实体验，不能视作相同输入。比较匹配时间窗的响度差、AU 前后峰值、输出峰值、GR 深度与时长、Guard 回退和切回 Stereo 的突升风险。
+
+先比较现有档位与更细的相对补偿；不足且有余量再评估适度增大多声道上限。若有插件输入过载或频繁限幅，优先比较衰减较响支路、减小总增益或在 AU 后实现相对补偿的代价。Output Gain 菜单扩展单列，核对叠加增益、设备记忆、重启与旁路，特别是 Guard 回退共用值对下一首 Stereo 的影响。不默认自动追歌、不改现有 Headroom、限制器、硬件音量或安全授权。
+
 ## 逐项回填（未完成证据与用户确认不得改为定案）
 
 | ID | 状态 | 结果、试听反馈、用户确认记录及适用范围 |
@@ -82,6 +99,6 @@ Alpha 1 用户在 Atmos 输入开启 Auto Sample Rate 时感到变频间断长�
 | A3 | DEC-05 已实施；稳定 Stereo 直通，过渡权衡见 DEC-11 | [Alpha 3.1](../alpha31-checklist.md) · [4.3](alpha43/README.md) |
 | A4 | DEC-04 已实施。Stereo 边界与 AirPlay 未定位；待机、AU 和房间过渡按证据跟进 | [S3](../03-routing.md) · [R-01/02](../risks.md) |
 | A5 | DEC-08 已批准保留 −3.5 dB、2 ms、联动自适应释放和 −1 dBFS 采样峰值 | [RC 1](../rc3901-checklist.md)，不是 True Peak 或实际 AU 认证 |
-| A6 | 待研究；D2 确认配置归属，D4 确认 Match、Guard 策略及恢复行为 | [S5](../05-au-gain.md) · [U3](ui.md) |
+| A6 | 待研究；D2 确认配置归属，D4 确认 R-12 相对响度与两个菜单的范围、Match、Guard 策略及恢复行为 | [S5](../05-au-gain.md) · [U3](ui.md) |
 
 建议将后续报告独立存入 `docs/reports/`，此处记录相对链接、基线、材料版本、候选、量化差异、用户原意与日期、未覆盖场景、回退条件。不要把盲测映射写入试听前可见的文档。
