@@ -112,6 +112,7 @@
 | Beta 1.1 · [首两轮盲听](research/beta1/rooms.md) | 用户两次均偏好 A，均揭晓 A = 50%、B = Current | 首轮空间融合及脱头更好，第二轮结像更好；同字母映射，不等于全房间验收 | 50% 为首选候选；建议保留第二轮片段换 Cinema Wide 对照，未定最终参数或改生产代码 |
 | Beta 1.1 · [第三轮 Wide](research/beta1/rooms.md) | A = 50% 更有大房间感；B = Current 结像较好、声像更近；差异小于 Hall | 未选整体赢家，不确定逐房间强度 | 用户要求下次加入 Off 对照，三组随机盲切；本轮不重做，工具与生产调音未改 |
 | Beta 1.2 · [Wide 偏好补充与三组对照](research/beta1/rooms.md) | 用户明确优选 50% 对大空间的还原，而非更近的结像；已授权升级 [Focus ABC 0.2](../../../Tools/FocusAB/README.md) `e8c9b2b` | 独立候选已启动 PID 30607，旧双组保留；日常 Alpha 4.2 PID 30210 未变 | 等用户手动盲听 Off / 50% / Current，未主动放音，未改日常调音，未发布 |
+| Beta 1.2 · [四段三组盲听](research/beta1/rooms.md) | Current 多次被评价发虚或浑；Off 和 50% 各有优势，后两段用户揭晓前辨对全部映射 | 不能将辨认当作偏好票，房间条件待确认 | 建议保留 Off、50% 作为开启候选；未确定默认值、未授权改动生产调音 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
