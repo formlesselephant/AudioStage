@@ -116,6 +116,7 @@
 | Beta 1.3 · [真实音乐静默研究](research/beta13/README.md) | 用户确认 A/B/C 四首均为 Cinema Hall，认可统一克制方向，授权离线研究；四首双片段，Hall 和 Wide 对照，136 行复跑与 ASan 一致 | 优先固定 25% 作补充候选，分频收益不一致；未修改工具或生产调音、未放音 | 用户听觉疲劳休息，等用户恢复并确认后再准备 Off / 25% / 50%；不催试听、不发布 |
 | Beta 1.4 · 用户授权升级 [Focus ABC 0.3](research/beta13/README.md) | `edf4100`，Off / 25% / 50% 随机盲切，四首两房间 Release、ASan、独立矩阵核对通过 | 工具 build 3 备份交换并静默启动 PID 31579；日常 Alpha 4.2 PID 30210 保持，未放音或操作设备 | 等用户休息后自选时间盲听；未选定正式参数，不发布 |
 | Beta 1.4 · [首两轮反馈](research/beta13/README.md) | 第一首 Off 胜 50%，未定 25% 整体名次；第二首 Off > 25% > 50% | 第一首与前轮偏好不同，不能确定统一强度 | 用户希望补测，沿用 0.3，简短排名和 Reveal 即可；未改正式参数 |
+| Beta 1.4 · [补测 3–8 及洗牌复核](research/beta13/README.md) | 25% 在七个可比较片段中均胜 50% 含一次略胜；Off 与 25% 尚无定论 | 末三次映射相同，独立随机允许重复；未发现固定映射证据 | 若继续验证，优先平衡位置并延后揭晓，只需排名；未改工具或正式调音 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
