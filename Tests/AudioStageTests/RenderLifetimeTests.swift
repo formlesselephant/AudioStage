@@ -58,10 +58,16 @@ struct RenderLifetimeTests {
     private final class StalledUnit: Sendable {
         let release = DispatchSemaphore(value: 0)
         let entered = Atomic<Bool>(false)
+        let reentered = Atomic<Bool>(false)
         func makeBlock() -> AURenderBlock {
             { [self] flags, time, count, bus, data, pull in
-                entered.store(true, ordering: .releasing)
-                guard release.wait(timeout: .now() + 5) == .success else { return -1 }
+                // A slow sanitizer run must not silently release the reader before
+                // the assertions. Only the test releases it (also via defer on throw).
+                if entered.exchange(true, ordering: .acquiringAndReleasing) {
+                    reentered.store(true, ordering: .releasing)
+                    return -1
+                }
+                release.wait()
                 return pull?(flags, time, count, bus, data) ?? -1
             }
         }
@@ -90,6 +96,10 @@ struct RenderLifetimeTests {
         #expect(!pipeline.stopForConfiguration(preserveTap: true, keepBRIRs: true))
         pipeline.setAURenderBlockWhileStopped(nil)
         #expect(!pipeline.isAUDetached)
+        let reentered = unit.reentered.load(ordering: .acquiring)
+        let exitedBeforeRelease = finished.load(ordering: .acquiring)
+        #expect(!reentered)
+        #expect(!exitedBeforeRelease)
         unit.release.signal()
         for _ in 0..<500 {
             if finished.load(ordering: .acquiring) { break }
