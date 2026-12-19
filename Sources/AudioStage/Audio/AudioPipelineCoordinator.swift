@@ -128,7 +128,7 @@ final class AudioPipelineCoordinator {
                          _ tail: BRIRRoomTail, _ auto: Bool) -> Bool {
         guard let filename else { return engine == nil }
         guard let engine else { return false }
-        return engine.preset.filename == filename && abs(engine.sampleRate - rate) < 0.5
+        return engine.preset.filename == filename && engine.matchesTimeline(rate: rate)
             && engine.roomTail == tail && engine.autoLevelApplied == auto
     }
 
@@ -210,8 +210,8 @@ final class AudioPipelineCoordinator {
             }
 
             let rate = device.sampleRate
-            if let engine = musicBRIREngine, abs(engine.sampleRate - rate) >= 0.5 { setMusicBRIREngineWhileStopped(nil) }
-            if let engine = atmosBRIREngine, abs(engine.sampleRate - rate) >= 0.5 { setAtmosBRIREngineWhileStopped(nil) }
+            if let engine = musicBRIREngine, !engine.matchesTimeline(rate: rate) { setMusicBRIREngineWhileStopped(nil) }
+            if let engine = atmosBRIREngine, !engine.matchesTimeline(rate: rate) { setAtmosBRIREngineWhileStopped(nil) }
             musicBRIREngine?.resetState()
             atmosBRIREngine?.resetState()
             renderEngine.spatialMode = effectiveSpatialMode
@@ -381,8 +381,8 @@ final class AudioPipelineCoordinator {
         await runSerialized {
             let rate = self.currentOutputDevice?.sampleRate ?? 48_000
             if self.isIOProcRunning {
-                if updateMusic, let music, abs(music.sampleRate - rate) >= 0.5 { return }
-                if updateAtmos, let atmos, abs(atmos.sampleRate - rate) >= 0.5 { return }
+                if updateMusic, let music, !music.matchesTimeline(rate: rate) { return }
+                if updateAtmos, let atmos, !atmos.matchesTimeline(rate: rate) { return }
             }
             let canFade = self.isIOProcRunning && updatedSpatialMode == nil
                 && (!updateMusic || (music != nil && self.musicBRIREngine != nil))
@@ -407,6 +407,7 @@ final class AudioPipelineCoordinator {
                     self.renderEngine.setAtmosBRIREngine(atmos)
                     if self.isIOProcRunning && self.isAtmos714Active { self.configureDiscrete(rate) }
                 }
+                if self.isIOProcRunning { self.renderEngine.alignDrainedEngines() }
             }
         }
     }

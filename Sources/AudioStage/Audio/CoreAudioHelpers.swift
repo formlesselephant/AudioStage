@@ -456,16 +456,25 @@ enum CoreAudioHelpers {
         return firstMatch
     }
 
-    static func getBufferFrameSize(_ deviceID: AudioDeviceID) -> UInt32 {
+    /// Read the actual aggregate while stopped. A variable-size declaration gives
+    /// bounds, not a quantum. Unknown or unreadable sizes must not imply 512.
+    static func fixedBufferFrames(_ deviceID: AudioDeviceID) -> Int? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyBufferFrameSize,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var frames: UInt32 = 512
+        var frames: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &frames)
-        return status == noErr ? frames : 512
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &frames) == noErr,
+              size == MemoryLayout<UInt32>.size, frames > 0 else { return nil }
+        address.mSelector = kAudioDevicePropertyUsesVariableBufferFrameSizes
+        if AudioObjectHasProperty(deviceID, &address) {
+            var maximum: UInt32 = 0
+            guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &maximum) == noErr,
+                  size == MemoryLayout<UInt32>.size, maximum == frames else { return nil }
+        }
+        return Int(frames)
     }
 
     private static func getCFStringProperty(

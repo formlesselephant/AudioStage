@@ -9,10 +9,10 @@ import Testing
         let rt = RealtimeRenderEngine()
         let n: Int, channels: Int
         let input: UnsafeMutablePointer<Float>, output: UnsafeMutablePointer<Float>
-        init(_ rate: Int = 96000, channels: Int = 16, dry: Bool = false, gain: Float = 1) throws {
+        init(_ rate: Int = 96000, channels: Int = 16, dry: Bool = false, gain: Float = 1, frames: Int? = nil) throws {
             let ir = channels > 2 ? try offlineImpulse(rate: Double(rate)) : nil
             self.channels = channels
-            n = rate <= 48000 ? 256 : 512
+            n = frames ?? (rate <= 48000 ? 256 : 512)
             input = .allocate(capacity: n * channels); output = .allocate(capacity: n * 2)
             input.initialize(repeating: 0, count: n * channels); output.initialize(repeating: 0, count: n * 2)
             rt.gate.close()
@@ -50,6 +50,72 @@ import Testing
             }
             #expect(!bad && peak > 0.8 && peak <= 0.891252)
         }
+    }
+
+    @Test func nonAlignedAtmosDelaysAllParallelBranchesOnlyOnce() throws {
+        for n in [256,300,480] {
+            let d = PartitionSchedule(rate: 96000, fixedFrames: n).delay
+            for dry in [true,false] {
+                for multichannel in [true,false] {
+                    let r = try Rig(dry: dry, frames: n)
+                    r.rt.gate.close(); r.rt.configureSchedule(fixedFrames: n); r.rt.gate.open()
+                    r.rt.isAtmosTrackHintActive = multichannel
+                    r.run(48); r.input[0] = 0.25
+                    var left: [Float] = []
+                    for _ in 0..<5 {
+                        r.run(); r.input[0] = 0
+                        left += stride(from: 0,to: n*2,by: 2).map { r.output[$0] }
+                    }
+                    #expect(left.firstIndex { abs($0) > 0.01 } == d+191)
+                    #expect(abs(left[d+191]-0.25) < 0.00001)
+                    let t = r.rt.readTelemetrySnapshot()
+                    #expect(t.bufferFrames == n && t.schedulingDelayFrames == d)
+                }
+            }
+        }
+    }
+
+    @Test func stereoDryStaysImmediateWithScheduledMusicBRIR() throws {
+        let r = try Rig(channels: 2, dry: true, frames: 256)
+        r.rt.gate.close(); r.rt.setMusicBRIREngine(try offlineImpulse(rate: 96000))
+        r.rt.configureSchedule(fixedFrames: 256); r.rt.gate.open()
+        r.run(32); r.input[0] = 0.75; r.run()
+        #expect(r.output[0] == 0.75)
+    }
+
+    @Test func delayedAtmosBypassAndReversalsStayOnOneTimeline() throws {
+        let r = try Rig(frames: 300)
+        r.rt.gate.close(); r.rt.configureSchedule(fixedFrames: 300); r.rt.gate.open()
+        r.rt.isAtmosTrackHintActive = true
+        var worst: Float = 0
+        for block in 0..<150 {
+            if [42,44,47,80,120].contains(block) { r.rt.isBypassed.toggle() }
+            for i in 0..<r.n { r.input[i*16] = 0.2 * sinf(Float(block*r.n+i)*0.035) }
+            r.run()
+            if block > 36 {
+                for i in 0..<r.n {
+                    let expected = 0.2 * sinf(Float(block*r.n+i-508-191)*0.035)
+                    worst = max(worst, abs(r.output[2*i]-expected))
+                }
+            }
+        }
+        #expect(worst < 0.000002)
+    }
+
+    @Test func scheduledAtmosCrossfadeDoesNotDipOnIdenticalEngines() throws {
+        let r = try Rig(frames: 256)
+        r.rt.gate.close(); r.rt.configureSchedule(fixedFrames: 256); r.rt.gate.open()
+        r.rt.isAtmosTrackHintActive = true; r.fill(0.125, active: 2); r.run(48)
+        let incoming = try offlineImpulse(rate: 96000)
+        r.rt.beginAtmosBRIRCrossfade(to: incoming)
+        var error: Float = 0
+        for _ in 0..<32 {
+            r.run()
+            for value in r.samples { error = max(error,abs(value-0.125)) }
+        }
+        #expect(incoming.schedulingDelay == 256)
+        #expect(error < 0.000002)
+        r.rt.commitAtmosBRIRCrossfade(to: incoming)
     }
 
     @Test func delayIsRouteSpecificNotTrackSpecific() throws {

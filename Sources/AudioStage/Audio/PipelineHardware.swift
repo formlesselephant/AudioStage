@@ -29,6 +29,7 @@ final class HALPipelineHardware: PipelineHardware {
         let device = try aggregate.createAggregateDevice(outputDeviceUID: deviceUID, tapUID: uid)
         let layout = try TapInputLayout.resolve(aggregate: device, outputUID: deviceUID, tap: tap.tapID, target: target)
         renderer.configureInput(layout)
+        renderer.configureSchedule(fixedFrames: CoreAudioHelpers.fixedBufferFrames(device))
         proc = try renderer.registerIOProc(on: device)
     }
 

@@ -749,7 +749,8 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             } else {
                 srText = String(format: "%.1f kHz", srKHz)
             }
-            let totalFrames = t.bufferFrames + (t.isBypassed && !t.isDiscreteAtmos ? 0 : t.limiterLookaheadFrames)
+            let processedDelay = t.schedulingDelayFrames + t.limiterLookaheadFrames
+            let totalFrames = t.bufferFrames + (t.isBypassed && !t.isDiscreteAtmos ? 0 : processedDelay)
             let latencyMs = (Double(totalFrames) / max(8_000.0, t.sampleRate)) * 1000.0
             rateLatencyLabel.stringValue = String(format: "%@ · %.1f ms", srText, latencyMs)
         } else {

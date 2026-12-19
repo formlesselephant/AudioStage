@@ -7,6 +7,7 @@ private struct BRIRShortDelay {
     private let buffer: UnsafeMutablePointer<Float>
     private let capacity: Int
     private var writeIndex: Int = 0
+    private var priming = 0
     private var delaySamples: Int = 0
 
     init(capacity: Int) {
@@ -22,13 +23,12 @@ private struct BRIRShortDelay {
 
     mutating func configure(delaySamples: Int) {
         self.delaySamples = max(0, min(delaySamples, capacity - 1))
-        self.writeIndex = 0
-        buffer.update(repeating: 0, count: capacity)
+        reset()
     }
 
     mutating func reset() {
         writeIndex = 0
-        buffer.update(repeating: 0, count: capacity)
+        priming = delaySamples
     }
 
     @inline(__always)
@@ -37,7 +37,8 @@ private struct BRIRShortDelay {
         buffer[writeIndex] = x
         var readIndex = writeIndex - delaySamples
         if readIndex < 0 { readIndex += capacity }
-        let out = buffer[readIndex]
+        let out = priming > 0 ? 0 : buffer[readIndex]
+        if priming > 0 { priming -= 1 }
         writeIndex += 1
         if writeIndex >= capacity { writeIndex = 0 }
         return out
@@ -74,7 +75,7 @@ private struct BRIROnePoleLP {
 ///
 /// Key engineering properties:
 /// - No extra buffering for aligned multiples of the partition size with an empty FIFO.
-///   Other frame counts use the FIFO and may need startup padding or underflow.
+///   Other frame counts use one declared start delay and a causal partial-block fallback.
 /// - **Shared Frequency-Domain Delay Line (FDL)**: computes only `K_active` forward FFTs + `2` inverse FFTs
 ///   and automatically skips inactive speakers once their reverb tail decays to zero.
 /// - **Strictly RT-safe**: zero heap allocations, zero locks, zero Objective-C dispatch, and zero logging inside render.
@@ -150,6 +151,12 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var fifoOutRead: Int = 0
     private var fifoOutAvailable: Int = 0
     private var fifoSpeakerMask: UInt16 = 0
+    private var previewedFrames = 0
+    // Includes this speaker's current head. An idle speaker must not regain
+    // access to old spectra just because other speakers have been advancing.
+    private let readablePartitions: UnsafeMutablePointer<Int>
+    private let directDelay: Int
+    private(set) var schedulingDelay = 0
 
     // Clean Constant-Power Stereo -> BRIR Surround & Center Focus Steering DSP (zero Schroeder all-pass / long artificial reverb!)
     private var bassCrossL = BRIROnePoleLP()
@@ -165,7 +172,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var currentCenterGain: Float = 0.0
 
     // 120 Hz 2nd-order Butterworth LPF + direct-peak time alignment for discrete Atmos LFE channel
-    private var lfeDelay = BRIRShortDelay(capacity: maxLFEDelayCap)
+    private var lfeDelay: BRIRShortDelay
     private var lfeB0: Float = 0.0
     private var lfeB1: Float = 0.0
     private var lfeB2: Float = 0.0
@@ -179,7 +186,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private(set) var lastStereoActiveMask: UInt8 = 0b0000_0011
 
     init?(prepared: PreparedBRIR, maxFrames: Int = RealtimeRenderEngine.maxFrames) {
-        let block = (prepared.sampleRate >= 88_200.0) ? 512 : 256
+        let block = PartitionSchedule.partition(rate: prepared.sampleRate)
         let fft = block * 2
         let half = block
 
@@ -195,6 +202,9 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         self.autoLevelApplied = prepared.autoLevelApplied
         self.format = prepared.format
         self.blockSize = block
+        // Leave a full partition of headroom beyond the acoustic direct arrival.
+        directDelay = min(max(0, prepared.directPeakDelaySamples), max(0, prepared.maxIRLength - 1))
+        lfeDelay = BRIRShortDelay(capacity: max(Self.maxLFEDelayCap, directDelay + block))
         self.fftSize = fft
         self.halfFFT = half
         self.numPartitions = max(1, (prepared.maxIRLength + block - 1) / block)
@@ -202,6 +212,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         self.activeSpeakers = prepared.activeSpeakers
         fdlDecayCountdown = .allocate(capacity: Self.speakerCount)
         fdlDecayCountdown.initialize(repeating: 0, count: Self.speakerCount)
+        readablePartitions = .allocate(capacity: Self.speakerCount)
+        readablePartitions.initialize(repeating: 1, count: Self.speakerCount)
         self.dftFwd = fwd
         self.dftInv = inv
 
@@ -234,7 +246,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             p.initialize(repeating: 0, count: maxFrames)
             return p
         }
-        self.zeroBuf = .allocate(capacity: maxFrames); zeroBuf.initialize(repeating: 0, count: maxFrames)
+        // Inactive speakers still feed a full FFT partition while their tails decay.
+        self.zeroBuf = .allocate(capacity: block); zeroBuf.initialize(repeating: 0, count: block)
 
         self.fifoIn = (0..<Self.speakerCount).map { _ in
             let p = UnsafeMutablePointer<Float>.allocate(capacity: block)
@@ -248,7 +261,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         self.fifoBlockOutR = .allocate(capacity: block); fifoBlockOutR.initialize(repeating: 0, count: block)
 
         precomputeIRSpectra(prepared: prepared)
-        configureDSP(sampleRate: prepared.sampleRate, lfeDelaySamples: prepared.directPeakDelaySamples)
+        configureDSP(sampleRate: prepared.sampleRate, lfeDelaySamples: directDelay)
     }
 
     deinit {
@@ -257,6 +270,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
         fdlDecayCountdown.deinitialize(count: Self.speakerCount)
         fdlDecayCountdown.deallocate()
+        readablePartitions.deinitialize(count: Self.speakerCount)
+        readablePartitions.deallocate()
         for p in prevInputs { p.deinitialize(count: blockSize); p.deallocate() }
         timeBuf.deinitialize(count: fftSize); timeBuf.deallocate()
         scratchInRe.deinitialize(count: halfFFT); scratchInRe.deallocate()
@@ -277,7 +292,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         irIm.deinitialize(count: irTotal); irIm.deallocate()
 
         for p in speakerBufs { p.deinitialize(count: maxFrames); p.deallocate() }
-        zeroBuf.deinitialize(count: maxFrames); zeroBuf.deallocate()
+        zeroBuf.deinitialize(count: blockSize); zeroBuf.deallocate()
 
         for p in fifoIn { p.deinitialize(count: blockSize); p.deallocate() }
         fifoOutL.deinitialize(count: blockSize * 2); fifoOutL.deallocate()
@@ -293,10 +308,32 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     }
 
     /// Resets convolution delay lines and filter states (RT-safe: zero allocations, zero locks).
+    /// A nominal-rate tolerance must not accidentally cross a partition threshold.
+    func matchesTimeline(rate: Double) -> Bool {
+        abs(sampleRate - rate) < 0.5 && blockSize == PartitionSchedule.partition(rate: rate)
+    }
+
+    /// Control plane only: unpublished candidate or drained graph. Never retime a live FDL.
+    func configureSchedulingDelay(_ frames: Int) {
+        precondition((0..<blockSize).contains(frames))
+        guard schedulingDelay != frames else { return }
+        schedulingDelay = frames
+        lfeDelay.configure(delaySamples: directDelay + frames)
+        resetState()
+    }
+
+    private var partitionEpoch: UInt64 = 0
+
+    /// A queued or incomplete partition cannot span a gap in input time.
+    func enterPartitionEpoch(_ epoch: UInt64) {
+        guard partitionEpoch != epoch else { return }
+        partitionEpoch = epoch
+        if schedulingDelay != 0 || fifoInCount != 0 || fifoOutAvailable != 0 { resetState() }
+    }
+
     func resetState() {
         for p in prevInputs { p.update(repeating: 0, count: blockSize) }
-        fdlRe.update(repeating: 0, count: Self.speakerCount * numPartitions * halfFFT)
-        fdlIm.update(repeating: 0, count: Self.speakerCount * numPartitions * halfFFT)
+        readablePartitions.update(repeating: 1, count: Self.speakerCount)
         fdlHead = 0
         fifoSpeakerMask = 0
         for k in 0..<Self.speakerCount {
@@ -305,7 +342,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         }
         fifoInCount = 0
         fifoOutRead = 0
-        fifoOutAvailable = 0
+        fifoOutAvailable = schedulingDelay
+        previewedFrames = 0
         fifoOutL.update(repeating: 0, count: blockSize * 2)
         fifoOutR.update(repeating: 0, count: blockSize * 2)
 
@@ -641,9 +679,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         var produced = 0
         var consumed = 0
 
-        fifoSpeakerMask |= activeMask
-
         while consumed < frames {
+            fifoSpeakerMask |= activeMask
             let space = blockSize - fifoInCount
             let toCopy = min(space, frames - consumed)
             for k in 0..<Self.speakerCount where activeSpeakers[k] {
@@ -652,7 +689,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
                         from: speakerBufs[k].advanced(by: consumed),
                         count: toCopy
                     )
-                } else if fifoSpeakerMask & (1 << k) != 0 {
+                } else {
+                    // A later slice can activate this speaker in the same partition.
                     fifoIn[k].advanced(by: fifoInCount).update(repeating: 0, count: toCopy)
                 }
             }
@@ -661,7 +699,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
             if fifoInCount == blockSize {
                 let blockMask = fifoSpeakerMask
-                fifoSpeakerMask = activeMask
+                fifoSpeakerMask = 0
                 processExactBlock(
                     sampleOffset: 0,
                     useFIFOInputs: true,
@@ -681,6 +719,13 @@ final class MIMOConvolverEngine: @unchecked Sendable {
                     fifoOutR.update(from: fifoBlockOutR.advanced(by: firstChunk), count: rem)
                 }
                 fifoOutAvailable += blockSize
+                // A preview is only made after draining the queue. Skip the prefix
+                // already delivered when committing that same partition exactly once.
+                if previewedFrames > 0 {
+                    fifoOutRead = (fifoOutRead + previewedFrames) % fifoOutCap
+                    fifoOutAvailable -= previewedFrames
+                    previewedFrames = 0
+                }
             }
 
             while fifoOutAvailable > 0 && produced < frames {
@@ -694,8 +739,19 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         }
 
         if produced < frames {
-            destLeft.advanced(by: produced).update(repeating: 0, count: frames - produced)
-            destRight.advanced(by: produced).update(repeating: 0, count: frames - produced)
+            // At callback end: queued - previewed = schedulingDelay - fifoInCount.
+            // Unexpected sizes may exhaust the declared delay. Future input cannot
+            // affect the causal prefix; preview it without advancing overlap or FDL.
+            let need = frames - produced
+            assert(previewedFrames + need <= fifoInCount)
+            for k in 0..<Self.speakerCount where activeSpeakers[k] {
+                fifoIn[k].advanced(by: fifoInCount).update(repeating: 0, count: blockSize - fifoInCount)
+            }
+            processExactBlock(sampleOffset: 0, useFIFOInputs: true, activeMask: fifoSpeakerMask,
+                              outL: fifoBlockOutL, outR: fifoBlockOutR, commit: false)
+            destLeft.advanced(by: produced).update(from: fifoBlockOutL.advanced(by: previewedFrames), count: need)
+            destRight.advanced(by: produced).update(from: fifoBlockOutR.advanced(by: previewedFrames), count: need)
+            previewedFrames += need
         }
     }
 
@@ -704,7 +760,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         useFIFOInputs: Bool,
         activeMask: UInt16,
         outL: UnsafeMutablePointer<Float>,
-        outR: UnsafeMutablePointer<Float>
+        outR: UnsafeMutablePointer<Float>,
+        commit: Bool = true
     ) {
         let len = vDSP_Length(halfFFT)
 
@@ -723,7 +780,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
             timeBuf.update(from: prevInputs[k], count: blockSize)
             timeBuf.advanced(by: blockSize).update(from: srcPtr, count: blockSize)
-            prevInputs[k].update(from: srcPtr, count: blockSize)
+            if commit { prevInputs[k].update(from: srcPtr, count: blockSize) }
 
             timeBuf.withMemoryRebound(to: DSPComplex.self, capacity: halfFFT) { cPtr in
                 var split = DSPSplitComplex(realp: scratchInRe, imagp: scratchInIm)
@@ -755,7 +812,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             let irBaseL = (0 * Self.speakerCount + k) * numPartitions
             let irBaseR = (1 * Self.speakerCount + k) * numPartitions
 
-            for p in 0..<numPartitions {
+            for p in 0..<readablePartitions[k] {
                 var slot = fdlHead - p
                 if slot < 0 { slot += numPartitions }
 
@@ -785,8 +842,12 @@ final class MIMOConvolverEngine: @unchecked Sendable {
                 vDSP_zvma(&xSplit, 1, &hRSplit, 1, &accRSplit, 1, &accRSplit, 1, len)
             }
 
-            if (activeMask & (1 << k)) == 0 {
-                fdlDecayCountdown[k] -= 1
+            if commit {
+                if readablePartitions[k] < numPartitions { readablePartitions[k] += 1 }
+                if (activeMask & (1 << k)) == 0 {
+                    fdlDecayCountdown[k] -= 1
+                    if fdlDecayCountdown[k] == 0 { readablePartitions[k] = 1 }
+                }
             }
         }
 
@@ -809,6 +870,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         }
         outR.update(from: timeBuf.advanced(by: blockSize), count: blockSize)
 
+        guard commit else { return }
         fdlHead += 1
         if fdlHead >= numPartitions { fdlHead = 0 }
     }
