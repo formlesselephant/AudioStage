@@ -1,0 +1,3 @@
+AS-039-DEV-002 r1 · Submitted · 报告已冻结复读，SHA-256 3e47b98e2541c9bdfd77abc85553884c377efe7c1d9650ed6bd74c62a8553c8f。LOAD-2 B 已释放，前台退出，无后台；W/B 保留。仅 LateRouteClaimTests，run-1 夹具无效，run-2 退出 1，对照 5/5 通过，目标 2/2 复现 V 遗留、成功且丢账，共 4 处断言失败。E3 假输出，不证明真实 HAL 或 R-13。未修复、未提交 Git，冻结即停。D fa9fa8af718b00706e61bdc0cebe0b7075e5dd56，W rc3/g0-002 精确 C，限定路径干净。
+读旧测试前预注册：已知 BRIEF 迟到假设。模拟写受理后两次旧 P，第二次取值后实际 V；按 manager 281–284、228 调 activate、restore、重建 restore。预计 requested 在旧读下被删，两次成功但 V 遗留；取写入、返回轨迹、实际 UID 和可解码同事务 JSON 验证，未决须留证且不报成功，已恢复可清账。两份独立目标；同步、第三方、preparing、P 缺失重现、手选 V 各一对照，第三方不可抢回。不能证明真实时序或 R-13。
+用户已确认无其他重载并批准 LOAD-2 B。
