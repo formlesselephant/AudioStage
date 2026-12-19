@@ -45,6 +45,12 @@ Hall 每个版本八段等权，dB。S/M 是 250–6000 Hz 双耳输出的差/�
 
 **建议**：保留 Off 与 50% 作为锚点，优先加入 25% 试验，因为它将 Hall 50% 的频谱变化约减半，不新增分频或按需调参。若需要下一步试听，只先用一个已熟悉的 Hall 片段比较 Off / 25% / 50%，允许并列；不急于多轮。现行 Focus ABC 仍是 Off / 50% / Current，尚未授权更改试听或生产版本。
 
+## Beta 1.4 · 后续授权与交付
+
+用户随后批准升级独立工具。`edf4100` [Focus ABC 0.3](../../../../../Tools/FocusAB/README.md) build 3，Off / 25% / 50% 每次 Prepare 洗牌；Current 只用于计算。不同幅度正交输入三组控制红测 25% 的右左比旧为 0，新为 9。四首两房间默认选段匹配误差均低于 0.001 dB；独立隔离 `.945 / .117` 矩阵与插值在四首 Hall 最大绝对差 2.70e−6 以下。无硬件播放。
+
+主工作区 `build/candidates/Focus ABC.app`，arm64 ad-hoc，minos 26.0 / SDK 27.2，可执行 SHA-256 `bd69440115fe291f5bf24df2d668fb1deb04f9987dbfada145e34ac785b7cd91`，`FocusABC-0.3-3-arm64.zip` 为 `469ba6e418a36741eab7126dd67344bb8f2fb172eb3981346ef38ed872c9ff46`，`build/backups/FocusABC-0.2-2-before-0.3.zip` 为 `070bbd78821c6a870757517ea945894e93a193e11d8338f2a7abd942ec9c70cc`。两包解压、验签、内容比对通过。无其他活动输出后正常退出 30607，同卷交换，启动 31579；回退只需正常退出工具并用上述备份恢复；不涉及 AudioStage 或用户配置。
+
 ## 复核
 
 `VERIFY=1 bash run.sh <两套隔离预设所在目录> <四个逐一授权的绝对音频路径>`，再 `python3 report.py <首行临时目录>/measurements`。仅用有权使用的同类素材；不同输入数字会变。[脚本](run.sh)固定 `e8c9b2bf558e775de221cd3935cae9ba927ddfe7`，在新临时目录暴露原工具未缩放端点。[测量](Music.swift)用 4096 点 Hann 窗、50% 重叠、跳过首尾各 250 ms、双实信号复 FFT；已用两档正交合成信号校验相位方向、功率比及相关度。四首 Hall 45 s 的对照检查三组浮点样本逐一等于原工具。只打印编号与数值。
