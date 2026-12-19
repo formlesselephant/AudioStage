@@ -1,5 +1,17 @@
 import AudioToolbox
 
+/// Only the control plane can touch an AU's transient state. The render callback
+/// owns its pre-captured block, never this interface or a parameter snapshot.
+protocol AUTransientOwner: AnyObject {
+    @MainActor func resetRenderHistory()
+}
+
+extension AUAudioUnit: AUTransientOwner {
+    @MainActor func resetRenderHistory() {
+        if renderResourcesAllocated { reset() }
+    }
+}
+
 /// Single IOProc reader. Keep only the last pair, never replay a buffer or substitute
 /// the uncalibrated input when the selected AU fails. No AU calls or allocation here.
 struct AUOutputSafety {

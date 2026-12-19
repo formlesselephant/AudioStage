@@ -324,11 +324,12 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
     private var partitionEpoch: UInt64 = 0
 
-    /// A queued or incomplete partition cannot span a gap in input time.
+    /// A gap invalidates the whole history, even at an exact FFT boundary.
+    /// An empty FIFO says nothing about delayed energy in FDL, filters or LFE.
     func enterPartitionEpoch(_ epoch: UInt64) {
         guard partitionEpoch != epoch else { return }
         partitionEpoch = epoch
-        if schedulingDelay != 0 || fifoInCount != 0 || fifoOutAvailable != 0 { resetState() }
+        resetState()
     }
 
     func resetState() {
@@ -338,14 +339,15 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         fifoSpeakerMask = 0
         for k in 0..<Self.speakerCount {
             fdlDecayCountdown[k] = 0
-            fifoIn[k].update(repeating: 0, count: blockSize)
         }
         fifoInCount = 0
         fifoOutRead = 0
         fifoOutAvailable = schedulingDelay
         previewedFrames = 0
-        fifoOutL.update(repeating: 0, count: blockSize * 2)
-        fifoOutR.update(repeating: 0, count: blockSize * 2)
+        // All inactive input slices are explicitly written, so only the declared
+        // startup prefix can be read before being overwritten.
+        fifoOutL.update(repeating: 0, count: schedulingDelay)
+        fifoOutR.update(repeating: 0, count: schedulingDelay)
 
         bassCrossL.reset()
         bassCrossR.reset()

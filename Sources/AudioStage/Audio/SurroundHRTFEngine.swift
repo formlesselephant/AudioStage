@@ -121,6 +121,8 @@ final class SurroundHRTFEngine: @unchecked Sendable {
 
     let maxFrames: Int
     private var audioUnit: AudioUnit?
+    private var dspRate = 48_000.0
+    private var mixerReady = true
 
     private let bus0: UnsafeMutablePointer<Float>
     private let bus1: UnsafeMutablePointer<Float>
@@ -209,15 +211,13 @@ final class SurroundHRTFEngine: @unchecked Sendable {
         configureDSP(sampleRate: sampleRate)
     }
 
-    /// Resets transient filter/delay states cleanly while IOProc is stopped.
+    /// Control plane only, while stopped or with the Wet chain parked.
+    /// Reset the host delay lines and decorrelators too, not just the mixer.
     func resetState() {
-        currentSideGain = 0.0
-        currentRearGain = 0.0
-        currentMasterWet = 0.0
-        sampleTimeCounter = 0.0
+        configureDSP(sampleRate: dspRate)
         lastBusRMS = (0, 0, 0, 0)
         if let au = audioUnit {
-            _ = AudioUnitReset(au, kAudioUnitScope_Global, 0)
+            mixerReady = AudioUnitReset(au, kAudioUnitScope_Global, 0) == noErr
         }
     }
 
@@ -236,7 +236,7 @@ final class SurroundHRTFEngine: @unchecked Sendable {
         destRight: UnsafeMutablePointer<Float>,
         measureBuses: Bool = false
     ) -> Bool {
-        guard let au = audioUnit, frames > 0 else { return true }
+        guard mixerReady, let au = audioUnit, frames > 0 else { return true }
 
         let targetMaster: Float = targetActive ? 1.0 : 0.0
         if !targetActive && currentMasterWet <= 1e-4 {
@@ -376,6 +376,8 @@ final class SurroundHRTFEngine: @unchecked Sendable {
 
     private func configureDSP(sampleRate: Double) {
         let sr = max(8_000.0, sampleRate)
+        dspRate = sr
+        mixerReady = true
         gainSmoothCoeff = 1.0 - Float(exp(-1.0 / (Self.gainSmoothTauSeconds * sr)))
         masterSmoothCoeff = 1.0 - Float(exp(-1.0 / (Self.masterSmoothTauSeconds * sr)))
 

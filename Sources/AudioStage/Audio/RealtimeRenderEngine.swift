@@ -122,6 +122,29 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Lock-free RT-safe notifiers fired on `DispatchQueue.main`.
     private let events = RenderEvents()
+
+    // Single producer (admitted IOProc), single consumer (MainActor). The event is
+    // only a wakeup. While ownership is transferred, RT can render Dry but cannot
+    // touch the AU or either spatial mixer, even on an immediate reversal.
+    private let wetResetPending = Atomic<Bool>(false)
+    private var hasAUOwner = false
+    private var resetAttachedAU = false
+    @MainActor private var servicingReset = false
+
+    @MainActor func installWetResetHandler() {
+        events.listen(.wetReset) { [weak self] in self?.finishParkedReset() }
+    }
+
+    @MainActor func finishParkedReset() {
+        guard wetResetPending.load(ordering: .acquiring), !servicingReset else { return }
+        servicingReset = true
+        surround.current?.resetState()
+        discrete71Engine?.resetState()
+        if resetAttachedAU { auOwner?.resetRenderHistory() }
+        servicingReset = false
+        wetResetPending.store(false, ordering: .releasing)
+    }
+
     // Only control code may replace this while closed and drained. Direct offline calls
     // without HAL registration use the single stereo fixture layout.
     private var tapLayout = TapInputLayout(aggregate: [2], physical: [], channels: 2, planar: false)!
@@ -258,7 +281,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Pre-captured AU renderBlock. Only mutated while the Core Audio IOProc is stopped or render-suspended.
     private var auRenderBlock: AURenderBlock?
     // Retain the actual instance, not just its block, even on invalidation or failed HAL teardown.
-    private var auOwner: AUAudioUnit?
+    private var auOwner: (any AUTransientOwner)?
     var hasAURenderBlock: Bool { auRenderBlock != nil }
 
     /// Pre-created pull-input closure so invoking AURenderBlock allocates nothing on the RT thread.
@@ -752,11 +775,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     /// Must only be called while the Core Audio IOProc is stopped or render-suspended.
-    func setAURenderBlock(_ renderBlock: AURenderBlock?, owner: AUAudioUnit? = nil) {
+    func setAURenderBlock(_ renderBlock: AURenderBlock?, owner: (any AUTransientOwner)? = nil) {
         auSafety.reset(rate: currentSampleRate)
         auFault.store(false, ordering: .releasing)
         auRenderBlock = renderBlock
+        // A late event belongs to the instance, not to a newly captured block.
+        // Preserve the obligation on reattachment, never transfer it to a new AU.
+        if renderBlock == nil || auOwner !== owner { resetAttachedAU = false }
         auOwner = renderBlock == nil ? nil : owner
+        hasAUOwner = auOwner != nil
         sampleTimeCounter = 0
         wetProgress = bypassedFlag.load(ordering: .relaxed) ? 0.0 : 1.0
         crossfeedLPState = 0.0
@@ -937,7 +964,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return noErr
         }
 
-        let targetWet: Float = bypassedFlag.load(ordering: .relaxed) ? 0.0 : 1.0
+        let resetting = wetResetPending.load(ordering: .acquiring)
+        if resetting { wetProgress = 0 }
+        let targetWet: Float = resetting || bypassedFlag.load(ordering: .acquiring) ? 0.0 : 1.0
         let modeRaw = spatialModeRaw.load(ordering: .acquiring)
         let targetNearfield: Float = (modeRaw != 0) ? 1.0 : 0.0
         let needsProcessedChain = (targetWet > 0.0 || wetProgress > 0.0)
@@ -1291,6 +1320,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 // Parked chains also discard pending partitions on their next use.
                 partitionEpoch &+= 1
                 renderedSinceDry = false
+                if !isDiscreteAtmos { peakLimiter.reset() }
+                if hasAUOwner || discrete71Engine != nil || surround.active.load(ordering: .acquiring) != 0 {
+                    resetAttachedAU = hasAUOwner
+                    wetResetPending.store(true, ordering: .releasing)
+                    events.post(.wetReset)
+                }
             }
             resumePriming = graphDelay
             // A future render failure must never fade out a pre-Bypass sample.
@@ -1310,8 +1345,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 }
                 renderedLeft = UnsafePointer(outLeft)
                 renderedRight = UnsafePointer(outRight)
-            } else {
-                peakLimiter.reset()
             }
             if modeRaw != 2 && modeRaw != 3 {
                 surroundFadedOutFlag.store(true, ordering: .releasing)

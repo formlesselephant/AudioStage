@@ -48,6 +48,7 @@ final class AudioPipelineCoordinator {
         self.renderEngine = renderEngine
         self.hardware = hardware
         renderEngine.gate.close()
+        renderEngine.installWetResetHandler()
     }
 
     var isBypassed: Bool {
@@ -159,6 +160,8 @@ final class AudioPipelineCoordinator {
             state = .error(currentOutputDevice, error.localizedDescription)
             return false
         }
+        // Settle a posted reset against its original owners before advancing session.
+        renderEngine.finishParkedReset()
         renderEngine.gate.advanceSession()
         renderEngine.cancelPendingCrossfadesWhileStopped()
         if !preserveTap {

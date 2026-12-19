@@ -35,6 +35,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
 
     let maxFrames: Int
     private var audioUnit: AudioUnit?
+    private var mixerReady = true
     private var sampleRate: Double
 
     private let busLs: UnsafeMutablePointer<Float>
@@ -126,9 +127,10 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
             throw CoreAudioError.osStatus(initStatus, "Discrete714 AudioUnitInitialize")
         }
         applySpatialParameters(to: unit)
+        mixerReady = true
     }
 
-    /// Resets filter and mixer state (must be called while IOProc is stopped).
+    /// Control plane only, while stopped or with the Wet chain parked.
     func resetState() {
         bs2bLPState = 0.0
         lfeZ1 = 0.0
@@ -136,7 +138,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         lastFilteredLFERMS = 0.0
         sampleTimeCounter = 0.0
         if let unit = audioUnit {
-            _ = AudioUnitReset(unit, kAudioUnitScope_Global, 0)
+            mixerReady = AudioUnitReset(unit, kAudioUnitScope_Global, 0) == noErr
         }
     }
 
@@ -217,7 +219,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         lfeZ2 = (abs(z2) >= 1e-20) ? z2 : 0.0
 
         var hrtfValid = false
-        if let unit = audioUnit {
+        if mixerReady, let unit = audioUnit {
             let byteSize = UInt32(count * MemoryLayout<Float>.size)
             outputABL.unsafeMutablePointer.pointee.mNumberBuffers = 2
             outputABL[0] = AudioBuffer(
