@@ -31,7 +31,7 @@
 | App | AudioStageApp 管单实例和退出；AppController 编排偏好、路由、恢复、异步操作。Apple Music 日志只是提示，不是硬件真值 |
 | Audio 控制面 | AudioPipelineCoordinator 协调启停与切换，PipelineHardware 隔离 HAL；Tap、Aggregate、虚拟接收器、设备监听与变频各自管理句柄和状态 |
 | Audio 实时面 | RealtimeRenderEngine 执行 IOProc；RC1 RenderGate 控制会话与单读者准入，RenderSlot 保活并延迟退役，RenderEvents 合并事件 |
-| Layer 1 | BRIRLibrary 加载、内存中置校准；MIMOConvolverEngine 使用 Accelerate UPOLS、双耳共享输入频谱、独立链历史和 DC/Nyquist 特殊处理；另有内置 HRTF 与 BS2B。当前 Center Focus 5:3、Surround 恒功率 |
+| Layer 1 | BRIRLibrary 加载、内存中置校准；MIMOConvolverEngine 使用 Accelerate UPOLS、双耳共享输入频谱、独立链历史和 DC/Nyquist 特殊处理；另有内置 HRTF 与 BS2B。Beta 1.5 起 Center Focus 无偏好默认 Off，开启为旧矩阵的 25% 插值，Surround 恒功率 |
 | Layer 2 | AUPluginManager 管空间化后 AU；AUStateStore 按物理 UID 和插件 ID 隔离 fullState。编辑窗口缓存不代表允许提前卸载 DSP |
 | Stage 3 | 标称 2 ms 前瞻、立体声联动、−1 dBFS Sample Peak 限制器及 Auto Clip Guard；Signal Monitor 目标 30 Hz。不是 True Peak 保证，Atmos Dry 混合与实际延迟仍待验收 |
 | UI 与持久化 | StatusBarController、PluginWindowController、SignalMonitorWindowController、PreferencesStore；状态与渲染解耦，空闲功耗必须实测 |
