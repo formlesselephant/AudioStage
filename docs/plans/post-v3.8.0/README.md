@@ -104,6 +104,7 @@
 | Alpha 4.1 · 用户授权生产实施 | [S4.1 自适应分区、LFE 与并行支路对齐](alpha41-checklist.md) `62036ff` / `245731f`，三套各 108/108，整分区向量与 Alpha 3.1 一致 | 安装 390.0.4，启动 PID 27442，内建耳机与 BlackHole 均 96/512；未主动播放，不等于所有回调已实测 | 等用户日常体验；整分区无积压时的旁路历史、AU 等留后续，不自动启动 Alpha 4.2 或发布 |
 | Alpha 4.1 · 日常验收通过 | 用户反馈「没有问题」，保留 390.0.4 日常使用 | 不扩大为逐设备或旁路历史专项通过 | 下一步建议 Alpha 4.2：先复现整分区旧尾音，验证旁路历史失效及效果器边界；等授权，不发布 |
 | Alpha 4.2 · 用户授权实施 | [旁路历史、空间 mixer 与 AU 恢复](alpha42-checklist.md) `99422ee`，三套各 118/118，常规 PCM 一致，候选 390.0.5 与实际安装备份已验 | 反复读到其他活动输出 1，未替换或退出 Alpha 4.1；Apple AUDelay 测试不代表 ZL EQ 已验 | 等用户暂停或允许本次短暂中断，复核后安装启动；不自动推进 Alpha 4.3 或发布 |
+| Alpha 4.2 · 安装启动 | 其他活动输出复查为 0；Alpha 4.1 PID 27442 正常退出，默认恢复内建耳机，旧记录清除；同卷交换后 `/Applications/AudioStage.app` 3.9.0 / 390.0.5，唯一 PID 28691，短时存活、签名、摘要及内容与[候选](alpha42-checklist.md)一致 | 默认 BlackHole 16ch 和系统耳机均 96 kHz，恢复记录 engaged；未主动放音，实际 ZL EQ 和听感待验 | 等用户日常体验，不自动推进 Alpha 4.3 或发布 |
 
 RC1 交付记录：应用源码 `5e14e1f`，Release arm64、本机 ad-hoc，包摘要见验收单。安装可执行文件 SHA-256 `d16cc146c48835043b62befdb7db397abecd66cd5efa4baf69f56156cfa6e7c9`。旧版备份 `build/backups/AudioStage-v3.8.0-before-381rc1.zip`，SHA-256 `b25d056b7614d8a3e5de7ee8d6fe440134e9b26638d2696ea729af0e440c3d9f`，解包验签与内容比对通过。已清理核实相同的旧 build 应用副本，未删除发布压缩包。
 
