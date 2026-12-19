@@ -42,7 +42,7 @@ private func node(_ feed: Feed,_ format: AVAudioFormat) -> AVAudioSourceNode {
         edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         edit.addItem(withTitle:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
         NSApp.mainMenu=menu
-        window.title="Focus ABC — Stereo · Nearfield · Medium"
+        window.title="Focus ABC 0.3 — Stereo · Nearfield · Medium"
         window.delegate=self; window.isReleasedWhenClosed=false
         for b in [choose,build,play,reveal,ready] { b.target=self }
         select.target=self; select.selectedSegment=0; for i in 0..<3 { select.setWidth(82,forSegment:i) }

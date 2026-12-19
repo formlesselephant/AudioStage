@@ -3,7 +3,7 @@ import Synchronization
 
 typealias Stereo = SIMD2<Float>
 enum Focus: String, CaseIterable, Sendable {
-    case current = "Current", half = "50%", off = "Off"
+    case quarter = "25%", half = "50%", off = "Off"
 }
 struct Trial: Sendable {
     let a,b,c: [Stereo]
@@ -49,8 +49,9 @@ func level(_ samples: [Stereo],_ rate: Int) -> Double {
 func match(_ on: [Stereo],_ off: [Stereo],_ rate: Int,_ order: [Focus]) throws -> Trial {
     guard !on.isEmpty,on.count == off.count,order.count == 3,Set(order).count == 3 else { throw ABError.signal }
     // Interpolate the untrimmed endpoints, never the already level-matched versions.
+    let quarter = zip(on,off).map { $0*0.25 + $1*0.75 }
     let half = zip(on,off).map { ($0+$1)*0.5 }
-    let signals: [Focus:[Stereo]] = [.current:on,.half:half,.off:off]
+    let signals: [Focus:[Stereo]] = [.quarter:quarter,.half:half,.off:off]
     let levels = signals.mapValues { level($0,rate) }
     guard levels.values.allSatisfy({ $0.isFinite && $0 > -80 }) else { throw ABError.signal }
     let target = min(-23,levels.values.min()!)

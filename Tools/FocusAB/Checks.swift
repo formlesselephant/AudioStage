@@ -5,8 +5,10 @@ private func permutations() throws {
     let on = [Stereo](repeating:Stereo(0.1,0),count:48000)
     let off = [Stereo](repeating:Stereo(0,0.3),count:48000)
     let base = try match(on,off,48000,Focus.allCases)
-    precondition(base.a[0].y==0 && base.c[0].x==0 && abs(base.b[0].y/base.b[0].x-3)<1e-5)
-    let ref: [Focus:[Stereo]] = [.current:base.a,.half:base.b,.off:base.c]
+    // Distinct input levels catch both a mislabeled Current and mixing after normalization.
+    precondition(base.reveal == "A = 25%   ·   B = 50%   ·   C = Off")
+    precondition(abs(base.a[0].y/base.a[0].x-9)<1e-5 && base.c[0].x==0 && abs(base.b[0].y/base.b[0].x-3)<1e-5)
+    let ref: [Focus:[Stereo]] = [.quarter:base.a,.half:base.b,.off:base.c]
     var seen = Set<String>()
     for a in Focus.allCases { for b in Focus.allCases where a != b {
         let c = Focus.allCases.first{$0 != a && $0 != b}!
@@ -31,7 +33,11 @@ private func permutations() throws {
     }
     var spikes = [Stereo](repeating:.zero,count:48000); spikes[500] = Stereo(4,-4)
     let limited = try match(spikes,off,48000,Focus.allCases)
-    precondition(abs(limited.a[500].x)<=0.50001 && abs(level(limited.a,48000)-level(limited.c,48000))<0.001)
+    for signal in [limited.a,limited.b,limited.c] {
+        precondition(signal.allSatisfy { max(abs($0.x),abs($0.y))<=0.50001 })
+        precondition(abs(level(signal,48000)-level(limited.c,48000))<0.001)
+    }
+    do { _ = try match(on,off,48000,[.quarter,.quarter,.off]); fatalError() } catch ABError.signal {}
 }
 func check(_ dir: URL) throws {
     try permutations()
@@ -51,7 +57,7 @@ func check(_ dir: URL) throws {
         settings[AVLinearPCMIsNonInterleaved] = false
         do { let file = try AVAudioFile(forWriting:url,settings:settings); try file.write(from:b) }
         let q = try prepare(url,dir,"Cinema - ASH Hall.wav",1,Focus.allCases)
-        let flip = try prepare(url,dir,"Cinema - ASH Hall.wav",1,[.half,.current,.off])
+        let flip = try prepare(url,dir,"Cinema - ASH Hall.wav",1,[.half,.quarter,.off])
         precondition(q.a == flip.b && q.b == flip.a && q.c == flip.c && q.a != q.b && q.b != q.c && q.a.count == 3*sr)
         let levels = [q.a,q.b,q.c].map{level($0,sr)}
         let delta = levels.max()!-levels.min()!
