@@ -4,6 +4,13 @@ English | [简体中文](#文档总导航)
 
 The published guides describe `v3.8.0`. Development plans, candidate observations and engineering decisions below are not release announcements. Contributors: start with the [role-specific entry point](../AGENTS.md).
 
+| Reader | Start here |
+|---|---|
+| Listener | [English guide](guides/COMPLETE_USER_GUIDE.md) · [中文指南](guides/COMPLETE_USER_GUIDE_CN.md) — released v3.8.0 |
+| Maintainer | [Design and evidence index](plans/README.md) · [Product decisions](plans/post-v3.8.0/decisions.md) · [Evidence gaps](plans/post-v3.8.0/risks.md) |
+| Project lead | [Control desk](management/CONTROL.md) for dispatch, recovery and holds |
+| Assigned worker | [Role-specific instructions](../AGENTS.md) first. Independent reviewers should not follow the history links below. |
+
 ## Documentation Map
 
 ### User Guides (`guides/`)
@@ -35,7 +42,7 @@ The published guides describe `v3.8.0`. Development plans, candidate observation
 ### Design Plans (`plans/`)
 | Document | Scope |
 | :--- | :--- |
-| [Post-v3.8.0 roadmap & handoff](plans/post-v3.8.0/README.md) | Proposed v3.8.1–v3.10.0 phases, validation, open listening and UI studies, and deferred work. Not implementation approval. |
+| [Post-v3.8.0 roadmap & handoff](plans/post-v3.8.0/README.md) | Milestones, architecture decisions and historical progress. See the [evidence index](plans/README.md) for the applicable version. |
 | [PLAN_V3_8.md](plans/PLAN_V3_8.md) | v3.8.0 lookahead peak limiter, Auto Clip Guard, load-time Center 0° symmetrization, and 5:3 Center Focus upgrade |
 | [PLAN_V3_6.md](plans/PLAN_V3_6.md) | v3.6 gain staging, Signal Monitor, and per-device profiles |
 | [PLAN_ATMOS_SILENCE.md](plans/PLAN_ATMOS_SILENCE.md) | Atmos silence/auto-switching diagnostics and resolution |
@@ -44,7 +51,8 @@ The published guides describe `v3.8.0`. Development plans, candidate observation
 
 正式版使用指南描述 v3.8.0；开发计划和候选观察不代表已发布功能。新会话先按 [AGENTS](../AGENTS.md) 选择阅读范围。
 
-[协作适配与文档重构计划](management/DOCUMENTATION_PLAN.md) · [主会话控制台与委托入口](management/CONTROL.md) · [通用协作 SOP 与模板](standards/ai-sop/README.md) · [主会话汇合协议](plans/post-v3.8.0/review.md)
+- **主会话接手**：[控制台与任务索引](management/CONTROL.md) → [路线图最后一条](plans/post-v3.8.0/README.md)核对阶段许可 → [汇合与验收](plans/post-v3.8.0/review.md)。[文档适配与演练](management/DOCUMENTATION_PLAN.md)记录本次改造。
+- **受托执行者**：只按 [AGENTS](../AGENTS.md) 进入本人任务，按需选用[本项目的协作模板](standards/ai-sop/README.md)。独立审查者不从本页继续读历史结论。
 
 - **新手初次上手**：直接阅读 [全流程使用与调校教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md)（或 [English Complete Guide](guides/COMPLETE_USER_GUIDE.md)）。
 - **想为自己的耳机制作精准校准 EQ**：阅读 [耳机校准 EQ AI 制作指南](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md)，有参考耳机时可配合 [Headphone A/B Matcher 使用指南](guides/HEADPHONE_AB_MATCHER_GUIDE.md) 进行双机同步实耳微调。

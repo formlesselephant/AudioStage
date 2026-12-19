@@ -12,6 +12,7 @@
 
 - 不用理想浮点模型代替真实硬件行为。区分用户意图、软件请求值和设备实际回读；模拟验证不能替代真机证据。
 - 不让优化本身成为新的复杂性和可靠性负担。先测常用场景的收益，再评估新增状态、边界条件和维护成本。收益不明确时优先保留简单路径。
+- 协作也遵守这条约束：能从已有记录核实职责、权限、交付和恢复路径就停止加流程。没有真实、反复出现的摩擦，不增加并行角色、重复状态表、自动轮询或调度服务。
 - 不为降低工作量牺牲底层正确性。可以缩小专项优化范围，但不能放弃缓冲区边界、资源生命周期和输出保护。优先级用于比较合格方案，不是允许跳过安全检查。
 
 ## 产品和安全边界
@@ -33,7 +34,7 @@
 | Audio 实时面 | RealtimeRenderEngine 执行 IOProc；RenderGate 控制会话与单读者准入，RenderSlot 保活并延迟退役，RenderEvents 合并事件 |
 | Layer 1 | BRIRLibrary 加载、内存中置校准；MIMOConvolverEngine 使用 Accelerate UPOLS、双耳共享输入频谱、独立链历史和 DC/Nyquist 特殊处理；另有内置 HRTF 与 BS2B。Beta 1.5 起 Center Focus 无偏好默认 Off，开启为旧矩阵的 25% 插值，Surround 恒功率 |
 | Layer 2 | AUPluginManager 管空间化后 AU；AUStateStore 按物理 UID 和插件 ID 隔离 fullState。编辑窗口缓存不代表允许提前卸载 DSP |
-| Stage 3 | 标称 2 ms 前瞻、立体声联动、−1 dBFS Sample Peak 限制器及 Auto Clip Guard；Signal Monitor 目标 30 Hz。不是 True Peak 保证。Atmos 在最终混合后保护；算法与房间、插件、硬件延迟分列，不宣称实测端到端 |
+| Stage 3 | 标称 2 ms 前瞻、立体声联动、−1 dBFS Sample Peak 限制器及 Auto Clip Guard；Signal Monitor 现行基线 30 Hz，非最终规格。不是 True Peak 保证。Atmos 在最终混合后保护；算法与房间、插件、硬件延迟分列，不宣称实测端到端 |
 | UI 与持久化 | StatusBarController、PluginWindowController、SignalMonitorWindowController、PreferencesStore；状态与渲染解耦，空闲功耗必须实测 |
 
 ## 不可破坏的工程原则
