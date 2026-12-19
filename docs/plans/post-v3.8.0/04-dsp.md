@@ -51,7 +51,7 @@
 
 ## S4.5 原规划 6.4、6.5 · P1-05 / P1-06 / P1-11
 
-- **Center Focus 与 Surround：待研究、未最终确认**。`Audio/MIMOConvolverEngine.swift:350–444`；`Tests/AudioStageTests/AudioStageTests.swift:493–555`。5:3 参数测试不等于最终响度测试；有效扬声器不等于格式位存在。先按 [A1](research/audio.md) 验证，再决定保持还是调整。
+- **Center Focus：用户已确认，待生产落地**。依据 [Beta 1.4](research/beta13/README.md)，结束专项盲听。无偏好默认 Off，已有显式开关与设备档案按原值恢复，不强制关闭。开启统一为 Off 到旧 5:3 的 25% 插值：前置 Mid 0.945、中置 0.117，保留 √2、200 Hz 分频、原平滑、Surround 与 Atmos 离散中置；不增加滑块、逐房间或按曲调节。用旧版渲染端点核验新矩阵，Off 路径做一致性对照，勿将 25% 解释为音量。独立 Focus ABC 0.3 依赖旧版 On 端点，复现应固定 `edf4100` 源码，避免新矩阵再次插值。Surround 缺失 IR 研究仍按 [A1](research/audio.md) 独立进行。
 - `Audio/LookaheadPeakLimiter.swift:79–88,119–226`；`Audio/RealtimeRenderEngine.swift:645–646`。当前是采样峰值而非 True Peak，窗口 n 与实际延迟 n−1 分开报告。现有双精度释放与联动为基线，不能以 ISP 为由直接改曲线，见 A5、U2。
 
 ## S4.0 · 合成信号研究记录
