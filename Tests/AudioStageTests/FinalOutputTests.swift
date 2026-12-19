@@ -29,7 +29,9 @@ import Testing
             for i in 0..<n { for c in 0..<channels { input[i*channels+c] = c < active ? x : 0 } }
         }
         var samples: UnsafeBufferPointer<Float> { .init(start: output, count: n*2) }
-        func run(_ blocks: Int = 1) {
+        func run(_ blocks: Int = 1, frames: Int? = nil) {
+            let n = frames ?? self.n
+            precondition((1...self.n).contains(n))
             var ts = AudioTimeStamp()
             var a = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: UInt32(channels), mDataByteSize: UInt32(n*channels*4), mData: input))
             var b = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(n*8), mData: output))
@@ -49,6 +51,73 @@ import Testing
                 for x in r.samples { peak = max(peak, abs(x)); bad = bad || !x.isFinite }
             }
             #expect(!bad && peak > 0.8 && peak <= 0.891252)
+        }
+    }
+
+    // Test-only, serial render owner. Its 73-frame delay is not reported to the host.
+    private final class DelayUnit {
+        private var ring = [Float](repeating: 0, count: 146)
+        private var cursor = 0
+        func block() -> AURenderBlock {
+            { [self] flags, time, count, bus, output, pull in
+                guard let pull, pull(flags, time, count, bus, output) == noErr else { return -50 }
+                let planes = UnsafeMutableAudioBufferListPointer(output)
+                for i in 0..<Int(count) {
+                    for plane in planes {
+                        let samples = plane.mData!.assumingMemoryBound(to: Float.self)
+                        swap(&ring[cursor], &samples[i])
+                        cursor = (cursor + 1) % ring.count
+                    }
+                }
+                return noErr
+            }
+        }
+    }
+
+    @Test(arguments: [48000, 96000, 192000])
+    func tapToOutputImpulseBudget(_ rate: Int) throws {
+        let partition = rate == 48000 ? 256 : 512
+        let lookahead = rate / 500 - 1
+        for (fixed, schedule) in [(Optional(partition), 0), (300, partition - 4), (nil, partition - 1)] {
+            let sizes = fixed.map { [$0] } ?? [128, 300, 512, 192, 480]
+            for atmos in [false, true] {
+                for (bypass, room, plugin) in [(false,false,false), (false,true,false), (false,true,true), (true,true,true)] {
+                    let r = try Rig(rate, channels: atmos ? 16 : 2, dry: bypass, frames: 512)
+                    r.rt.gate.close()
+                    r.rt.isAtmosTrackHintActive = atmos
+                    if room {
+                        let ir = try offlineImpulse(rate: Double(rate), delay: 137)
+                        if atmos { r.rt.setAtmosBRIREngine(ir) } else { r.rt.setMusicBRIREngine(ir) }
+                        r.rt.spatialMode = .nearfield
+                    } else if atmos {
+                        r.rt.setAtmosBRIREngine(nil)
+                    }
+                    if plugin { r.rt.setAURenderBlock(DelayUnit().block()) }
+                    r.rt.configureSchedule(fixedFrames: fixed)
+                    r.rt.gate.open()
+                    for i in 0..<100 { r.run(frames: sizes[i % sizes.count]) }
+                    let base = room ? schedule : 0
+                    let expected = bypass ? (atmos ? base + lookahead : 0) :
+                        base + (room ? 137 : 0) + (plugin ? 73 : 0) + lookahead
+                    let label = "rate=\(rate) sizes=\(sizes) atmos=\(atmos) room=\(room) AU=\(plugin) dry=\(bypass)"
+                    r.input[0] = 0.25; r.input[1] = -0.125
+                    var peaks = [Int](), offset = 0, error: Float = 0
+                    for i in 0..<12 {
+                        let n = sizes[i % sizes.count]
+                        r.run(frames: n); r.input[0] = 0; r.input[1] = 0
+                        for j in 0..<n {
+                            let l = r.output[2*j], right = r.output[2*j+1]
+                            if !l.isFinite || !right.isFinite { error = .infinity }
+                            if abs(l) > 0.01 { peaks.append(offset+j) }
+                            let v: Float = offset+j == expected ? 0.25 : 0
+                            error = max(error, abs(l-v), abs(right+v/2))
+                        }
+                        offset += n
+                    }
+                    #expect(peaks == [expected], "\(label)")
+                    #expect(error < 1e-5 && !r.rt.hasAUOutputFault, "\(label)")
+                }
+            }
         }
     }
 
