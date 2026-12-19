@@ -14,7 +14,13 @@ done < docs/plans/post-v3.8.0/research/beta1/fixtures.sha256
 manifest="$PWD/docs/plans/post-v3.8.0/research/beta1/fixtures.sha256"
 (cd "$contents/Resources/Rooms" && shasum -a 256 -c "$manifest")
 flags=(-O -whole-module-optimization -swift-version 6 -target arm64-apple-macosx26.0 -sdk "$(xcrun --show-sdk-path)" -parse-as-library -module-name AudioStage)
-sources=($(find Sources -name '*.swift' ! -name AudioStageApp.swift) Tools/FocusAB/Render.swift)
+# This historical comparison interpolates from the original full-strength On endpoint.
+# Building against Beta 1.5's 25% matrix would silently apply the reduction twice.
+git archive edf410020e40f9076937ada96427f5df462e48f6 Sources | tar -x -C "$out"
+sources=(Tools/FocusAB/Render.swift)
+for file in "$out"/Sources/AudioStage/*/*.swift; do
+    if [[ ${file##*/} != AudioStageApp.swift ]]; then sources+=("$file"); fi
+done
 printf '%s\n' 'import Foundation' '@main struct Test {static func main() throws { try check(URL(fileURLWithPath:CommandLine.arguments[1])) }}' > "$out/Entry.swift"
 for mode in normal address; do
     extra=(-O); if [[ $mode == address ]]; then extra=(-sanitize=address); fi
