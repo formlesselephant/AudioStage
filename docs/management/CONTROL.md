@@ -2,7 +2,7 @@
 
 **唯一调度者：AS-LEAD-01，用户指定的长期规划与审核会话。** 当前没有受托 INT。调度是用户唤起后的人工核对，不是后台监视。其他会话不得自行接管、修改本页或代表用户授权。
 
-- 开发根目录 `/Users/elephant/Developer/experiments/AudioStage-v3.9-dev`，分支 `development/v3.9.0`。相邻 `AudioStage` 为旧回退工作区，不在那里执行本批任务。
+- 开发根目录 `~/Developer/experiments/.worktrees/AudioStage/development/v3.9-dev`，分支 `development/v3.9.0`。`~/Developer/experiments/AudioStage` 仅为旧回退工作区。按[工作树管理与归档](WORKTREES.md)定位，禁止按历史相邻路径派工。G0 至 G0D 旧委托全部关闭，以下旧指令只留作记录。
 - [里程碑与用户授权末条](../plans/post-v3.8.0/README.md) · [用户决策与 D1–D8](../plans/post-v3.8.0/decisions.md) · [风险与覆盖](../plans/post-v3.8.0/risks.md) · [RC 2 交付记录](../plans/post-v3.8.0/research/rc2/README.md) · [Phase 0](../plans/post-v3.8.0/phase0.md)。架构约束沿用路线图 ADR-01–12，不另建副本。
 - [工程](../standards/ENGINEERING_SOP.md) · [交付](../standards/RELEASE_SOP.md) · [通用 SOP](../standards/ai-sop/README.md) · [主会话审核流程](../plans/post-v3.8.0/review.md) · [任务共同条款](../tasks/AUDIT_RULES.md)。
 - **AUD 已归档，[VAL-001 r1](../tasks/AS-039-VAL-001/r1/REVIEW.md) 已验收归档**：[八项审核与 D1 汇合](../plans/post-v3.8.0/rc2-review.md) · [DOC-3 交接复盘](DOCUMENTATION_PLAN.md) · [证据索引](../plans/README.md)。AUD 001–008 的 r1 均 Accepted，已归档，不重启。007 原稿留在原工作树，不暂存；复核见[双摘要](../tasks/AS-039-AUD-007/r1/REVIEW.md)。RC 2 仍阻塞，未授权修复或发布。

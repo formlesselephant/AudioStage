@@ -2,6 +2,10 @@
 
 先核对当前用户要求、角色、工作区和授权。中文简洁回复，应用纯英文。引用文件用可点击绝对 file 链接。图用 Mermaid，优先 flowchart LR，节点单行双引号，无括号和 HTML。
 
+## 工作区入口
+
+开发线 `development/v3.9.0` 现位于 `~/Developer/experiments/.worktrees/AudioStage/development/v3.9-dev`。见[工作树管理与归档](docs/management/WORKTREES.md)。G0 至 G0D 均关闭，下方对应分流仅供历史核对，旧路径、任务与窗口不得复用。
+
 ## 按角色分流
 
 - **AS-039 G0D · DEV-017 至 020、VAL-017 至 018**：只从开发树读 [G0D 当批合同](docs/tasks/RC3_G0D_RULES.md)、本人 BRIEF、路线图末行及规定规范。按本条分流，不适用下列旧批次。DEV-017/018/019 仅在独立 W 点名文件做等价测试注入，不修复业务；020 仅草案。VAL 只写本人新验证文件，先独立预注册。D 仅本人交接。不得访问其他任务、控制台、历史结论、用户配置和实际安装。
