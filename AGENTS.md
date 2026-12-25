@@ -19,6 +19,10 @@
 
 历史核对仅按原权限查 [AUD](docs/tasks/AUDIT_RULES.md)、[VAL](docs/tasks/VALIDATION_RULES.md)、[G0](docs/tasks/RC3_G0.md)、[G0B](docs/tasks/RC3_G0B.md)、[G0D](docs/tasks/RC3_G0D_RULES.md)、[G0E](docs/tasks/RC3_G0E_RULES.md)及本人补充合同。旧路径、窗口与启动词不复用。
 
+## 个人偏好
+
+用户 2026-12-26 决定本项目采用个人偏好 P3 全部 51 项。主会话在首次相关动作前，以及压缩或换人恢复后，读 `~/.ensemble/preferences/DAILY.md`；涉及具体编号、例外或撤回，或摘要不够判断时，再查同目录 `PREFERENCES.md`。读这两份文件无需另问，只读不改。偏好不授予任何操作权限，本项目更严的规则优先。受托执行者不读偏好。读不到就说明缺口，不凭记忆补。
+
 ## 所有角色的边界
 
 - 严格只读仅在对话交付。规划、文档不隐含开发、实验或安装。缺工具先问。保护用户改动、配置、原始 WAV 和个人素材。不得自行放音、切设备、写音量或扩大数据许可。
