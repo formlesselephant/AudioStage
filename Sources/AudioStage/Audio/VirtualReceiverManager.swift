@@ -9,8 +9,75 @@ struct VirtualReceiverDevice: Sendable, Equatable {
     let outputChannels: Int
 }
 
+@MainActor protocol ReceiverRecovery {
+    func activate(physical: String, virtual: String) throws
+    @discardableResult func restore() -> Bool
+    func relinquish()
+}
+
+extension RouteRecoveryStore: ReceiverRecovery {}
+
+protocol ReceiverListenerIO: AnyObject {
+    @MainActor var monitoredDeviceID: AudioDeviceID { get }
+    @MainActor func attach(to id: AudioDeviceID, deliver: @escaping @MainActor @Sendable (OutputControl) -> Void)
+    @MainActor func removeAll()
+}
+
+@MainActor struct ReceiverDevices {
+    let controls: any OutputControlIO
+    let ids: () -> [AudioDeviceID]
+    let name: (AudioDeviceID) throws -> String
+    let channels: (AudioDeviceID, AudioObjectPropertyScope) -> Int
+    let defaultID: () throws -> AudioDeviceID
+    let output: (AudioDeviceID) throws -> OutputDeviceInfo
+    let rate: (AudioDeviceID) throws -> Double
+    let layout: (AudioDeviceID) throws -> Void
+    let layoutMatches: @MainActor (AudioDeviceID) -> Bool
+
+    static let system = ReceiverDevices(
+        controls: HALOutputControlIO(), ids: CoreAudioHelpers.getAllDeviceIDs,
+        name: CoreAudioHelpers.getDeviceName, channels: CoreAudioHelpers.getChannelCount,
+        defaultID: CoreAudioHelpers.getDefaultOutputDeviceID, output: CoreAudioHelpers.getOutputDeviceInfo,
+        rate: CoreAudioHelpers.getNominalSampleRate, layout: { id in
+            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyPreferredChannelLayout,
+                mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+            var writable = DarwinBoolean(false)
+            guard AudioObjectIsPropertySettable(id, &address, &writable) == noErr, writable.boolValue else {
+                throw CoreAudioError.invalidPropertyData("Virtual layout is not writable")
+            }
+            try CoreAudioHelpers.setAtmos714ChannelLayout(on: id)
+        }, layoutMatches: hasAtmosLayout)
+
+    // The setter only reports OSStatus. Confirm the explicit 12 labels and four unused outputs.
+    private static func hasAtmosLayout(_ id: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyPreferredChannelLayout,
+            mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        let expected: [AudioChannelLabel] = [
+            kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen,
+            kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
+            kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight,
+            kAudioChannelLabel_LeftTopFront, kAudioChannelLabel_RightTopFront,
+            kAudioChannelLabel_LeftTopRear, kAudioChannelLabel_RightTopRear,
+            kAudioChannelLabel_Unused, kAudioChannelLabel_Unused, kAudioChannelLabel_Unused, kAudioChannelLabel_Unused
+        ]
+        guard let header = MemoryLayout<AudioChannelLayout>.offset(of: \AudioChannelLayout.mChannelDescriptions) else { return false }
+        let stride = MemoryLayout<AudioChannelDescription>.stride
+        let bytes = header + expected.count * stride
+        return withUnsafeTemporaryAllocation(byteCount: bytes, alignment: MemoryLayout<AudioChannelLayout>.alignment) { buffer in
+            var size = UInt32(bytes)
+            guard let base = buffer.baseAddress,
+                  AudioObjectGetPropertyData(id, &address, 0, nil, &size, base) == noErr, size == bytes else { return false }
+            let layout = base.load(as: AudioChannelLayout.self)
+            return layout.mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelDescriptions &&
+                layout.mNumberChannelDescriptions == expected.count && expected.indices.allSatisfy {
+                    base.load(fromByteOffset: header + $0 * stride, as: AudioChannelDescription.self).mChannelLabel == expected[$0]
+                }
+        }
+    }
+}
+
 /// Manages 12-channel `Atmos 7.1.4` virtual receiver routing via `BlackHole 16ch`:
-/// - Automatically detects `BlackHole 16ch` (or any >=12ch BlackHole virtual driver).
+/// - Automatically detects only the standard `BlackHole 16ch` UID and 16-in/16-out configuration.
 /// - Programmatically writes the explicit 16-channel Apple `Atmos 7.1.4` layout so Apple Music / Infuse
 ///   output uncompressed discrete 5.1 / 7.1 / 7.1.4 PCM without touching Audio MIDI Setup.
 /// - Works together with 16-channel Core Audio Process Tap (`TapTarget.multichannelDevice`), which intercepts
@@ -21,7 +88,7 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 final class VirtualReceiverManager {
     static let preferredBlackHole16UID = "BlackHole16ch_UID"
 
-    private final class ListenerRegistry: @unchecked Sendable {
+    private nonisolated final class ListenerRegistry: @unchecked Sendable, ReceiverListenerIO {
         let queue = DispatchQueue(label: "io.github.formlesselephant.AudioStage.virtualVolume")
         private let lock = NSLock()
         private var deviceID: AudioDeviceID = kAudioObjectUnknown
@@ -37,7 +104,8 @@ final class VirtualReceiverManager {
             return deviceID
         }
 
-        func attach(to virtualID: AudioDeviceID, block: @escaping AudioObjectPropertyListenerBlock) {
+        func attach(to virtualID: AudioDeviceID, deliver: @escaping @MainActor @Sendable (OutputControl) -> Void) {
+            let block = VirtualReceiverManager.makeNonisolatedVolumeBlock(deliver)
             lock.lock()
             if deviceID == virtualID && !registrations.isEmpty {
                 lock.unlock()
@@ -73,6 +141,9 @@ final class VirtualReceiverManager {
             deviceID = virtualID
             registrations = added
             lock.unlock()
+            if !selectors.allSatisfy({ selector in added.contains { $0.0.mSelector == selector } }) {
+                removeAll()
+            }
         }
 
         func removeAll() {
@@ -91,9 +162,26 @@ final class VirtualReceiverManager {
         }
     }
 
-    private let listenerRegistry = ListenerRegistry()
-    private let recovery = RouteRecoveryStore()
+    private let listenerRegistry: any ReceiverListenerIO
+    private let recovery: any ReceiverRecovery
+    private let devices: ReceiverDevices
+
+    convenience init() {
+        self.init(listeners: ListenerRegistry(), recovery: RouteRecoveryStore(), devices: .system)
+    }
+
+    init(listeners: any ReceiverListenerIO, recovery: any ReceiverRecovery, devices: ReceiverDevices) {
+        listenerRegistry = listeners
+        self.recovery = recovery
+        self.devices = devices
+    }
+
+    private func controls(_ id: AudioDeviceID, _ uid: String) -> OutputControls {
+        OutputControls(id: id, uid: uid, io: devices.controls)
+    }
+
     private var mirror = VolumeMirror()
+    private var seededLevel: Float?
     private var listenerGeneration: UInt64 = 0
     private var awaitingPhysicalCheck = true
 
@@ -101,29 +189,51 @@ final class VirtualReceiverManager {
         awaitingPhysicalCheck = true
         removeVolumeListeners()
         mirror = VolumeMirror()
+        seededLevel = nil
     }
 
     func matchesRoute(_ physical: OutputControls) -> Bool {
-        guard (try? CoreAudioHelpers.getDeviceUID(physical.id)) == physical.uid,
-              let current = try? CoreAudioHelpers.getDefaultOutputDeviceID() else { return false }
+        guard isPhysical(physical.id, physical.uid),
+              let current = try? devices.defaultID() else { return false }
         if !isEngaged { return current == physical.id }
         guard let virtual = engagedVirtualDevice, current == virtual.id,
-              (try? CoreAudioHelpers.getDeviceUID(current)) == virtual.uid else { return false }
+              isCurrentReceiver(virtual) else { return false }
         return savedPhysicalOutputUID == physical.uid && savedPhysicalOutputID == physical.id
     }
 
-    /// Re-seed from the verified physical endpoint, not a previous virtual slider.
+    /// While detached, reconcile changes already visible on the slider but not yet delivered by HAL.
     func finishPhysicalCheck(_ physical: OutputControls) -> Bool {
-        if isEngaged {
-            guard let virtual = engagedVirtualDevice, savedPhysicalOutputUID == physical.uid,
-                  savedPhysicalOutputID == physical.id,
-                  (try? CoreAudioHelpers.getDefaultOutputDeviceID()) == virtual.id else { return false }
-            removeVolumeListeners()
-            let seeded = mirror.seed(from: physical, to: OutputControls(id: virtual.id, uid: virtual.uid))
-            attachVolumeListeners(to: virtual.id)
-            guard seeded else { return false }
+        guard matchesRoute(physical) else { return false }
+        guard let virtual = engagedVirtualDevice else { return !isEngaged }
+        removeVolumeListeners()
+        let slider = controls(virtual.id, virtual.uid)
+        let verified = reconcile(physical, slider) && matchesRoute(physical) && seed(physical, slider)
+        guard matchesRoute(physical) else { return false }
+        attachVolumeListeners(to: virtual.id)
+        return verified && listenerRegistry.monitoredDeviceID == virtual.id
+    }
+
+    private func reconcile(_ physical: OutputControls, _ slider: OutputControls) -> Bool {
+        guard let mute = slider.value(.mute), let level = slider.value(.volume) else { return false }
+        if mute == 1 {
+            guard matchesRoute(physical), physical.apply(.mute, 1, reductionsOnly: true) else { return false }
+        }
+        // An unseeded receiver can start at zero. Only a fall from an observed seed is a reduction.
+        if let seededLevel, level < seededLevel {
+            guard matchesRoute(physical), physical.protect(ceiling: min(level, 0.66), previous: [:]) != nil else { return false }
         }
         return true
+    }
+
+    private func seed(_ physical: OutputControls, _ slider: OutputControls) -> Bool {
+        let hasMute = [UInt32(0), 1, 2].contains { physical.io.has(physical.id, .mute, $0) }
+        let mute = physical.value(.mute)
+        guard !hasMute || mute != nil, let level = physical.levels()?.values.min(),
+              mirror.seed(from: physical, to: slider),
+              let actual = slider.value(.volume), abs(actual - level) <= 0.02 else { return false }
+        // A mute readback failure must not erase a confirmed volume baseline on retry.
+        seededLevel = actual
+        return slider.value(.mute) == (mute ?? 0) && (!hasMute || physical.value(.mute) == mute)
     }
 
     func enableVerifiedMirror() { awaitingPhysicalCheck = false }
@@ -133,38 +243,23 @@ final class VirtualReceiverManager {
     private(set) var savedPhysicalOutputID: AudioDeviceID = kAudioObjectUnknown
     private(set) var engagedVirtualDevice: VirtualReceiverDevice?
 
-    deinit {
-        listenerRegistry.removeAll()
+    /// Cheap point check for callers holding a receiver across a clock or graph transition.
+    func isCurrentReceiver(_ receiver: VirtualReceiverDevice) -> Bool {
+        receiver.id != kAudioObjectUnknown && receiver.uid == Self.preferredBlackHole16UID &&
+            receiver.inputChannels == 16 && receiver.outputChannels == 16 &&
+            devices.channels(receiver.id, kAudioObjectPropertyScopeInput) == 16 &&
+            devices.channels(receiver.id, kAudioObjectPropertyScopeOutput) == 16 &&
+            devices.controls.uid(receiver.id) == receiver.uid
     }
 
-    /// Detects an installed >=12-channel BlackHole virtual audio device (`BlackHole 16ch` preferred).
     func findVirtualReceiverDevice() -> VirtualReceiverDevice? {
-        var fallback: VirtualReceiverDevice?
-        for id in CoreAudioHelpers.getAllDeviceIDs() {
-            guard let uid = try? CoreAudioHelpers.getDeviceUID(id),
-                  let name = try? CoreAudioHelpers.getDeviceName(id)
-            else {
-                continue
-            }
-            let inCh = CoreAudioHelpers.getChannelCount(id, scope: kAudioObjectPropertyScopeInput)
-            let outCh = CoreAudioHelpers.getChannelCount(id, scope: kAudioObjectPropertyScopeOutput)
-            guard inCh >= 12, outCh >= 12 else { continue }
-
-            let candidate = VirtualReceiverDevice(
-                id: id,
-                uid: uid,
-                name: name,
-                inputChannels: inCh,
-                outputChannels: outCh
-            )
-            if uid == Self.preferredBlackHole16UID {
-                return candidate
-            }
-            if name.localizedCaseInsensitiveContains("BlackHole"), fallback == nil {
-                fallback = candidate
-            }
+        for id in devices.ids() where devices.controls.uid(id) == Self.preferredBlackHole16UID {
+            guard let name = try? devices.name(id) else { continue }
+            let candidate = VirtualReceiverDevice(id: id, uid: Self.preferredBlackHole16UID, name: name,
+                                                  inputChannels: 16, outputChannels: 16)
+            if isCurrentReceiver(candidate) { return candidate }
         }
-        return fallback
+        return nil
     }
 
     var isVirtualReceiverAvailable: Bool {
@@ -172,13 +267,18 @@ final class VirtualReceiverManager {
     }
 
     func isVirtualReceiverUID(_ uid: String) -> Bool {
-        if uid == Self.preferredBlackHole16UID {
-            return true
+        // Exclusion is broader than takeover: a lookalike must not be treated as a DAC.
+        uid == Self.preferredBlackHole16UID || devices.ids().contains { id in
+            devices.controls.uid(id) == uid && !isPhysical(id, uid)
         }
-        if let found = findVirtualReceiverDevice(), found.uid == uid {
-            return true
-        }
-        return false
+    }
+
+    private func isPhysical(_ id: AudioDeviceID, _ uid: String) -> Bool {
+        guard id != kAudioObjectUnknown, !uid.isEmpty, uid != Self.preferredBlackHole16UID,
+              !uid.contains("AudioStage.aggregate"), let name = try? devices.name(id), !name.isEmpty,
+              !name.localizedCaseInsensitiveContains("BlackHole"),
+              devices.channels(id, kAudioObjectPropertyScopeOutput) > 0 else { return false }
+        return devices.controls.uid(id) == uid
     }
 
     /// Resolves the true physical output device, even while `BlackHole 16ch` is currently set
@@ -186,22 +286,24 @@ final class VirtualReceiverManager {
     func resolveRealPhysicalOutputDevice(preferredUIDs: Set<String> = []) -> OutputDeviceInfo? {
         if isEngaged {
             if let uid = savedPhysicalOutputUID,
-               let id = CoreAudioHelpers.findDeviceID(uid: uid),
-               let info = try? CoreAudioHelpers.getOutputDeviceInfo(for: id), info.uid == uid
+               let id = devices.ids().first(where: { devices.controls.uid($0) == uid }),
+               let info = try? devices.output(id), info.uid == uid, isPhysical(id, uid)
             {
+                // A reconnected DAC may retain its UID, but never inherits the old listener's authority.
+                if savedPhysicalOutputID != id { beginPhysicalSession() }
                 savedPhysicalOutputID = id
                 return info
             }
             if savedPhysicalOutputID != kAudioObjectUnknown,
-               let info = try? CoreAudioHelpers.getOutputDeviceInfo(for: savedPhysicalOutputID),
-               info.uid == savedPhysicalOutputUID, !isVirtualReceiverUID(info.uid)
+               let info = try? devices.output(savedPhysicalOutputID),
+               info.uid == savedPhysicalOutputUID, isPhysical(info.id, info.uid)
             {
                 return info
             }
         }
 
-        if let current = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
-           !isVirtualReceiverUID(current.uid)
+        if let current = try? devices.output(devices.defaultID()),
+           isPhysical(current.id, current.uid)
         {
             return current
         }
@@ -213,15 +315,10 @@ final class VirtualReceiverManager {
     /// Checks whether the currently engaged physical output device is still connected and alive in Core Audio.
     func isEngagedPhysicalOutputStillPresent() -> Bool {
         guard isEngaged else { return false }
-        if let uid = savedPhysicalOutputUID, CoreAudioHelpers.findDeviceID(uid: uid) != nil {
-            return true
+        guard let uid = savedPhysicalOutputUID else { return false }
+        return isPhysical(savedPhysicalOutputID, uid) || devices.ids().contains {
+            devices.controls.uid($0) == uid && isPhysical($0, uid)
         }
-        if savedPhysicalOutputID != kAudioObjectUnknown, let uid = savedPhysicalOutputUID,
-           (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) == uid
-        {
-            return true
-        }
-        return false
     }
 
     func recoverIfStuckOnVirtualDeviceAtLaunch() {
@@ -231,8 +328,8 @@ final class VirtualReceiverManager {
     /// Retry a failed restore only for an existing journal, never an arbitrary fallback.
     func restorePhysicalOutputFromUnengagedVirtual() -> OutputDeviceInfo? {
         guard !isEngaged, recovery.restore(),
-              let output = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
-              !isVirtualReceiverUID(output.uid) else { return nil }
+              let output = try? devices.output(devices.defaultID()),
+              isPhysical(output.id, output.uid) else { return nil }
         return output
     }
 
@@ -245,26 +342,32 @@ final class VirtualReceiverManager {
         physicalOutput: OutputDeviceInfo,
         sampleRate: Double
     ) throws {
-        guard try CoreAudioHelpers.getDeviceUID(virtualDevice.id) == virtualDevice.uid,
-              try CoreAudioHelpers.getDeviceUID(physicalOutput.id) == physicalOutput.uid else {
+        let physical = controls(physicalOutput.id, physicalOutput.uid)
+        guard matchesRoute(physical), isCurrentReceiver(virtualDevice) else {
             throw CoreAudioError.invalidPropertyData("Output identity changed")
         }
-        try CoreAudioHelpers.setAtmos714ChannelLayout(on: virtualDevice.id)
+        try devices.layout(virtualDevice.id)
 
         // Clock writes belong to the serialized route transaction, never to graph startup.
-        guard AtmosClock.matches(try CoreAudioHelpers.getNominalSampleRate(physicalOutput.id), sampleRate),
-              AtmosClock.matches(try CoreAudioHelpers.getNominalSampleRate(virtualDevice.id), sampleRate) else {
-            throw CoreAudioError.invalidPropertyData("Atmos sample rates changed during setup")
+        guard devices.layoutMatches(virtualDevice.id),
+              AtmosClock.matches(try devices.rate(physicalOutput.id), sampleRate),
+              AtmosClock.matches(try devices.rate(virtualDevice.id), sampleRate),
+              matchesRoute(physical), isCurrentReceiver(virtualDevice) else {
+            throw CoreAudioError.invalidPropertyData("Atmos layout, rate or endpoint changed during setup")
         }
 
-        if awaitingPhysicalCheck || !isEngaged || savedPhysicalOutputUID != physicalOutput.uid || engagedVirtualDevice?.id != virtualDevice.id {
+        // Rebuilding the same route must not overwrite a pending slider change either.
+        if !isEngaged {
             removeVolumeListeners()
+            seededLevel = nil
+            mirror = VolumeMirror()
             if canSeed {
-                mirror.seed(from: OutputControls(id: physicalOutput.id, uid: physicalOutput.uid),
-                            to: OutputControls(id: virtualDevice.id, uid: virtualDevice.uid))
+                guard seed(physical, controls(virtualDevice.id, virtualDevice.uid)),
+                      matchesRoute(physical), isCurrentReceiver(virtualDevice) else {
+                    throw CoreAudioError.invalidPropertyData("Virtual volume not confirmed")
+                }
             }
         }
-
     }
 
     /// Phase 2 (RIGHT AFTER `AudioDeviceStart` on the Aggregate Device):
@@ -273,13 +376,22 @@ final class VirtualReceiverManager {
         virtualDevice: VirtualReceiverDevice,
         physicalOutput: OutputDeviceInfo
     ) throws {
-        guard try CoreAudioHelpers.getDeviceUID(virtualDevice.id) == virtualDevice.uid,
-              try CoreAudioHelpers.getDeviceUID(physicalOutput.id) == physicalOutput.uid else {
+        guard matchesRoute(controls(physicalOutput.id, physicalOutput.uid)), isCurrentReceiver(virtualDevice),
+              devices.layoutMatches(virtualDevice.id) else {
             throw CoreAudioError.invalidPropertyData("Output changed during startup")
         }
         do {
             try recovery.activate(physical: physicalOutput.uid, virtual: virtualDevice.uid)
+            guard try devices.defaultID() == virtualDevice.id, isPhysical(physicalOutput.id, physicalOutput.uid),
+                  isCurrentReceiver(virtualDevice) else {
+                throw CoreAudioError.invalidPropertyData("Virtual output not confirmed")
+            }
+            attachVolumeListeners(to: virtualDevice.id)
+            guard listenerRegistry.monitoredDeviceID == virtualDevice.id else {
+                throw CoreAudioError.invalidPropertyData("Virtual controls not monitored")
+            }
         } catch {
+            removeVolumeListeners()
             recovery.restore()
             throw error
         }
@@ -287,7 +399,6 @@ final class VirtualReceiverManager {
         savedPhysicalOutputID = physicalOutput.id
         engagedVirtualDevice = virtualDevice
         isEngaged = true
-        attachVolumeListeners(to: virtualDevice.id)
     }
 
     /// Strictly restores macOS Default Output Device back to the real physical output device.
@@ -308,6 +419,8 @@ final class VirtualReceiverManager {
 
     private func clearEngagement() {
         isEngaged = false
+        seededLevel = nil
+        mirror = VolumeMirror()
         savedPhysicalOutputUID = nil
         savedPhysicalOutputID = kAudioObjectUnknown
         engagedVirtualDevice = nil
@@ -318,16 +431,16 @@ final class VirtualReceiverManager {
     private func handleVirtualChange(_ control: OutputControl, deviceID: AudioDeviceID, generation: UInt64) {
         guard generation == listenerGeneration, isEngaged, let virtual = engagedVirtualDevice, virtual.id == deviceID,
               listenerRegistry.monitoredDeviceID == deviceID, let uid = savedPhysicalOutputUID else { return }
-        guard (try? CoreAudioHelpers.getDefaultOutputDeviceID()) == deviceID,
-              (try? CoreAudioHelpers.getDeviceUID(savedPhysicalOutputID)) == uid else { return }
-        let source = OutputControls(id: deviceID, uid: virtual.uid)
-        let destination = OutputControls(id: savedPhysicalOutputID, uid: uid)
+        let source = controls(deviceID, virtual.uid)
+        let destination = controls(savedPhysicalOutputID, uid)
+        guard matchesRoute(destination), control != .volume || seededLevel != nil else { return }
         mirror.changed(control, from: source, to: destination, protecting: awaitingPhysicalCheck)
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {
-        let block = Self.makeNonisolatedVolumeBlock(owner: self, deviceID: virtualID, generation: listenerGeneration)
-        listenerRegistry.attach(to: virtualID, block: block)
+        listenerRegistry.attach(to: virtualID) { [weak self, generation = listenerGeneration] control in
+            self?.handleVirtualChange(control, deviceID: virtualID, generation: generation)
+        }
     }
 
     private func removeVolumeListeners() {
@@ -336,13 +449,13 @@ final class VirtualReceiverManager {
     }
 
     private nonisolated static func makeNonisolatedVolumeBlock(
-        owner: VirtualReceiverManager, deviceID: AudioDeviceID, generation: UInt64
+        _ deliver: @escaping @MainActor @Sendable (OutputControl) -> Void
     ) -> AudioObjectPropertyListenerBlock {
-        { [weak owner] count, addresses in
+        { count, addresses in
             let changed = UnsafeBufferPointer(start: addresses, count: Int(count))
             for control in OutputControl.allCases where changed.contains(where: { $0.mSelector == control.selector }) {
                 Task { @MainActor in
-                    owner?.handleVirtualChange(control, deviceID: deviceID, generation: generation)
+                    deliver(control)
                 }
             }
         }
