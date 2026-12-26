@@ -57,26 +57,121 @@ enum AUPluginError: LocalizedError, Sendable {
 }
 
 @MainActor
+protocol AUStateStorage: AnyObject {
+    func readState(forPluginID pluginID: String, deviceUID: String?) -> StoreRead<[String: Any]>
+    func saveState(_ fullState: [String: Any], forPluginID pluginID: String, deviceUID: String?) -> Bool
+}
+
+extension AUStateStore: AUStateStorage {}
+
+enum AUStateIssue: String, LocalizedError {
+    case unknownDevice = "Cannot restore Audio Unit settings without an output device."
+    case invalid = "Audio Unit settings are damaged. Repair them or choose None."
+    case failed = "Could not read Audio Unit settings. Reconnect to retry or choose None."
+    case unresolved = "Previous Audio Unit settings have no known device. Choose None to continue."
+    case noDefault = "No clean Audio Unit state is available. Reload the plugin or choose None."
+    case saveFailed = "Could not save Audio Unit settings. Reconnect to retry."
+
+    var errorDescription: String? { rawValue }
+}
+
+/// A revision spans one instance and device. Only a successful restore grants write access.
+@MainActor
+final class AUStateOwnership {
+    private let store: any AUStateStorage
+    private(set) var deviceUID: String?
+    private(set) var revision: UInt64 = 0
+    private(set) var ownerID: String?
+    private(set) var issue: AUStateIssue? {
+        didSet { if issue != oldValue { onStateError(issue?.rawValue) } }
+    }
+    var onStateError: (String?) -> Void = { _ in }
+    var hasUnsavedState: Bool { issue == .saveFailed }
+
+    init(store: any AUStateStorage) {
+        self.store = store
+    }
+
+    // A shallow dictionary copy may still share mutable data with the live unit.
+    static func factorySnapshot(_ state: [String: Any]?) -> [String: Any]? {
+        guard let state, PropertyListSerialization.propertyList(state, isValidFor: .binary) else { return nil }
+        return CFPropertyListCreateDeepCopy(nil, state as NSDictionary, 0) as? [String: Any]
+    }
+
+    @discardableResult
+    func setDeviceUID(_ uid: String?) -> Bool {
+        guard deviceUID != uid else { return true }
+        guard !hasUnsavedState else { return false }
+        deviceUID = uid
+        invalidate()
+        return true
+    }
+
+    func invalidate(clearError: Bool = true) {
+        revision &+= 1
+        ownerID = nil
+        if clearError { issue = nil }
+    }
+
+    func restore(pluginID: String, factory: [String: Any]?, apply: ([String: Any]) -> Void) -> Bool {
+        guard ownerID == nil else { return ownerID == pluginID }
+        guard let deviceUID, !deviceUID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            issue = .unknownDevice
+            return false
+        }
+        switch store.readState(forPluginID: pluginID, deviceUID: deviceUID) {
+        case .value(let state): apply(state)
+        case .missing:
+            guard let factory else { issue = .noDefault; return false }
+            apply(factory)
+        case .invalid: issue = .invalid; return false
+        case .failed: issue = .failed; return false
+        case .unresolved: issue = .unresolved; return false
+        }
+        ownerID = pluginID
+        issue = nil
+        return true
+    }
+
+    func save(_ state: @autoclosure () -> [String: Any]?, pluginID: String, revision: UInt64) -> Bool {
+        guard revision == self.revision, ownerID == pluginID, let deviceUID else { return false }
+        guard let state = state(), store.saveState(state, forPluginID: pluginID, deviceUID: deviceUID) else {
+            issue = .saveFailed
+            return false
+        }
+        issue = nil
+        return true
+    }
+}
+
+@MainActor
 final class AUPluginManager {
     var onPluginInvalidated: (String) -> Void = { _ in }
 
     private let stateStore: AUStateStore
+    private let ownership: AUStateOwnership
 
     private(set) var availablePlugins: [AUPluginDescriptor] = []
     private(set) var selectedDescriptor: AUPluginDescriptor?
     private(set) var audioUnit: AUAudioUnit?
     private(set) var currentSampleRate: Double = 48_000
-    private(set) var activeDeviceUID: String?
+    var activeDeviceUID: String? { ownership.deviceUID }
+    var stateError: String? { ownership.issue?.rawValue }
+    var hasUnsavedState: Bool { ownership.hasUnsavedState }
+    /// UI notification only; do not change the route from this callback.
+    var onStateError: (String?) -> Void {
+        get { ownership.onStateError }
+        set { ownership.onStateError = newValue }
+    }
 
-    private var factoryDefaultStates: [String: [String: Any]] = [:]
-    private var isRestoringState = false
-    private var needsDeviceStateRestore = false
+    private var factoryDefaultState: [String: Any]?
     private var parameterObserverToken: AUParameterObserverToken?
     private var invalidationObserver: NSObjectProtocol?
     private var debouncedSaveTask: Task<Void, Never>?
 
     init(stateStore: AUStateStore) {
         self.stateStore = stateStore
+        ownership = AUStateOwnership(store: stateStore)
         refreshAvailablePlugins()
         installInvalidationObserver()
     }
@@ -136,6 +231,8 @@ final class AUPluginManager {
     }
 
     func selectDescriptorWithoutLoading(_ descriptor: AUPluginDescriptor?) {
+        guard audioUnit == nil else { return }
+        if selectedDescriptor != descriptor { ownership.invalidate() }
         selectedDescriptor = descriptor
         if let descriptor {
             stateStore.lastSelectedPluginID = descriptor.id
@@ -144,38 +241,40 @@ final class AUPluginManager {
 
     /// Updates the active device context for per-device plugin state persistence.
     /// Call `saveCurrentStateNow()` for the outgoing device BEFORE calling this method.
-    func setActiveDeviceUID(_ deviceUID: String?) {
-        guard activeDeviceUID != deviceUID else { return }
+    @discardableResult
+    func setActiveDeviceUID(_ deviceUID: String?) -> Bool {
+        guard activeDeviceUID != deviceUID else { return true }
+        guard ownership.setDeviceUID(deviceUID) else { return false }
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
-        activeDeviceUID = deviceUID
-        if audioUnit != nil {
-            needsDeviceStateRestore = true
-        }
+        return true
     }
 
-    /// Applies the saved per-device state (or factory Flat default under Plan A) to an
-    /// already-loaded AU instance. Call only while the audio IOProc is stopped/suspended.
-    func applyPendingDeviceStateIfNeeded() {
-        guard needsDeviceStateRestore else { return }
-        needsDeviceStateRestore = false
-        guard let unit = audioUnit, let descriptor = selectedDescriptor else { return }
-        restoreState(for: unit, pluginID: descriptor.id)
+    /// Only while stopped. A failed read stays pending, including for same-UID retries.
+    @discardableResult
+    func applyPendingDeviceStateIfNeeded() -> Bool {
+        guard let unit = audioUnit, let descriptor = selectedDescriptor else { return stateError == nil }
+        guard ownership.ownerID == nil else { return ownership.ownerID == descriptor.id }
+        removeParameterObserver(from: unit)
+        guard restoreState(for: unit, pluginID: descriptor.id) else { return false }
+        installParameterObserver(for: unit)
+        return true
     }
 
-    func selectNonePlugin(saveCurrent: Bool = true) {
-        if saveCurrent {
-            saveCurrentStateNow()
-        }
-        needsDeviceStateRestore = false
-        unloadInstanceKeepingSelection()
+    @discardableResult
+    func selectNonePlugin(saveCurrent: Bool = true) -> Bool {
+        if saveCurrent { saveCurrentStateNow() }
+        guard unloadInstanceKeepingSelection() else { return false }
         selectedDescriptor = nil
         stateStore.lastSelectedPluginID = AUStateStore.nonePluginSentinel
+        return true
     }
 
     func loadPlugin(_ descriptor: AUPluginDescriptor, sampleRate: Double) async throws -> AUAudioUnit {
         saveCurrentStateNow()
-        unloadInstanceKeepingSelection()
+        guard !hasUnsavedState else { throw AUStateIssue.saveFailed }
+        unloadInstanceKeepingSelection(clearError: false)
+        let revision = ownership.revision
 
         let instantiated = try await AUAudioUnit.instantiate(
             with: descriptor.componentDescription,
@@ -184,16 +283,14 @@ final class AUPluginManager {
 
         // A superseded instantiation must not replace the owner of a live render block.
         try Task.checkCancellation()
-        if factoryDefaultStates[descriptor.id] == nil, let defaultState = instantiated.fullState {
-            factoryDefaultStates[descriptor.id] = defaultState
-        }
+        guard revision == ownership.revision else { throw CancellationError() }
+        factoryDefaultState = AUStateOwnership.factorySnapshot(instantiated.fullState)
 
         try configureFormatAndAllocate(instantiated, sampleRate: sampleRate, restorePluginID: descriptor.id)
 
         audioUnit = instantiated
         selectedDescriptor = descriptor
         currentSampleRate = sampleRate
-        needsDeviceStateRestore = false
         stateStore.lastSelectedPluginID = descriptor.id
 
         installParameterObserver(for: instantiated)
@@ -208,49 +305,55 @@ final class AUPluginManager {
             return nil
         }
 
-        if needsDeviceStateRestore {
-            applyPendingDeviceStateIfNeeded()
-        }
-
         if abs(currentSampleRate - newSampleRate) < 0.5, unit.renderResourcesAllocated {
+            guard applyPendingDeviceStateIfNeeded() else { throw ownership.issue ?? .failed }
+            if hasUnsavedState && !saveCurrentStateNow() { throw AUStateIssue.saveFailed }
             return unit.renderBlock
         }
 
-        saveCurrentStateNow()
+        // Never save a previous device's state before configuring a pending target.
+        if ownership.ownerID != nil && !saveCurrentStateNow() { throw AUStateIssue.saveFailed }
+        removeParameterObserver(from: unit)
+        ownership.invalidate(clearError: false)
         unit.deallocateRenderResources()
         try configureFormatAndAllocate(unit, sampleRate: newSampleRate, restorePluginID: descriptor.id)
         currentSampleRate = newSampleRate
+        installParameterObserver(for: unit)
         return unit.renderBlock
     }
 
-    func saveCurrentStateNow() {
+    @discardableResult
+    func saveCurrentStateNow() -> Bool {
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
-        guard !isRestoringState, !needsDeviceStateRestore else { return }
-        guard let unit = audioUnit, let descriptor = selectedDescriptor else { return }
-        if let fullState = unit.fullState {
-            stateStore.saveState(fullState, forPluginID: descriptor.id, deviceUID: activeDeviceUID)
-        }
+        return saveState(revision: ownership.revision)
     }
 
-    func unloadInstanceKeepingSelection() {
+    private func saveState(revision: UInt64) -> Bool {
+        guard let unit = audioUnit, let descriptor = selectedDescriptor else { return true }
+        return ownership.save(unit.fullState, pluginID: descriptor.id, revision: revision)
+    }
+
+    @discardableResult
+    func unloadInstanceKeepingSelection(clearError: Bool = true) -> Bool {
+        guard !hasUnsavedState else { return false }
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
+        ownership.invalidate(clearError: clearError)
+        factoryDefaultState = nil
 
         if let unit = audioUnit {
-            if let token = parameterObserverToken {
-                unit.parameterTree?.removeParameterObserver(token)
-                parameterObserverToken = nil
-            }
+            removeParameterObserver(from: unit)
             if unit.renderResourcesAllocated {
                 unit.deallocateRenderResources()
             }
         }
         audioUnit = nil
+        return true
     }
 
     func unloadCurrentPlugin() {
-        unloadInstanceKeepingSelection()
+        guard unloadInstanceKeepingSelection() else { return }
         selectedDescriptor = nil
     }
 
@@ -275,18 +378,17 @@ final class AUPluginManager {
         unit.outputBusses[0].isEnabled = true
         unit.maximumFramesToRender = AUAudioFrameCount(RealtimeRenderEngine.maxFrames)
 
-        restoreState(for: unit, pluginID: restorePluginID)
-
-        try unit.allocateRenderResources()
+        guard restoreState(for: unit, pluginID: restorePluginID) else { throw ownership.issue ?? .failed }
+        do {
+            try unit.allocateRenderResources()
+        } catch {
+            ownership.invalidate()
+            throw error
+        }
     }
 
-    private func restoreState(for unit: AUAudioUnit, pluginID: String) {
-        let targetState = stateStore.loadState(forPluginID: pluginID, deviceUID: activeDeviceUID)
-            ?? factoryDefaultStates[pluginID]
-        guard let targetState else { return }
-        isRestoringState = true
-        defer { isRestoringState = false }
-        unit.fullState = targetState
+    private func restoreState(for unit: AUAudioUnit, pluginID: String) -> Bool {
+        ownership.restore(pluginID: pluginID, factory: factoryDefaultState) { unit.fullState = $0 }
     }
 
     private func installInvalidationObserver() {
@@ -311,19 +413,25 @@ final class AUPluginManager {
         let crashedName = selectedDescriptor?.name ?? "Audio Unit"
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
-        if let token = parameterObserverToken {
-            activeUnit.parameterTree?.removeParameterObserver(token)
-            parameterObserverToken = nil
-        }
+        ownership.invalidate()
+        factoryDefaultState = nil
+        removeParameterObserver(from: activeUnit)
         audioUnit = nil
         onPluginInvalidated(crashedName)
     }
 
+    private func removeParameterObserver(from unit: AUAudioUnit) {
+        guard let token = parameterObserverToken else { return }
+        unit.parameterTree?.removeParameterObserver(token)
+        parameterObserverToken = nil
+    }
+
     private func installParameterObserver(for unit: AUAudioUnit) {
         guard let tree = unit.parameterTree else { return }
+        let revision = ownership.revision
         parameterObserverToken = Self.addParameterObserver(to: tree) { [weak self] in
             Task { @MainActor [weak self] in
-                self?.scheduleDebouncedSave()
+                self?.scheduleDebouncedSave(revision: revision)
             }
         }
     }
@@ -339,8 +447,8 @@ final class AUPluginManager {
         })
     }
 
-    private func scheduleDebouncedSave() {
-        guard !isRestoringState, !needsDeviceStateRestore else { return }
+    private func scheduleDebouncedSave(revision: UInt64) {
+        guard revision == ownership.revision, ownership.ownerID != nil else { return }
         debouncedSaveTask?.cancel()
         debouncedSaveTask = Task { @MainActor [weak self] in
             do {
@@ -348,7 +456,8 @@ final class AUPluginManager {
             } catch {
                 return
             }
-            self?.saveCurrentStateNow()
+            guard !Task.isCancelled else { return }
+            _ = self?.saveState(revision: revision)
         }
     }
 }
