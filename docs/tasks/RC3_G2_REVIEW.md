@@ -9,7 +9,11 @@ AS-LEAD-01，D `development/v3.9.0` 起点 `8cf25ff`。[任务约定](RC3_G2.md)
 - 主会话 P07：模式与队列接点红 4 条、真实协调器假 HAL 红 2 条。双链先建后交，已发布的淡化收尾后按实际槽位重算；Off 不隐式启用。T034 / [052](AS-039-AUD-052/BRIEF.md) 指出重建 Tap 提前清旧、布局早存、取消与旧名误报；延后到归属确认再存，仅已发布淡化屏蔽取消，r3 通过。真实控制器事件顺序为静态复核，非真机结论。
 - [048](AS-039-VAL-048/BRIEF.md) T030 核 13 项非隔离；[049](AS-039-DEV-049/r1/REPORT.md) T031 将其中 8 项换内存偏好，另两处临时根改显式私有夹具。主会话核指纹与断言，无公共偏好域写入。另 5 项不在授权内，见下。
 
-## G3 检查与停点
+## G3 补验与候选 · 2026-12-26 18:20 +08:00
+
+用户明确补批 5 项。`7853aa1`，工程 `3049dc7`，`.build/g2-{int,address,thread}-01/evidence/complete-1.log`：Release、ASan、TSan 各 34 套 236 项全部通过，含 Apple Delay、两项 Spatial Mixer、两项隐藏面板；测试进程已退出。后续测试重新链接共享 scratch，旧产物指纹不再匹配，未打包它。另用 `.build/g3-rc3-10` 独立 arm64 Release，minos 26.0 SDK 27.2，按构建脚本组装，仅在包内设 3.9.0 / 390.0.10，ad-hoc。签后可执行 SHA256 `ca044258fce7c21ffde061c4c0c9ba55c04873ae982484b1f42e2b27049228ee`。`build/candidates/AudioStage-3.9.0-RC3-390.0.10.zip` SHA256 `261c54cb48b2a6874ab6b77ee6b0022ee33c6dd29745608c4be19b2fac0174b9`。`build/backups/AudioStage-RC2-390.0.9-pre-RC3-20261226-1821.zip` SHA256 `66cb7d6d388404521bd3d5e495da199c05035399f2008588a4f8fb5108db0d7e`。两包解包验签、逐文件比对通过，临时应用已清。RC 2 PID 96990 未打断，因活动音频暂停替换；尚未采样。打包与核验由唯一主会话执行，未另行独立重跑。
+
+## G3 首轮检查与停点
 
 - `.build/g2-int-01/` 私有 HOME、TMPDIR、AUDIOSTAGE_TEST_TMP、SwiftPM 目录、CLT TestingMacros，`swift test -c release -j 1` 正选 `filter` 加 `RoomHostTests`。最终 `evidence/offline-4.log` SHA256 `92eeb379…`；独立 `.build/g2-address-01/evidence/offline-address.log` `c2cb3f6c…`、`.build/g2-thread-01/evidence/offline-thread.log` `1e330a31…`。三轮各 34 套 231 项通过，含短耐久、故障、资源释放。开发者本人执行，非独立重复运行。
 - arm64 Release `minos 26.0` SDK 27.2，二进制 `d927d3fd…`，CLT 搜索路径警告；SDK 26.5 typecheck 通过，仍有 Sendable 等警告。WMO processIO 直接调用仍见 2 retain、2 release，未见直接分配调用，不等于全链零分配。假 Surround 生命周期 24/24、隔离 staging 路径 4/4；未处理任何真实素材。性能与长期实机观察未完成。
