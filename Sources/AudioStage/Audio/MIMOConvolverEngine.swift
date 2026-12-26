@@ -416,26 +416,34 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         let targetFrontMidGain: Float = useCenter ? 0.945 : 1.0
         let targetCenterGain: Float = useCenter ? 0.117 : 0.0
 
-        let needSteeringOrCenter = (
-            allowSurround && (
-                targetSideGain > 0.0 || targetRearGain > 0.0 ||
-                currentSideGain > 1e-5 || currentRearGain > 1e-5
-            )
-        ) || (
-            allowCenter && (
-                targetCenterGain > 0.0 || currentCenterGain > 1e-5 ||
-                abs(currentFrontMidGain - 1.0) > 1e-5
-            )
-        )
+        // A route fading to zero can still carry an audible prefix. Decide coverage
+        // at callback entry, not from the final gain after writing the buffers.
+        let feedSides = targetSideGain > 0 || currentSideGain > 0
+        let feedRears = targetRearGain > 0 || currentRearGain > 0
+        let feedCenter = targetCenterGain > 0 || currentCenterGain > 0
+        let needSteeringOrCenter = feedSides || feedRears || feedCenter ||
+            (allowCenter && abs(currentFrontMidGain - 1.0) > 1e-5)
 
         var activeMask: UInt16 = 0b0000_0000_011 // FL (bit 0) and FR (bit 1)
 
         if !needSteeringOrCenter {
             // Pure 2.0 Nearfield monitoring (2 active FFTs only).
-            // Keep the lightweight 200 Hz crossover IIR warm so Nearfield / Center Focus / Surround has zero first-frame step.
+            // Keep the crossover and short delays on the same input clock as the
+            // steering path. No delayed output is mixed while the pair is off.
             for frame in 0..<count {
-                _ = bassCrossL.process(inLeft[frame])
-                _ = bassCrossR.process(inRight[frame])
+                let l = inLeft[frame], r = inRight[frame]
+                let lowL = bassCrossL.process(l), lowR = bassCrossR.process(r)
+                if sides || rears {
+                    let side = 0.5 * ((l - lowL) - (r - lowR))
+                    if sides {
+                        _ = sideDelayL.process(side)
+                        _ = sideDelayR.process(-side)
+                    }
+                    if rears {
+                        _ = rearDelayL.process(side)
+                        _ = rearDelayR.process(-side)
+                    }
+                }
             }
             speakerBufs[0].update(from: inLeft, count: count)
             speakerBufs[1].update(from: inRight, count: count)
@@ -494,15 +502,9 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             currentFrontMidGain = fmGain
             currentCenterGain = cGain
 
-            if targetCenterGain > 0.0 || cGain > 0.0 {
-                activeMask |= (1 << 2)
-            }
-            if targetSideGain > 0.0 || sGain > 0.0 {
-                activeMask |= (1 << 3) | (1 << 4)
-            }
-            if targetRearGain > 0.0 || rGain > 0.0 {
-                activeMask |= (1 << 5) | (1 << 6)
-            }
+            if feedCenter { activeMask |= (1 << 2) }
+            if feedSides { activeMask |= (1 << 3) | (1 << 4) }
+            if feedRears { activeMask |= (1 << 5) | (1 << 6) }
         }
 
         if measureSpeakers {

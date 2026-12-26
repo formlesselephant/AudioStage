@@ -1,0 +1,2 @@
+# AS-039-AUD-050 r1 · DSP 集中独立复核
+D development/v3.9.0 HEAD 8cf25ff；仅看 AGENTS.md、本页和 D Sources/AudioStage/Audio 下 MIMOConvolverEngine.swift 6682a7067759、RealtimeRenderEngine.swift 12b2567c76cf、BRIRLibrary.swift 0e59d9199007 及 Tests/AudioStageTests 下 SpatialTransitionBoundaryTests.swift 7d472a9abb3c、AUPullBoundaryTests.swift 87ddee9a37e4、RequiredIRTests.swift 3e1fcb9491b2。首尾核 SHA256 前缀、GIT_OPTIONAL_LOCKS=0。先给独立判据，再对比 HEAD 对应文件，静态复核三处改动有无内存、错误输出、合法输入回归和伪通过；重点到能改变放行的具体缺陷为止。冻结中文交付在回复中，不写盘、不构建、不运行测试、设备、服务、网络、其他文件或再派。

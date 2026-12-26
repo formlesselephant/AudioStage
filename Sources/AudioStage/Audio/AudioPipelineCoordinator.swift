@@ -195,6 +195,18 @@ final class AudioPipelineCoordinator {
     var canConfigureWhileStopped: Bool { !hardware.registered && renderEngine.gate.drained }
     var isAUDetached: Bool { !renderEngine.hasAURenderBlock }
 
+    func canKeepRooms(for request: RoomRequest, mode: SpatialMode) -> Bool {
+        guard (musicBRIREngine != nil) == (request.music != nil),
+              (atmosBRIREngine != nil) == (request.atmos != nil),
+              musicBRIREngine?.matchesTimeline(rate: request.rate) != false,
+              atmosBRIREngine?.matchesTimeline(rate: request.rate) != false else { return false }
+        return !mode.usesSurroundHRTF || musicBRIREngine?.preset.format.hasSurroundChannels != false
+    }
+
+    func rejectRoomConfiguration(_ device: OutputDeviceInfo, reason: String) {
+        if stop() { state = .error(device, "BRIR Error · \(reason)") }
+    }
+
     func matchesMusicBRIR(filename: String?, sampleRate: Double, roomTail: BRIRRoomTail, autoLevel: Bool) -> Bool {
         matches(musicBRIREngine, filename, sampleRate, roomTail, autoLevel)
     }
@@ -335,7 +347,8 @@ final class AudioPipelineCoordinator {
             let eligible = before == self.revision && !Task.isCancelled && ifCurrent()
             guard before == self.revision else { return }
             guard eligible, !Task.isCancelled else { self.renderEngine.cancelMasterFadeOut(); return }
-            guard self.stopForConfiguration(preserveTap: preserveTap, keepBRIRs: preserveTap) else { return }
+            // Capture scope can change independently of the device and room timeline.
+            guard self.stopForConfiguration(preserveTap: preserveTap, keepBRIRs: true) else { return }
             let ticket = self.revision
             await prepare()
             guard ticket == self.revision else { return }
@@ -478,7 +491,7 @@ final class AudioPipelineCoordinator {
     func setBRIREnginesBatchSmooth(music: MIMOConvolverEngine?, updateMusic: Bool,
                                    atmos: MIMOConvolverEngine?, updateAtmos: Bool,
                                    updatedSpatialMode: SpatialMode? = nil) async {
-        guard updateMusic || updateAtmos else { return }
+        guard updateMusic || updateAtmos || updatedSpatialMode != nil else { return }
         await runSerialized(mutatingWetChain: true) {
             let rate = self.currentOutputDevice?.sampleRate ?? 48_000
             if self.isIOProcRunning {
@@ -520,6 +533,19 @@ final class AudioPipelineCoordinator {
         let fadeAtmos = atmos != nil && !isBypassed && isLiveMultichannelActive
         if fadeMusic, let music { renderEngine.beginMusicBRIRCrossfade(to: music) }
         if fadeAtmos, let atmos { renderEngine.beginAtmosBRIRCrossfade(to: atmos) }
+        // Remain cancellable through retirement and the final pre-publication guard.
+        // Only the already-published fade is shielded from cancelled sleeps.
+        if fadeMusic || fadeAtmos {
+            await Task { @MainActor in
+                await self.finishRoomFade(music, atmos, fadeMusic, fadeAtmos, version)
+            }.value
+        } else {
+            await finishRoomFade(music, atmos, false, false, version)
+        }
+    }
+
+    private func finishRoomFade(_ music: MIMOConvolverEngine?, _ atmos: MIMOConvolverEngine?,
+                                _ fadeMusic: Bool, _ fadeAtmos: Bool, _ version: UInt64) async {
         for _ in 0..<18 {
             // After publication the candidate must be committed or cleared by a drained stop.
             if revision != version { return }

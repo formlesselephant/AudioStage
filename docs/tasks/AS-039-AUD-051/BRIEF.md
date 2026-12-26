@@ -1,0 +1,2 @@
+# AS-039-AUD-051 r1 · 选择与校准
+静态独立，D development/v3.9.0 HEAD 8cf25ff，GIT_OPTIONAL_LOCKS=0，读 AGENTS.md、本页、相关 Sources/AudioStage 及 Tests/AudioStageTests。先自定放行判据，审 AppController.swift e91b9d5397c3、AUPluginManager.swift 81830deb3170、AURequestRecoveryTests.swift 44f793e32ae0，前后核 SHA256。仅核 AU 选择、切率、恢复、状态保全与真实接线对应性。缺失不替换、不放未校准 Wet，None 能保存，最后请求与执行一致；报告足以改变交付决定的具体缺陷，不扩展插件兼容性。禁止其他材料、构建、测试、运行、联网、设备、服务、写入、委派。回复交冻结中文结论。

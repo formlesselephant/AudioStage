@@ -111,6 +111,11 @@ enum BRIRChannelFormat: Sendable, Equatable {
     }
 }
 
+enum BRIRUsage: String, Sendable, Equatable {
+    case music = "Music"
+    case atmos = "Atmos"
+}
+
 enum BRIRCategory: String, Sendable, Equatable {
     case preset
     case personal
@@ -183,10 +188,11 @@ struct PreparedBRIR: Sendable {
     let maxIRLength: Int
 }
 
-enum BRIRLibraryError: LocalizedError {
+enum BRIRLibraryError: LocalizedError, Equatable {
     case unsupportedFormat(Int)
     case unreadableFile(String)
     case resampleFailed(String)
+    case missingRequiredIRs(usage: BRIRUsage, speakers: [String])
 
     var errorDescription: String? {
         switch self {
@@ -196,6 +202,8 @@ enum BRIRLibraryError: LocalizedError {
             return "Failed to read BRIR · \(detail)"
         case .resampleFailed(let detail):
             return "Failed to resample BRIR · \(detail)"
+        case .missingRequiredIRs(let usage, let speakers):
+            return "\(usage.rawValue) BRIR is missing impulse responses for: \(speakers.joined(separator: ", "))"
         }
     }
 }
@@ -312,6 +320,12 @@ final class BRIRLibrary: @unchecked Sendable {
         "Atmos - ASH Cinema Room.wav": "Cinema - ASH Hall.wav",
     ]
 
+    static func resolvedName(_ filename: String?, exists: (String) -> Bool) -> String? {
+        guard let filename, let migrated = legacyFilenameMap[filename], !exists(filename), exists(migrated)
+        else { return filename }
+        return migrated
+    }
+
     func preset(forFilename filename: String?) -> BRIRPreset? {
         guard let filename, !filename.isEmpty else { return nil }
         let isPersonal = filename.hasPrefix("\(Self.personalSubdirectoryName)/")
@@ -387,11 +401,13 @@ final class BRIRLibrary: @unchecked Sendable {
     /// resamples via `AVAudioConverter (.max)` with exact `inRate / outRate` impulse integral gain preservation,
     /// applies smooth half-cosine truncation per `roomTail`, and optionally applies a single global pink-noise
     /// loudness scalar (`autoLevel`) targeting dry stereo power minus 3.5 dB headroom (no EQ/ILD change).
+    /// Pass a usage to require the speakers that its renderer needs. `nil` retains the legacy any-speaker check.
     func loadAndPrepare(
         preset: BRIRPreset,
         targetSampleRate: Double,
         roomTail: BRIRRoomTail,
-        autoLevel: Bool = true
+        autoLevel: Bool = true,
+        usage: BRIRUsage? = nil
     ) throws -> PreparedBRIR {
         let file: AVAudioFile
         do {
@@ -469,6 +485,22 @@ final class BRIRLibrary: @unchecked Sendable {
             rawChannels.append(arr)
         }
 
+        return try Self.prepareDecodedChannels(rawChannels, preset: preset, format: format,
+            sourceSampleRate: sourceSR, targetSampleRate: targetSampleRate,
+            roomTail: roomTail, autoLevel: autoLevel, usage: usage)
+    }
+
+    /// Prepares finite decoded PCM whose channel count and order match `format`.
+    static func prepareDecodedChannels(
+        _ rawChannels: [[Float]],
+        preset: BRIRPreset,
+        format: BRIRChannelFormat,
+        sourceSampleRate: Double,
+        targetSampleRate: Double,
+        roomTail: BRIRRoomTail,
+        autoLevel: Bool,
+        usage: BRIRUsage?
+    ) throws -> PreparedBRIR {
         let canonicalRaw = Self.remapToCanonical22(rawChannels: rawChannels, format: format)
 
         let targetSR = max(8_000.0, targetSampleRate)
@@ -489,7 +521,7 @@ final class BRIRLibrary: @unchecked Sendable {
 
             let resampledL = try Self.resampleAndTrim(
                 srcL,
-                from: sourceSR,
+                from: sourceSampleRate,
                 to: targetSR,
                 maxFrames: maxTargetFrames,
                 fadeOutFrames: truncationFadeFrames,
@@ -497,7 +529,7 @@ final class BRIRLibrary: @unchecked Sendable {
             )
             let resampledR = try Self.resampleAndTrim(
                 srcR,
-                from: sourceSR,
+                from: sourceSampleRate,
                 to: targetSR,
                 maxFrames: maxTargetFrames,
                 fadeOutFrames: truncationFadeFrames,
@@ -514,6 +546,9 @@ final class BRIRLibrary: @unchecked Sendable {
             }
         }
 
+        if let usage {
+            try Self.validateRequiredIRs(format: format, activeSpeakers: activeSpeakers, usage: usage)
+        }
         guard maxLen > 0 else {
             throw BRIRLibraryError.unreadableFile("BRIR contains only silence")
         }
@@ -574,6 +609,30 @@ final class BRIRLibrary: @unchecked Sendable {
             activeSpeakers: activeSpeakers,
             maxIRLength: maxLen
         )
+    }
+
+    /// Validates the post-trim activity mask used by the convolver. Either ear can activate a speaker.
+    /// Reuse this check when sharing a prepared BRIR between usages without decoding it again.
+    static func validateRequiredIRs(format: BRIRChannelFormat, activeSpeakers: [Bool], usage: BRIRUsage) throws {
+        let requiredCount: Int
+        switch (usage, format) {
+        case (.music, _), (.atmos, .stereo4ch):
+            // Music gates optional speakers on activity; 4ch Atmos folds into L/R.
+            requiredCount = 2
+        case (.atmos, .hesuvi7ch), (.atmos, .hesuvi14ch):
+            // These Atmos layouts fold heights into the horizontal bed.
+            requiredCount = 7
+        case (.atmos, .atmos714_22ch):
+            requiredCount = 11
+        }
+        // See PreparedBRIR's canonical order. LFE is rendered separately and has no IR pair.
+        let names = ["L", "R", "C", "Ls", "Rs", "Rls", "Rrs", "Vhl", "Vhr", "Ltr", "Rtr"]
+        let missing: [String] = names.prefix(requiredCount).enumerated().compactMap { index, name in
+            index < activeSpeakers.count && activeSpeakers[index] ? nil : name
+        }
+        if !missing.isEmpty {
+            throw BRIRLibraryError.missingRequiredIRs(usage: usage, speakers: missing)
+        }
     }
 
     /// Detects the average sample index of the Front L->L and R->R direct-sound main peak

@@ -1,0 +1,2 @@
+# AS-039-AUD-052 r1 · 房间宿主
+静态独立，D development/v3.9.0 HEAD 8cf25ff，GIT_OPTIONAL_LOCKS=0，读 AGENTS.md、本页、相关 Sources/AudioStage 及 Tests/AudioStageTests。先自定放行判据，审 AppController.swift e91b9d5397c3、RoomSelection.swift 60a963b1e023、AudioPipelineCoordinator.swift b4fe2425d4e9、RoomSelectionTests.swift 41672330344c，前后核 SHA256。仅核房间选择与宿主接入，Off 保持、快速反选、单链打断批次、失败兼容保旧及实际提交/所有权，报告能改变交付决定的具体缺陷。禁止其他材料、构建、测试、运行、联网、设备、服务、写入、委派。回复交冻结中文结论。

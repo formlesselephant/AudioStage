@@ -1,0 +1,2 @@
+# AS-039-DEV-045 r1 · P06
+按 docs/tasks/RC3_G2.md，W inode 51446199。仅改 W Sources/AudioStage/Audio/MIMOConvolverEngine.swift、Tests/AudioStageTests/SpatialTransitionBoundaryTests.swift。额外只读相对 D ../../active/g0e/AS-039-DEV-024-r1/Tests/AudioStageTests/SpatialTransitionBoundaryTests.swift 已有反例，改成正式回归。修复分块整块漏喂及空窗冻结历史，不回放过期音频、自然短尾保留。不同布局/掩码、非整块与长窗，合成 PCM 正反对照；实时不分配、不锁、不改音色，说明开销。测试与生产可独立带入。

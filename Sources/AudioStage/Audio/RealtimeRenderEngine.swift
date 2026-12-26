@@ -110,11 +110,17 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var mixedDelayRemaining = 0
     private var auSafety = AUOutputSafety()
     private let auRequired = Atomic<Bool>(false)
+    // The previous owner can remain pinned after a failed drain, not authorized.
+    private let auRevoked = Atomic<Bool>(false)
+    private var clearedRevokedLimiter = false // IO thread or drained graph only
     private let auFault = Atomic<Bool>(false)
     private let foldActive = Atomic<Bool>(false)
     var hasAUOutputFault: Bool { auFault.load(ordering: .acquiring) }
     var isUsingAtmosFold: Bool { foldActive.load(ordering: .acquiring) }
-    func requireAU(_ required: Bool) { auRequired.store(required, ordering: .releasing) }
+    func requireAU(_ required: Bool) {
+        auRevoked.store(required, ordering: .releasing)
+        auRequired.store(required, ordering: .releasing)
+    }
 
     @MainActor func onRenderStatus(_ handler: @escaping @MainActor @Sendable () -> Void) {
         events.listen(.renderStatus, handler: handler)
@@ -286,7 +292,23 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Per-callback state written and read strictly on the single Core Audio IO thread.
     private final class PullStorage {
         let left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>
+        var sampleTime = 0.0
         var frames = 0
+        var failed = false
+
+        func reject() -> OSStatus {
+            failed = true
+            return kAudio_ParamError
+        }
+
+        // A previously borrowed slice must never become scratch for another pull.
+        func isCopyTarget(_ dst: UnsafeMutableRawPointer) -> Bool {
+            let address = UInt(bitPattern: dst)
+            let bytes = UInt(RealtimeRenderEngine.maxFrames * MemoryLayout<Float>.stride)
+            return address.isMultiple(of: UInt(MemoryLayout<Float>.alignment)) &&
+                (address &- UInt(bitPattern: left)) >= bytes && (address &- UInt(bitPattern: right)) >= bytes
+        }
+
         init(count: Int) {
             left = .allocate(capacity: count); left.initialize(repeating: 0, count: count)
             right = .allocate(capacity: count); right.initialize(repeating: 0, count: count)
@@ -793,7 +815,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         invalidateGainIntent()
         auSafety.reset(rate: currentSampleRate)
         auFault.store(false, ordering: .releasing)
+        if auRenderBlock != nil || renderBlock != nil { peakLimiter.reset() }
+        clearedRevokedLimiter = false
         auRenderBlock = renderBlock
+        if renderBlock != nil { auRevoked.store(false, ordering: .releasing) }
         // A late event belongs to the instance, not to a newly captured block.
         // Preserve the obligation on reattachment, never transfer it to a new AU.
         if renderBlock == nil || auOwner !== owner { resetAttachedAU = false }
@@ -994,7 +1019,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
         let wetOnly = fullyWet && !dryEnvelope
         var unitFailed = false
-        let awaitingAU = auRenderBlock == nil && auRequired.load(ordering: .acquiring)
+        let awaitingAU = auRevoked.load(ordering: .acquiring) ||
+            (auRenderBlock == nil && auRequired.load(ordering: .acquiring))
+        // A failed detach retains the old owner. Purge its lookahead once before
+        // mixing even a single Dry frame; Atmos shares the limiter with Bypass.
+        if awaitingAU && !clearedRevokedLimiter { peakLimiter.reset() }
+        clearedRevokedLimiter = awaitingAU
         let wantDryReference = (targetWet < 1.0 || wetProgress < 1.0 || telemetryEnabled || loudnessMeasureActive)
 
         if isDiscreteAtmos && (wantDryReference || graphDelay > 0) {
@@ -1121,9 +1151,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             var postAULeft: UnsafePointer<Float> = UnsafePointer(spatialLeft)
             var postAURight: UnsafePointer<Float> = UnsafePointer(spatialRight)
 
-            if let renderBlock = auRenderBlock, let pullBlock = pullInputBlock {
-                pullStorage.frames = frames
-
+            if !awaitingAU, let renderBlock = auRenderBlock, let pullBlock = pullInputBlock {
                 let byteSize = UInt32(frames * MemoryLayout<Float>.size)
                 // A successful AU may still write fewer frames than requested. Do not
                 // leave previous audio in the unwritten suffix. Restore a corrupted header.
@@ -1147,6 +1175,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 timestamp.mHostTime = inNow.pointee.mHostTime
                 timestamp.mFlags = AudioTimeStampFlags.sampleTimeValid.union(.hostTimeValid)
 
+                pullStorage.sampleTime = timestamp.mSampleTime
+                pullStorage.frames = frames
+                pullStorage.failed = false
                 let status = renderBlock(
                     &actionFlags,
                     &timestamp,
@@ -1156,7 +1187,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     pullBlock
                 )
 
-                let valid = status == noErr && AUOutputSafety.valid(auOutputBufferList, outLeft, outRight, bytes: byteSize)
+                pullStorage.frames = 0
+                // An AU can swallow a failed pull and still return its stale scratch data.
+                let valid = status == noErr && !pullStorage.failed &&
+                    AUOutputSafety.valid(auOutputBufferList, outLeft, outRight, bytes: byteSize)
                 if valid && actionFlags.contains(.unitRenderAction_OutputIsSilence) {
                     outLeft.update(repeating: 0, count: frames)
                     outRight.update(repeating: 0, count: frames)
@@ -1479,8 +1513,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             renderedRight = UnsafePointer(outRight)
         }
 
-        // A device change may have armed protection while this block was being rendered.
-        if volumeTicket.load(ordering: .acquiring) != 0 {
+        // Recheck at publication: the limiter can still contain the previous owner's samples.
+        if volumeTicket.load(ordering: .acquiring) != 0 ||
+            (targetWet > 0 && awaitingAU) || (!awaitingAU && auRevoked.load(ordering: .acquiring)) {
             masterProgress = 0
             zeroOutputBuffers(outBuffers)
             return noErr
@@ -2190,71 +2225,63 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
 
     private func setupPullInputBlock() {
-        let srcLeft = spatialLeft
-        let srcRight = spatialRight
-        let maxCap = Self.maxFrames
-
-        pullInputBlock = { [pullStorage] _, _, frameCount, _, inputDataList in
-            let requested = min(Int(frameCount), maxCap)
-            let available = min(requested, pullStorage.frames)
-            let byteSize = UInt32(requested * MemoryLayout<Float>.size)
-
-            let buffers = UnsafeMutableAudioBufferListPointer(inputDataList)
-            if buffers.count >= 2 {
-                for ch in 0..<2 {
-                    let source = (ch == 0) ? srcLeft : srcRight
-                    buffers[ch].mNumberChannels = 1
-                    buffers[ch].mDataByteSize = byteSize
-                    if let dstRaw = buffers[ch].mData {
-                        let dst = dstRaw.assumingMemoryBound(to: Float.self)
-                        if available > 0 {
-                            dst.update(from: source, count: available)
-                        }
-                        if requested > available {
-                            dst.advanced(by: available).update(repeating: 0, count: requested - available)
-                        }
-                    } else {
-                        buffers[ch].mData = UnsafeMutableRawPointer(source)
-                    }
-                }
-            } else if buffers.count == 1 {
-                let channels = Int(buffers[0].mNumberChannels)
-                if channels == 1 {
-                    buffers[0].mDataByteSize = byteSize
-                    if let dstRaw = buffers[0].mData {
-                        let dst = dstRaw.assumingMemoryBound(to: Float.self)
-                        if available > 0 {
-                            dst.update(from: srcLeft, count: available)
-                        }
-                        if requested > available {
-                            dst.advanced(by: available).update(repeating: 0, count: requested - available)
-                        }
-                    } else {
-                        buffers[0].mData = UnsafeMutableRawPointer(srcLeft)
-                    }
-                } else if channels >= 2, let dstRaw = buffers[0].mData {
-                    buffers[0].mDataByteSize = UInt32(requested * channels * MemoryLayout<Float>.size)
-                    let dst = dstRaw.assumingMemoryBound(to: Float.self)
-                    var idx = 0
-                    for frame in 0..<available {
-                        dst[idx] = srcLeft[frame]
-                        dst[idx + 1] = srcRight[frame]
-                        if channels > 2 {
-                            for ch in 2..<channels {
-                                dst[idx + ch] = 0
-                            }
-                        }
-                        idx += channels
-                    }
-                    if requested > available {
-                        dst.advanced(by: available * channels).update(
-                            repeating: 0,
-                            count: (requested - available) * channels
-                        )
-                    }
-                }
+        pullInputBlock = { [pullStorage] _, time, frameCount, bus, inputDataList in
+            // The host has exactly one live slice. A repeated pull is not a cursor advance.
+            let frames = pullStorage.frames
+            let requested = Int(frameCount)
+            guard bus == 0, frames > 0, time.pointee.mFlags.contains(.sampleTimeValid),
+                  let offset = Int(exactly: time.pointee.mSampleTime - pullStorage.sampleTime),
+                  offset >= 0, offset <= frames, requested <= frames - offset else {
+                return pullStorage.reject()
             }
 
+            let buffers = UnsafeMutableAudioBufferListPointer(inputDataList)
+            guard buffers.count == 1 || buffers.count == 2 else { return pullStorage.reject() }
+            let bytes = UInt32(requested * MemoryLayout<Float>.stride)
+            let left = pullStorage.left.advanced(by: offset)
+            let right = pullStorage.right.advanced(by: offset)
+            if buffers.count == 1 && buffers[0].mNumberChannels == 2 {
+                // There is no interleaved backing store to lend.
+                guard let data = buffers[0].mData, buffers[0].mDataByteSize >= 2 * bytes,
+                      pullStorage.isCopyTarget(data) else { return pullStorage.reject() }
+                let dst = data.assumingMemoryBound(to: Float.self)
+                for i in 0..<requested {
+                    dst[2 * i] = left[i]
+                    dst[2 * i + 1] = right[i]
+                }
+                buffers[0].mDataByteSize = 2 * bytes
+                return noErr
+            }
+
+            // Preflight both planes before publishing a pointer, changing a size or copying.
+            if buffers.count == 2, let a = buffers[0].mData, let b = buffers[1].mData {
+                let x = UInt(bitPattern: a), y = UInt(bitPattern: b)
+                guard max(x, y) - min(x, y) >= UInt(bytes) else { return pullStorage.reject() }
+            }
+            for ch in 0..<buffers.count {
+                let b = buffers[ch]
+                if let dst = b.mData {
+                    let source = ch == 0 ? left : right
+                    guard b.mNumberChannels == 1, b.mDataByteSize >= bytes,
+                          dst == UnsafeMutableRawPointer(source) || pullStorage.isCopyTarget(dst) else {
+                        return pullStorage.reject()
+                    }
+                } else if b.mNumberChannels != 1 && !(buffers.count == 2 && b.mNumberChannels == 0) {
+                    return pullStorage.reject()
+                }
+            }
+            for ch in 0..<buffers.count {
+                let source = ch == 0 ? left : right
+                buffers[ch].mNumberChannels = 1
+                buffers[ch].mDataByteSize = bytes
+                if let dst = buffers[ch].mData {
+                    if dst != UnsafeMutableRawPointer(source) {
+                        dst.assumingMemoryBound(to: Float.self).update(from: source, count: requested)
+                    }
+                } else if requested > 0 {
+                    buffers[ch].mData = UnsafeMutableRawPointer(source)
+                }
+            }
             return noErr
         }
     }

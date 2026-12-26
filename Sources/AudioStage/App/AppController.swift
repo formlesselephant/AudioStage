@@ -98,20 +98,58 @@ final class ProfileHandoff {
     }
 }
 
+/// Only the endpoints vary. Both hosts execute the same selection, handoff and load tasks.
 @MainActor
-final class AppController {
+protocol AURequestPipeline: AnyObject {
+    var currentOutputDevice: OutputDeviceInfo? { get }
+    var canConfigureWhileStopped: Bool { get }
+    var isAUDetached: Bool { get }
+    func requireAU(_ required: Bool)
+    func detachAU() -> Bool
+    func swapAU(_ unit: (any AUHostUnit)?, ifCurrent: @escaping @MainActor () -> Bool) async -> Bool
+    func stoppedAU(_ block: AURenderBlock?, owner: (any AUHostUnit)?)
+}
+
+extension AudioPipelineCoordinator: AURequestPipeline {
+    func swapAU(_ unit: (any AUHostUnit)?, ifCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        guard unit == nil || unit is AUAudioUnit else { return false }
+        return await setAURenderBlockSmooth(unit as? AUAudioUnit, ifCurrent: ifCurrent)
+    }
+
+    func stoppedAU(_ block: AURenderBlock?, owner: (any AUHostUnit)?) {
+        precondition(owner == nil || owner is AUAudioUnit)
+        setAURenderBlockWhileStopped(block, owner: owner as? AUAudioUnit)
+    }
+}
+
+@MainActor
+protocol AURequestHost: AnyObject {
+    associatedtype Pipeline: AURequestPipeline
+    var pipeline: Pipeline { get }
+    var preferences: PreferencesStore { get }
+    var profiles: ProfileHandoff { get }
+    var pluginManager: AUPluginManager { get }
+    var pluginLoadError: String? { get set }
+    var activeLoadTask: Task<Void, Never>? { get set }
+    var canHostPluginNow: Bool { get }
+    func confirmedProfileUID(sameInstance: Bool) -> String?
+    func applyActiveSettings()
+    func invalidateWindow(hide: Bool)
+    func presentUnit(_ unit: any AUHostUnit, name: String, open: Bool)
+    func refreshAUUI()
+}
+
+@MainActor
+final class AppController: AURequestHost {
     private static let generalTargetSampleRate: Double = 96_000.0
     private static let standbyTimeoutSeconds: Int = 30
 
-    private enum BRIRTarget {
-        case music
-        case atmos
-    }
+    private let roomSelection = RoomSelection()
 
-    private let preferences = PreferencesStore()
+    let preferences = PreferencesStore()
     private let stateStore = AUStateStore()
-    private lazy var pluginManager = AUPluginManager(stateStore: stateStore)
-    private let pipeline = AudioPipelineCoordinator()
+    private(set) lazy var pluginManager = AUPluginManager(stateStore: stateStore)
+    let pipeline = AudioPipelineCoordinator()
     private let virtualReceiver = VirtualReceiverManager()
     private let brirLibrary = BRIRLibrary()
     private lazy var pluginWindowController = PluginWindowController(
@@ -126,14 +164,13 @@ final class AppController {
     private var statusBarController: StatusBarController?
     private var systemMonitor: AudioSystemMonitor?
     private var availableBRIRPresets: [BRIRPreset] = []
-    private var pluginLoadError: String?
+    var pluginLoadError: String?
     private var brirLoadError: String?
-    private var activeLoadTask: Task<Void, Never>?
-    private var musicBRIRSwapTask: Task<Void, Never>?
-    private var atmosBRIRSwapTask: Task<Void, Never>?
-    private var brirBatchSwapTask: Task<Void, Never>?
+    var activeLoadTask: Task<Void, Never>?
+    private var installedRoomUID: String?
     private let routes = RouteTransactions()
     private var pendingDeviceCheck = false
+    private var needsOutputChoice = false
     private var volumeCheckTask: Task<Void, Never>?
     private var blockedVolumeTicket: UInt64?
     private var volumeWarning: VolumeWarningPanel?
@@ -145,7 +182,7 @@ final class AppController {
     private var isSwitchingSampleRate: Bool { switchingTicket != nil }
     private var isSystemSleeping = false
     private var isStandbyActive = false
-    private let profiles = ProfileHandoff()
+    let profiles = ProfileHandoff()
     private var activeProfileDeviceUID: String? { profiles.activeUID }
     private var virtualRoutingCooldownUntil: Date = .distantPast
 
@@ -582,6 +619,7 @@ final class AppController {
         guard confirmedProfileUID() != nil else { return }
         preferences.spatialMode = mode
         pipeline.setSpatialMode(mode)
+        reloadActiveBRIRsBatchSmooth()
         persistCurrentDeviceProfile()
         refreshUI()
     }
@@ -671,14 +709,7 @@ final class AppController {
         }
     }
 
-    private func currentSelectedPluginIDForProfile() -> String? {
-        if pluginManager.isExplicitlyNoneSelected {
-            return AUStateStore.nonePluginSentinel
-        }
-        return pluginManager.selectedDescriptor?.id
-    }
-
-    private func confirmedProfileUID(sameInstance: Bool = true) -> String? {
+    func confirmedProfileUID(sameInstance: Bool = true) -> String? {
         guard !isSystemSleeping, let uid = activeProfileDeviceUID,
               let device = pipeline.currentOutputDevice,
               profiles.accepts(uid: uid, managerUID: pluginManager.activeDeviceUID,
@@ -688,40 +719,12 @@ final class AppController {
         return uid
     }
 
-    private func persistCurrentDeviceProfile() {
-        guard let uid = confirmedProfileUID() else { return }
-        let profile = preferences.currentSettingsProfile(selectedPluginID: currentSelectedPluginIDForProfile())
-        if !profiles.save(profile, for: uid, write: preferences.saveDeviceProfile) { refreshUI() }
-    }
-
-    /// An unreadable pending restore has no owner to save. It may be abandoned for None,
-    /// unlike a failed write, which must keep the original instance and UID alive.
-    private func saveOwnedUnit() -> Bool {
-        ProfileHandoff.saveOwnedUnit(uid: pluginManager.activeDeviceUID, stateError: pluginManager.stateError,
-                                     dirty: pluginManager.hasUnsavedState) {
-            pluginManager.saveCurrentStateNow() && !pluginManager.hasUnsavedState
-        }
-    }
-
-    private func canReplacePlugin() -> Bool {
-        guard profiles.flush(preferences.saveDeviceProfile), saveOwnedUnit() else {
-            refreshUI()
-            return false
-        }
-        return true
-    }
-
     private func prepareProfileWhileStopped(_ device: OutputDeviceInfo?) -> Bool {
         guard pipeline.canConfigureWhileStopped else { return false }
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        pipeline.requireAU(true)
-        pipeline.setAURenderBlockWhileStopped(nil)
+        beginStoppedAUChange()
         let target = device.flatMap { preferences.isDeviceEnabled($0.uid) ? $0 : nil }
         if target?.uid != activeProfileDeviceUID {
-            musicBRIRSwapTask?.cancel()
-            atmosBRIRSwapTask?.cancel()
-            brirBatchSwapTask?.cancel()
+            roomSelection.cancel()
             pluginWindowController.hide()
             pluginWindowController.invalidateLoadedUnit()
         }
@@ -732,6 +735,63 @@ final class AppController {
                 return false
             }
         }
+        return activateStoppedProfile(target)
+    }
+
+    func applyActiveSettings() {
+        pipeline.setSpatialMode(preferences.spatialMode)
+        pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
+        pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
+        pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
+    }
+
+    func invalidateWindow(hide: Bool) {
+        if hide { pluginWindowController.hide() }
+        pluginWindowController.invalidateLoadedUnit()
+    }
+
+    func presentUnit(_ unit: any AUHostUnit, name: String, open: Bool) {
+        guard let native = unit as? AUAudioUnit else { return }
+        if open { pluginWindowController.show(for: native, title: name) }
+        else { pluginWindowController.refreshIfVisible(for: native, title: name) }
+    }
+
+    func refreshAUUI() { refreshUI() }
+}
+
+extension AURequestHost {
+    func persistCurrentDeviceProfile() {
+        guard let uid = confirmedProfileUID(sameInstance: true) else { return }
+        let profile = preferences.currentSettingsProfile(selectedPluginID: pluginManager.requestedPluginID)
+        if !profiles.save(profile, for: uid, write: preferences.saveDeviceProfile) { refreshAUUI() }
+    }
+
+    /// An unreadable pending restore has no owner to save. It may be abandoned for None,
+    /// unlike a failed write, which must keep the original instance and UID alive.
+    func saveOwnedUnit() -> Bool {
+        ProfileHandoff.saveOwnedUnit(uid: pluginManager.activeDeviceUID, stateError: pluginManager.stateError,
+                                     dirty: pluginManager.hasUnsavedState) {
+            pluginManager.saveCurrentStateNow() && !pluginManager.hasUnsavedState
+        }
+    }
+
+    private func canReplacePlugin() -> Bool {
+        guard profiles.flush(preferences.saveDeviceProfile), saveOwnedUnit() else {
+            refreshAUUI()
+            return false
+        }
+        return true
+    }
+
+    func beginStoppedAUChange() {
+        activeLoadTask?.cancel()
+        activeLoadTask = nil
+        pipeline.requireAU(true)
+        pipeline.stoppedAU(nil, owner: nil)
+    }
+
+    func activateStoppedProfile(_ target: OutputDeviceInfo?) -> Bool {
         let ready = profiles.activate(target?.uid, stopped: pipeline.canConfigureWhileStopped,
             read: preferences.readDeviceProfile, write: preferences.saveDeviceProfile,
             bind: { uid in
@@ -746,34 +806,42 @@ final class AppController {
                 return self.pluginManager.setActiveDeviceUID(uid)
             },
             apply: applyDeviceProfileWhileStopped,
-            initial: { self.preferences.currentSettingsProfile(selectedPluginID: self.currentSelectedPluginIDForProfile()) })
-        guard let target, activeProfileDeviceUID == target.uid, pluginManager.activeDeviceUID == target.uid,
-              !pluginManager.hasUnsavedState || saveOwnedUnit() else { return false }
+            initial: { self.preferences.currentSettingsProfile(selectedPluginID: self.pluginManager.requestedPluginID) })
+        guard let target, profiles.activeUID == target.uid, pluginManager.activeDeviceUID == target.uid,
+              !pluginManager.hasUnsavedState || saveOwnedUnit(), pipeline.isAUDetached,
+              pluginManager.alignStoppedSelection() else { return false }
+        if pluginManager.requiresPlugin && pluginManager.requestedDescriptor == nil {
+            pluginLoadError = "Selected Audio Unit unavailable. Reconnect or choose None."
+            return false
+        }
         // A failed initial profile write still leaves a pending AU restore. Do not expose the old unit.
         return pluginManager.applyPendingDeviceStateIfNeeded() && ready
     }
 
     private func applyDeviceProfileWhileStopped(_ profile: DeviceAudioProfile) -> Bool {
         guard pipeline.canConfigureWhileStopped, pipeline.isAUDetached else { return false }
-        if let savedPluginID = profile.selectedPluginID {
-            if savedPluginID == AUStateStore.nonePluginSentinel {
-                guard pluginManager.selectNonePlugin(saveCurrent: false) else { return false }
-            } else if let desc = pluginManager.availablePlugins.first(where: { $0.id == savedPluginID }),
-                      pluginManager.selectedDescriptor?.id != desc.id {
-                guard pluginManager.unloadInstanceKeepingSelection() else { return false }
-                pluginManager.selectDescriptorWithoutLoading(desc)
-            }
-        }
+        if let id = profile.selectedPluginID { pluginManager.rememberRequest(id) }
         preferences.applyDeviceProfileToActivePreferences(profile)
-        pipeline.setSpatialMode(preferences.spatialMode)
-        pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
-        pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
-        pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
-        pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
-
+        applyActiveSettings()
         return true
     }
 
+    func syncStoppedAU(ready: Bool, rate: Double) {
+        pipeline.requireAU(ProfileHandoff.requiresAU(ready: ready, selected: pluginManager.requiresPlugin,
+                                                     stateError: pluginManager.stateError))
+        if ready, pluginManager.audioUnit != nil {
+            do {
+                let updatedBlock = try pluginManager.updateSampleRate(rate)
+                pipeline.stoppedAU(updatedBlock, owner: pluginManager.audioUnit)
+            } catch {
+                pipeline.stoppedAU(nil, owner: nil)
+                pluginLoadError = error.localizedDescription
+            }
+        }
+    }
+}
+
+extension AppController {
     // MARK: - BRIR Actions (Independent Music & Atmos 7.1.4 Engines)
 
     private func selectMusicBRIR(filename: String?) {
@@ -781,21 +849,9 @@ final class AppController {
         preferences.musicBRIRFilename = filename
         brirLoadError = nil
 
-        // When picking a custom Music BRIR while Spatial is Off (or 4ch BRIR under Surround),
-        // fold the layout switch into the exact same atomic BRIR swap to prevent double transitions.
-        var deferredSpatialMode: SpatialMode?
-        if let filename, !filename.isEmpty, let preset = brirLibrary.preset(forFilename: filename) {
-            if preferences.spatialMode == .off {
-                preferences.spatialMode = .nearfield
-                deferredSpatialMode = .nearfield
-            } else if !preset.format.hasSurroundChannels && preferences.spatialMode.usesSurroundHRTF {
-                preferences.spatialMode = .nearfield
-                deferredSpatialMode = .nearfield
-            }
-        }
-
+        // An uncommitted candidate must not change the saved layout.
         persistCurrentDeviceProfile()
-        swapBRIRSmooth(target: .music, updatedSpatialMode: deferredSpatialMode)
+        reloadActiveBRIRsBatchSmooth()
     }
 
     private func selectAtmosBRIR(filename: String?) {
@@ -803,7 +859,7 @@ final class AppController {
         preferences.atmosBRIRFilename = filename
         brirLoadError = nil
         persistCurrentDeviceProfile()
-        swapBRIRSmooth(target: .atmos)
+        reloadActiveBRIRsBatchSmooth()
     }
 
     private func selectMusicBRIRRoomTail(_ tail: BRIRRoomTail) {
@@ -811,7 +867,7 @@ final class AppController {
         preferences.musicBRIRRoomTail = tail
         persistCurrentDeviceProfile()
         if preferences.musicBRIRFilename != nil {
-            swapBRIRSmooth(target: .music)
+            reloadActiveBRIRsBatchSmooth()
         } else {
             refreshUI()
         }
@@ -822,7 +878,7 @@ final class AppController {
         preferences.atmosBRIRRoomTail = tail
         persistCurrentDeviceProfile()
         if preferences.sourceMode == .atmos714 && preferences.atmosBRIRFilename != nil {
-            swapBRIRSmooth(target: .atmos)
+            reloadActiveBRIRsBatchSmooth()
         } else {
             refreshUI()
         }
@@ -835,66 +891,61 @@ final class AppController {
 
     private func reloadActiveBRIRsBatchSmooth() {
         pipeline.invalidateGainIntent()
-        brirBatchSwapTask?.cancel()
-        musicBRIRSwapTask?.cancel()
-        atmosBRIRSwapTask?.cancel()
         brirLoadError = nil
-
-        let updateMusic = (preferences.musicBRIRFilename != nil)
-        let updateAtmos = (preferences.sourceMode == .atmos714 && preferences.atmosBRIRFilename != nil)
-
-        guard pipeline.isIOProcRunning, (updateMusic || updateAtmos) else {
+        guard pipeline.isIOProcRunning else {
+            roomSelection.cancel()
+            pipeline.setSpatialMode(preferences.spatialMode)
             refreshUI()
             return
         }
-
-        let musicPreset = updateMusic ? brirLibrary.preset(forFilename: preferences.musicBRIRFilename) : nil
-        let atmosPreset = updateAtmos ? brirLibrary.preset(forFilename: preferences.atmosBRIRFilename) : nil
-        let musicTail = preferences.musicBRIRRoomTail
-        let atmosTail = preferences.atmosBRIRRoomTail
-        let autoLevel = preferences.isBRIRAutoLevelEnabled
-        let sampleRate = currentRealOutputDeviceOrFetch()?.sampleRate ?? 48_000.0
-        let library = brirLibrary
-
-        brirBatchSwapTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+        let revision = pipeline.routeRevision
+        roomSelection.submit { [weak self] in
+            guard let self, self.pipeline.routeRevision == revision, self.pipeline.isIOProcRunning,
+                  let rate = self.pipeline.currentOutputDevice?.sampleRate else { return }
+            let request = self.roomRequest(rate: rate)
+            let library = self.brirLibrary
             do {
-                let (musicEngine, atmosEngine): (MIMOConvolverEngine?, MIMOConvolverEngine?) = try await Task.detached(priority: .userInitiated) {
-                    var builtMusic: MIMOConvolverEngine?
-                    var builtAtmos: MIMOConvolverEngine?
-                    if let mp = musicPreset {
-                        let prepared = try library.loadAndPrepare(
-                            preset: mp,
-                            targetSampleRate: sampleRate,
-                            roomTail: musicTail,
-                            autoLevel: autoLevel
-                        )
-                        builtMusic = MIMOConvolverEngine(prepared: prepared)
-                    }
-                    if let ap = atmosPreset {
-                        let prepared = try library.loadAndPrepare(
-                            preset: ap,
-                            targetSampleRate: sampleRate,
-                            roomTail: atmosTail,
-                            autoLevel: autoLevel
-                        )
-                        builtAtmos = MIMOConvolverEngine(prepared: prepared)
-                    }
-                    return (builtMusic, builtAtmos)
+                let pair = try await Task.detached(priority: .userInitiated) {
+                    try request.build(library)
                 }.value
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.pipeline.routeRevision == revision else { return }
+                let preset = request.updateMusic ? pair.music?.preset : self.pipeline.activeMusicBRIRPreset
+                let mode = RoomSelection.mode(self.preferences.spatialMode,
+                    hasSurround: preset?.format.hasSurroundChannels ?? true)
                 await self.pipeline.setBRIREnginesBatchSmooth(
-                    music: musicEngine,
-                    updateMusic: updateMusic,
-                    atmos: atmosEngine,
-                    updateAtmos: updateAtmos
-                )
+                    music: pair.music, updateMusic: request.updateMusic,
+                    atmos: pair.atmos, updateAtmos: request.updateAtmos,
+                    updatedSpatialMode: mode == self.pipeline.requestedSpatialMode ? nil : mode)
+                guard !Task.isCancelled, self.pipeline.routeRevision == revision else { return }
+                let remaining = self.roomRequest(rate: rate)
+                if remaining.updateMusic || remaining.updateAtmos || self.pipeline.requestedSpatialMode != mode {
+                    self.brirLoadError = "Room switch incomplete · Retry"
+                } else if mode != self.preferences.spatialMode {
+                    self.preferences.spatialMode = mode
+                    self.persistCurrentDeviceProfile()
+                }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.pipeline.routeRevision == revision else { return }
                 self.brirLoadError = error.localizedDescription
             }
             self.refreshUI()
         }
+    }
+
+    private func roomRequest(rate: Double) -> RoomRequest {
+        func resolved(_ name: String?) -> String? {
+            BRIRLibrary.resolvedName(name) { candidate in
+                FileManager.default.fileExists(atPath: brirLibrary.directoryURL.appendingPathComponent(candidate).path)
+            }
+        }
+        let music = resolved(preferences.musicBRIRFilename)
+        let atmos = preferences.sourceMode == .atmos714 ? resolved(preferences.atmosBRIRFilename) : nil
+        let mTail = preferences.musicBRIRRoomTail, aTail = preferences.atmosBRIRRoomTail
+        let auto = preferences.isBRIRAutoLevelEnabled
+        return RoomRequest(rate: rate, autoLevel: auto, music: music, atmos: atmos,
+            musicTail: mTail, atmosTail: aTail,
+            updateMusic: !pipeline.matchesMusicBRIR(filename: music, sampleRate: rate, roomTail: mTail, autoLevel: auto),
+            updateAtmos: !pipeline.matchesAtmosBRIR(filename: atmos, sampleRate: rate, roomTail: aTail, autoLevel: auto))
     }
 
     private func importBRIRFile() {
@@ -932,190 +983,30 @@ final class AppController {
         NSWorkspace.shared.open(brirLibrary.directoryURL)
     }
 
-    /// Unified smooth BRIR swap for both Stereo Music and Atmos 7.1.4 chains.
-    private func swapBRIRSmooth(target: BRIRTarget, updatedSpatialMode: SpatialMode? = nil) {
-        pipeline.invalidateGainIntent()
-        brirBatchSwapTask?.cancel()
-        switch target {
-        case .music:
-            musicBRIRSwapTask?.cancel()
-        case .atmos:
-            atmosBRIRSwapTask?.cancel()
-        }
-        brirLoadError = nil
-
-        let canSwapLive = pipeline.isIOProcRunning && (target == .music || preferences.sourceMode == .atmos714)
-        guard canSwapLive else {
-            if target == .music, let updatedSpatialMode {
-                pipeline.setSpatialMode(updatedSpatialMode)
-            }
-            refreshUI()
-            return
-        }
-
-        let filename = (target == .music) ? preferences.musicBRIRFilename : preferences.atmosBRIRFilename
-        let roomTail = (target == .music) ? preferences.musicBRIRRoomTail : preferences.atmosBRIRRoomTail
-        let autoLevel = preferences.isBRIRAutoLevelEnabled
-        let sampleRate = currentRealOutputDeviceOrFetch()?.sampleRate ?? 48_000.0
-
-        let alreadyMatches: Bool
-        switch target {
-        case .music:
-            alreadyMatches = (updatedSpatialMode == nil)
-                && pipeline.matchesMusicBRIR(filename: filename, sampleRate: sampleRate, roomTail: roomTail, autoLevel: autoLevel)
-        case .atmos:
-            alreadyMatches = pipeline.matchesAtmosBRIR(filename: filename, sampleRate: sampleRate, roomTail: roomTail, autoLevel: autoLevel)
-        }
-        if alreadyMatches {
-            refreshUI()
-            return
-        }
-
-        func commitEngine(_ engine: MIMOConvolverEngine?) async {
-            switch target {
-            case .music:
-                await pipeline.setMusicBRIREngineSmooth(engine, updatedSpatialMode: updatedSpatialMode)
-            case .atmos:
-                await pipeline.setAtmosBRIREngineSmooth(engine)
-            }
-        }
-
-        let preset: BRIRPreset?
-        if let filename {
-            if let found = brirLibrary.preset(forFilename: filename) {
-                preset = found
-            } else {
-                if target == .music {
-                    preferences.musicBRIRFilename = nil
-                } else {
-                    preferences.atmosBRIRFilename = nil
-                }
-                preset = nil
-            }
-        } else {
-            preset = nil
-        }
-
-        let library = brirLibrary
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard let preset else {
-                await commitEngine(nil)
-                self.refreshUI()
-                return
-            }
-
-            do {
-                let engine: MIMOConvolverEngine? = try await Task.detached(priority: .userInitiated) {
-                    let prepared = try library.loadAndPrepare(
-                        preset: preset,
-                        targetSampleRate: sampleRate,
-                        roomTail: roomTail,
-                        autoLevel: autoLevel
-                    )
-                    return MIMOConvolverEngine(prepared: prepared)
-                }.value
-                guard !Task.isCancelled else { return }
-                if let engine {
-                    await commitEngine(engine)
-                } else {
-                    self.brirLoadError = "Failed to initialize BRIR convolver"
-                    await commitEngine(nil)
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.brirLoadError = error.localizedDescription
-                await commitEngine(nil)
-            }
-            self.refreshUI()
-        }
-
-        switch target {
-        case .music:
-            musicBRIRSwapTask = task
-        case .atmos:
-            atmosBRIRSwapTask = task
-        }
-    }
 
     /// Synchronously builds and installs active Music (and Atmos when in 7.1.4 mode) BRIR engines
     /// while the IOProc is stopped (~3–6 ms, overlapping cleanly with DAC sample-rate re-clocking).
     /// Note: Even when Music and Atmos share the same BRIR file, they receive distinct `MIMOConvolverEngine`
     /// instances so mixed-playlist Stereo <-> Atmos crossfades never double-advance FDL state.
-    private func prepareActiveBRIRsWhileStopped(sampleRate: Double) {
-        guard pipeline.canConfigureWhileStopped else { return }
+    @discardableResult
+    private func prepareActiveBRIRsWhileStopped(sampleRate: Double) -> Bool {
+        guard pipeline.canConfigureWhileStopped else { return false }
+        roomSelection.cancel()
         brirLoadError = nil
-        let musicRoomTail = preferences.musicBRIRRoomTail
-        let atmosRoomTail = preferences.atmosBRIRRoomTail
-        let autoLevel = preferences.isBRIRAutoLevelEnabled
-        let needsAtmos = (preferences.sourceMode == .atmos714)
-
-        let musicFilename = preferences.musicBRIRFilename
-        let atmosFilename = needsAtmos ? preferences.atmosBRIRFilename : nil
-
-        let musicNeedsLoad = !pipeline.matchesMusicBRIR(filename: musicFilename, sampleRate: sampleRate, roomTail: musicRoomTail, autoLevel: autoLevel)
-        let atmosNeedsLoad = !pipeline.matchesAtmosBRIR(filename: atmosFilename, sampleRate: sampleRate, roomTail: atmosRoomTail, autoLevel: autoLevel)
-
-        var cachedPrepared: (filename: String, roomTail: BRIRRoomTail, prepared: PreparedBRIR)?
-
-        if musicNeedsLoad {
-            if let musicFilename, let preset = brirLibrary.preset(forFilename: musicFilename) {
-                do {
-                    let prepared = try brirLibrary.loadAndPrepare(
-                        preset: preset,
-                        targetSampleRate: sampleRate,
-                        roomTail: musicRoomTail,
-                        autoLevel: autoLevel
-                    )
-                    cachedPrepared = (musicFilename, musicRoomTail, prepared)
-                    if let engine = MIMOConvolverEngine(prepared: prepared) {
-                        pipeline.setMusicBRIREngineWhileStopped(engine)
-                    } else {
-                        brirLoadError = "Failed to initialize BRIR convolver"
-                        pipeline.setMusicBRIREngineWhileStopped(nil)
-                    }
-                } catch {
-                    brirLoadError = error.localizedDescription
-                    pipeline.setMusicBRIREngineWhileStopped(nil)
-                }
-            } else {
-                if musicFilename != nil {
-                    preferences.musicBRIRFilename = nil
-                }
-                pipeline.setMusicBRIREngineWhileStopped(nil)
-            }
-        }
-
-        if atmosNeedsLoad {
-            if let atmosFilename, let preset = brirLibrary.preset(forFilename: atmosFilename) {
-                do {
-                    let prepared: PreparedBRIR
-                    if let cached = cachedPrepared, cached.filename == atmosFilename, cached.roomTail == atmosRoomTail {
-                        prepared = cached.prepared
-                    } else {
-                        prepared = try brirLibrary.loadAndPrepare(
-                            preset: preset,
-                            targetSampleRate: sampleRate,
-                            roomTail: atmosRoomTail,
-                            autoLevel: autoLevel
-                        )
-                    }
-                    if let engine = MIMOConvolverEngine(prepared: prepared) {
-                        pipeline.setAtmosBRIREngineWhileStopped(engine)
-                    } else {
-                        brirLoadError = "Failed to initialize BRIR convolver"
-                        pipeline.setAtmosBRIREngineWhileStopped(nil)
-                    }
-                } catch {
-                    brirLoadError = error.localizedDescription
-                    pipeline.setAtmosBRIREngineWhileStopped(nil)
-                }
-            } else {
-                if atmosFilename != nil {
-                    preferences.atmosBRIRFilename = nil
-                }
-                pipeline.setAtmosBRIREngineWhileStopped(nil)
-            }
+        let request = roomRequest(rate: sampleRate)
+        do {
+            let pair = try request.build(brirLibrary)
+            if request.updateMusic { pipeline.setMusicBRIREngineWhileStopped(pair.music) }
+            if request.updateAtmos { pipeline.setAtmosBRIREngineWhileStopped(pair.atmos) }
+            installedRoomUID = activeProfileDeviceUID
+            let mode = RoomSelection.mode(preferences.spatialMode,
+                hasSurround: pipeline.activeMusicBRIRPreset?.format.hasSurroundChannels ?? true)
+            if mode != pipeline.requestedSpatialMode { pipeline.setSpatialMode(mode) }
+            return true
+        } catch {
+            brirLoadError = error.localizedDescription
+            return installedRoomUID != nil && installedRoomUID == activeProfileDeviceUID &&
+                pipeline.canKeepRooms(for: request, mode: preferences.spatialMode)
         }
     }
 
@@ -1273,60 +1164,83 @@ final class AppController {
     }
 
     private func openPluginWindow() {
-        guard confirmedProfileUID() != nil, let descriptor = pluginManager.selectedDescriptor,
+        guard confirmedProfileUID() != nil, let descriptor = pluginManager.requestedDescriptor,
               pluginManager.stateError == nil || pluginManager.hasUnsavedState else { return }
-        if let unit = pluginManager.audioUnit {
-            pluginWindowController.show(for: unit, title: descriptor.name)
+        if descriptor == pluginManager.selectedDescriptor, let unit = pluginManager.audioUnit, !pipeline.isAUDetached {
+            presentUnit(unit, name: descriptor.name, open: true)
             return
         }
         loadPlugin(descriptor, openWindowOnReady: true)
     }
+}
 
-    private func isCurrentPlugin(_ uid: String, _ unit: AUAudioUnit?) -> Bool {
+extension AURequestHost {
+    private func isCurrentPlugin(_ uid: String, _ unit: (any AUHostUnit)?) -> Bool {
         !Task.isCancelled && uid == confirmedProfileUID(sameInstance: pluginManager.audioUnit === unit)
     }
 
-    private func selectNonePlugin() {
-        guard let uid = confirmedProfileUID(), canReplacePlugin() else { return }
-        let unit = pluginManager.audioUnit
+    // Record the intent before yielding. A stopped handoff can then cancel the operation
+    // without reverting to the outgoing descriptor or silently choosing None.
+    private func beginPluginChange(selection: String?) -> Bool {
+        guard canReplacePlugin() else { return false }
         pipeline.requireAU(true)
         activeLoadTask?.cancel()
         activeLoadTask = nil
         pluginLoadError = nil
-        pluginWindowController.hide()
-        pluginWindowController.invalidateLoadedUnit()
-
-        activeLoadTask = Task { @MainActor [weak self] in
-            guard let self, self.isCurrentPlugin(uid, unit),
-                  await self.pipeline.setAURenderBlockSmooth(nil, ifCurrent: { self.isCurrentPlugin(uid, unit) }),
-                  self.isCurrentPlugin(uid, unit), self.pipeline.isAUDetached,
-                  self.pluginManager.selectNonePlugin() else { return }
-            self.pipeline.requireAU(false)
-            self.persistCurrentDeviceProfile()
-            self.refreshUI()
-        }
-    }
-
-    private func selectPlugin(at index: Int) {
-        guard confirmedProfileUID() != nil, pluginManager.availablePlugins.indices.contains(index) else { return }
-        let descriptor = pluginManager.availablePlugins[index]
-        if descriptor == pluginManager.selectedDescriptor, pluginManager.audioUnit != nil {
-            return
-        }
-
-        // The new descriptor is the target even when the previous selection was None.
-        if canHostPluginNow {
-            loadPlugin(descriptor, openWindowOnReady: false)
-        } else {
-            guard canReplacePlugin(), pipeline.detachAU(), pluginManager.unloadInstanceKeepingSelection() else { return }
-            activeLoadTask?.cancel()
-            pluginWindowController.invalidateLoadedUnit()
-            pluginManager.selectDescriptorWithoutLoading(descriptor)
+        if let selection {
+            pluginManager.rememberRequest(selection)
             persistCurrentDeviceProfile()
-            refreshUI()
+        }
+        return true
+    }
+
+    private func reportSwapFailure() {
+        pluginLoadError = "Could not switch Audio Units. Select again or reconnect."
+        refreshAUUI()
+    }
+
+    func selectNonePlugin() {
+        guard let uid = confirmedProfileUID(sameInstance: true),
+              beginPluginChange(selection: AUStateStore.nonePluginSentinel) else { return }
+        let unit = pluginManager.audioUnit
+        invalidateWindow(hide: true)
+        activeLoadTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self.activeLoadTask = nil } }
+            guard self.isCurrentPlugin(uid, unit) else { return }
+            let detached = await self.pipeline.swapAU(nil, ifCurrent: { self.isCurrentPlugin(uid, unit) })
+            guard self.isCurrentPlugin(uid, unit) else { return }
+            guard detached, self.pipeline.isAUDetached, self.pluginManager.selectNonePlugin() else {
+                self.reportSwapFailure()
+                return
+            }
+            self.pipeline.requireAU(false)
+            self.refreshAUUI()
         }
     }
 
+    func selectPlugin(at index: Int) {
+        guard confirmedProfileUID(sameInstance: true) != nil, pluginManager.availablePlugins.indices.contains(index) else { return }
+        let descriptor = pluginManager.availablePlugins[index]
+        if descriptor == pluginManager.selectedDescriptor, pluginManager.audioUnit != nil,
+           descriptor.id == pluginManager.requestedPluginID, !pipeline.isAUDetached,
+           activeLoadTask == nil, pluginLoadError == nil, pluginManager.stateError == nil { return }
+        if canHostPluginNow {
+            loadPlugin(descriptor, openWindowOnReady: false, selecting: true)
+        } else {
+            guard beginPluginChange(selection: descriptor.id) else { return }
+            guard pipeline.detachAU(), pluginManager.unloadInstanceKeepingSelection() else {
+                reportSwapFailure()
+                return
+            }
+            invalidateWindow(hide: false)
+            pluginManager.selectDescriptorWithoutLoading(descriptor)
+            refreshAUUI()
+        }
+    }
+}
+
+extension AppController {
     // MARK: - Apple Music Format, Atmos & Smart Sample Rate Arbitration
 
     private func handleDetectedTrackFormat(_ track: AppleMusicTrackFormat, forceReconnect: Bool = false) {
@@ -1686,7 +1600,6 @@ final class AppController {
 
     // MARK: - System Event Handlers
 
-    private var needsOutputChoice = false
     private var routeBlocked: Bool { needsOutputChoice || virtualReceiver.hasUnresolvedRecovery }
 
     // Only route events and explicit retries may revisit a rejected write. A retired
@@ -2046,7 +1959,7 @@ final class AppController {
         }
     }
 
-    private var canHostPluginNow: Bool {
+    var canHostPluginNow: Bool {
         Self.canHostPlugin(state: pipeline.state, sleeping: isSystemSleeping, windowVisible: pluginWindowController.isVisible)
     }
 
@@ -2055,10 +1968,14 @@ final class AppController {
         if case .running = state { return true }
         return windowVisible
     }
+}
 
-    private func syncPluginLifecycleForCurrentState() {
-        if canHostPluginNow, let descriptor = pluginManager.selectedDescriptor {
-            if pluginManager.audioUnit == nil, profiles.error == nil, confirmedProfileUID() != nil {
+extension AURequestHost {
+    func syncPluginLifecycleForCurrentState() {
+        if canHostPluginNow {
+            if let descriptor = pluginManager.requestedDescriptor, activeLoadTask == nil,
+               profiles.error == nil, pluginLoadError == nil, confirmedProfileUID(sameInstance: true) != nil,
+               pluginManager.audioUnit == nil || (pipeline.isAUDetached && pluginManager.stateError == nil) {
                 loadPlugin(descriptor, openWindowOnReady: false)
             }
         } else {
@@ -2066,13 +1983,15 @@ final class AppController {
             activeLoadTask = nil
             if pluginManager.audioUnit != nil {
                 guard pipeline.detachAU(), pluginManager.stateError == nil, saveOwnedUnit(),
-                      pluginManager.unloadInstanceKeepingSelection() else { refreshUI(); return }
-                pluginWindowController.invalidateLoadedUnit()
+                      pluginManager.unloadInstanceKeepingSelection() else { refreshAUUI(); return }
+                invalidateWindow(hide: false)
             }
         }
-        refreshUI()
+        refreshAUUI()
     }
+}
 
+extension AppController {
     private func handlePluginInvalidated(name: String) {
         pipeline.requireAU(true)
         activeLoadTask?.cancel()
@@ -2089,41 +2008,50 @@ final class AppController {
             self.refreshUI()
         }
     }
+}
 
-    private func loadPlugin(_ descriptor: AUPluginDescriptor, openWindowOnReady: Bool) {
-        guard let uid = confirmedProfileUID(), let targetSampleRate = pipeline.currentOutputDevice?.sampleRate,
-              canReplacePlugin() else { return }
+extension AURequestHost {
+    func loadPlugin(_ descriptor: AUPluginDescriptor, openWindowOnReady: Bool, selecting: Bool = false) {
+        guard let uid = confirmedProfileUID(sameInstance: true), let targetSampleRate = pipeline.currentOutputDevice?.sampleRate,
+              selecting || descriptor.id == pluginManager.requestedPluginID,
+              beginPluginChange(selection: selecting ? descriptor.id : nil) else { return }
         let oldUnit = pluginManager.audioUnit
-        pipeline.requireAU(true)
-        activeLoadTask?.cancel()
-        pluginLoadError = nil
 
         activeLoadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self.activeLoadTask = nil } }
             do {
-                guard self.isCurrentPlugin(uid, oldUnit),
-                      await self.pipeline.setAURenderBlockSmooth(nil, ifCurrent: { self.isCurrentPlugin(uid, oldUnit) }),
-                      self.isCurrentPlugin(uid, oldUnit), self.pipeline.isAUDetached else { return }
-                let unit = try await self.pluginManager.loadPlugin(descriptor, sampleRate: targetSampleRate)
-                guard self.isCurrentPlugin(uid, unit), await self.pipeline.setAURenderBlockSmooth(unit, ifCurrent: {
-                    self.isCurrentPlugin(uid, unit) && self.pluginManager.stateError == nil
-                }), self.isCurrentPlugin(uid, unit) else { return }
-                self.persistCurrentDeviceProfile()
-                if openWindowOnReady {
-                    self.pluginWindowController.show(for: unit, title: descriptor.name)
-                } else {
-                    self.pluginWindowController.refreshIfVisible(for: unit, title: descriptor.name)
+                guard self.isCurrentPlugin(uid, oldUnit) else { return }
+                let detached = await self.pipeline.swapAU(nil, ifCurrent: { self.isCurrentPlugin(uid, oldUnit) })
+                guard self.isCurrentPlugin(uid, oldUnit) else { return }
+                guard detached, self.pipeline.isAUDetached else {
+                    self.reportSwapFailure()
+                    return
                 }
+                let unit = try await self.pluginManager.loadPlugin(descriptor, sampleRate: targetSampleRate)
+                guard self.isCurrentPlugin(uid, unit) else { return }
+                let attached = await self.pipeline.swapAU(unit, ifCurrent: {
+                    self.isCurrentPlugin(uid, unit) && self.pluginManager.stateError == nil
+                })
+                guard self.isCurrentPlugin(uid, unit) else { return }
+                guard attached, !self.pipeline.isAUDetached else {
+                    self.invalidateWindow(hide: false)
+                    self.reportSwapFailure()
+                    return
+                }
+                self.presentUnit(unit, name: descriptor.name, open: openWindowOnReady)
             } catch {
                 // The old block was detached before load. Never clear a successor's block here.
                 guard self.isCurrentPlugin(uid, nil) || self.isCurrentPlugin(uid, oldUnit) else { return }
-                self.pluginWindowController.invalidateLoadedUnit()
+                self.invalidateWindow(hide: false)
                 self.pluginLoadError = error.localizedDescription
             }
-            self.refreshUI()
+            self.refreshAUUI()
         }
     }
+}
 
+extension AppController {
     private func scheduleSmoothSourceTransition(restoreVirtualFirst: Bool) {
         sourceRevision &+= 1
         atmosClock = nil
@@ -2213,19 +2141,14 @@ final class AppController {
 
         let ready = prepareProfileWhileStopped(realDevice)
         if let realDevice, isRunningTarget {
-            prepareActiveBRIRsWhileStopped(sampleRate: realDevice.sampleRate)
-
-            pipeline.requireAU(ProfileHandoff.requiresAU(ready: ready, selected: pluginManager.selectedDescriptor != nil,
-                                                         stateError: pluginManager.stateError))
-            if ready, pluginManager.audioUnit != nil {
-                do {
-                    let updatedBlock = try pluginManager.updateSampleRate(realDevice.sampleRate)
-                    pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: pluginManager.audioUnit)
-                } catch {
-                    pipeline.setAURenderBlockWhileStopped(nil)
-                    pluginLoadError = error.localizedDescription
-                }
+            guard prepareActiveBRIRsWhileStopped(sampleRate: realDevice.sampleRate) else {
+                pipeline.rejectRoomConfiguration(realDevice, reason: brirLoadError ?? "Room unavailable")
+                releaseVirtualReceiverIfEngaged()
+                refreshUI()
+                return
             }
+
+            syncStoppedAU(ready: ready, rate: realDevice.sampleRate)
         }
 
         // A retiring callback can consume the incoming ticket before the new route exists.
@@ -2276,6 +2199,15 @@ final class AppController {
             }
         }
 
+        // The previous output can still own the pipeline during stopped preparation.
+        // Persist a derived layout only once this exact output is running and verified.
+        if case .running(let device) = pipeline.state, installedRoomUID == device.uid,
+           confirmedProfileUID() == device.uid, brirLoadError == nil,
+           preferences.spatialMode.usesSurroundHRTF, pipeline.requestedSpatialMode == .nearfield,
+           pipeline.activeMusicBRIRPreset?.format.hasSurroundChannels == false {
+            preferences.spatialMode = .nearfield
+            persistCurrentDeviceProfile()
+        }
         updateStandbySchedule(for: activity)
         syncPluginLifecycleForCurrentState()
     }
@@ -2285,12 +2217,7 @@ final class AppController {
         volumeCheckTask = nil
         activeLoadTask?.cancel()
         activeLoadTask = nil
-        musicBRIRSwapTask?.cancel()
-        musicBRIRSwapTask = nil
-        atmosBRIRSwapTask?.cancel()
-        atmosBRIRSwapTask = nil
-        brirBatchSwapTask?.cancel()
-        brirBatchSwapTask = nil
+        roomSelection.cancel()
         routes.invalidate()
         switchingTicket = nil
         pendingDeviceCheck = false
@@ -2525,8 +2452,9 @@ final class AppController {
             model.canToggleSampleRate = preferences.sourceMode != .atmos714
             model.canReconnect = true
             model.availablePluginNames = pluginManager.availablePlugins.map(\.menuTitle)
-            model.selectedPluginName = pluginManager.selectedDescriptor?.menuTitle
-            model.canOpenPluginWindow = (pluginManager.selectedDescriptor != nil)
+            model.selectedPluginName = pluginManager.requestedDescriptor?.menuTitle
+                ?? (pluginManager.requiresPlugin ? "Unavailable" : nil)
+            model.canOpenPluginWindow = (pluginManager.requestedDescriptor != nil)
         }
 
         if routeBlocked {

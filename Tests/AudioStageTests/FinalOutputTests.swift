@@ -5,6 +5,53 @@ import Testing
 @testable import AudioStage
 
 @Suite("Final output and fault boundaries") struct FinalOutputTests {
+    @Test func revokedLimiterCannotLeakIntoBypassOrImmediateNone() throws {
+        for channels in [2, 16] {
+            for bypass in [false, true] {
+                let r = try Rig(channels: channels)
+                r.rt.gate.close()
+                r.rt.setAURenderBlock { _, _, n, _, output, _ in
+                    for plane in UnsafeMutableAudioBufferListPointer(output) {
+                        plane.mData!.assumingMemoryBound(to: Float.self).update(repeating: 0.25, count: Int(n))
+                    }
+                    return noErr
+                }
+                r.rt.gate.open()
+                r.fill(0, active: 2); r.run(32)
+                try #require(r.samples.last == 0.25)
+                r.rt.requireAU(true)
+                if bypass { r.rt.isBypassed = true }
+                else {
+                    r.rt.gate.close(); r.rt.setAURenderBlock(nil); r.rt.requireAU(false); r.rt.gate.open()
+                }
+                r.run()
+                #expect(r.samples.allSatisfy { $0 == 0 }, "channels=\(channels) bypass=\(bypass)")
+            }
+        }
+    }
+
+    @Test func revokedUnitCannotLeakThroughLimiterOrFailedDetach() throws {
+        for detached in [true, false] {
+            let r = try Rig(channels: 2)
+            r.rt.gate.close()
+            r.rt.setAURenderBlock { flags, time, n, bus, output, pull in
+                pull?(flags, time, n, bus, output) ?? -1
+            }
+            r.rt.gate.open()
+            r.fill(0.25, active: 2); r.run(32)
+            try #require(r.samples.last == 0.25)
+            r.rt.requireAU(true)
+            if detached {
+                r.rt.gate.close(); r.rt.setAURenderBlock(nil); r.rt.gate.open()
+            }
+            r.run()
+            #expect(r.samples.allSatisfy { $0 == 0 })
+            r.rt.gate.close(); r.rt.setAURenderBlock(nil); r.rt.requireAU(false); r.rt.gate.open()
+            r.fill(0, active: 2); r.run()
+            #expect(r.samples.allSatisfy { $0 == 0 })
+        }
+    }
+
     private final class Rig {
         let rt = RealtimeRenderEngine()
         let n: Int, channels: Int

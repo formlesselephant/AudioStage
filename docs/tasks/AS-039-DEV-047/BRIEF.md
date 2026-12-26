@@ -1,0 +1,2 @@
+# AS-039-DEV-047 r1 · P06 AU pull
+按 docs/tasks/RC3_G2.md，W inode 51447511。仅改 W Sources/AudioStage/Audio/RealtimeRenderEngine.swift 中 AU 输入分拉接点、Tests/AudioStageTests/AUPullBoundaryTests.swift。检查实际可达的时窗、容量、偏移、短分拉；仅修会漏处理、暴露旧样本或内存风险的路径，保留合法借址与分段，错误不越界，实时不分配不加锁。内存合成假端，不接真实 AU。若没有可证缺陷只交判据，不扩为兼容专项。

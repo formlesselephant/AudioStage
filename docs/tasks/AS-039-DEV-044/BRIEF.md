@@ -1,0 +1,2 @@
+# AS-039-DEV-044 r1 · P04
+按 docs/tasks/RC3_G2.md，W inode 51445541。仅改 W Sources/AudioStage/App/AppController.swift 的 AU 选择/加载/失败恢复与相关保存接线、Sources/AudioStage/AU/AUPluginManager.swift、Tests/AudioStageTests/AURequestRecoveryTests.swift。额外只读 D 相对 ../../active/g0e/AS-039-DEV-029-r2/Tests/AudioStageTests/AURequestRecoveryTests.swift 作为旧假端参考，勿读其他旧材料。复用旧反例但适配 G1。指定缺失保留请求、阻止未校准 Wet 不自动改选或直通，明确 None 可持久，快速反选和切率保最后意图，拒挂后可重试；用真正生产调用路径与假端实际输出验，不以实例存在作证。保留 G1 档案与安全保护，不动房间、路由和增益。先交代可独立先红的测试接点。若需要改协调器接口先告知主会话。

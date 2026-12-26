@@ -1,0 +1,2 @@
+# AS-039-DEV-046 r1 · P06 IR
+按 docs/tasks/RC3_G2.md，W inode 51446855。仅改 W Sources/AudioStage/Audio/BRIRLibrary.swift、Tests/AudioStageTests/RequiredIRTests.swift。按实际 Music / Atmos 用途拒绝关键 IR 缺失、保留合法单耳和稀疏，不能破坏已支持格式，不改调音。纯内存生产判据合成正反例，拒绝时交由主会话接宿主兼容旧图，不操作素材。列出接入所需调用与旧默认策略。

@@ -62,7 +62,24 @@ protocol AUStateStorage: AnyObject {
     func saveState(_ fullState: [String: Any], forPluginID pluginID: String, deviceUID: String?) -> Bool
 }
 
-extension AUStateStore: AUStateStorage {}
+@MainActor
+protocol AUHostState: AUStateStorage {
+    var lastSelectedPluginID: String? { get set }
+    var isExplicitlyNoneSelected: Bool { get }
+}
+
+extension AUStateStore: AUHostState {}
+
+@MainActor
+protocol AUHostUnit: AUTransientOwner {
+    var fullState: [String: Any]? { get set }
+    var renderBlock: AURenderBlock { get }
+    var renderResourcesAllocated: Bool { get }
+    func allocateRenderResources() throws
+    func deallocateRenderResources()
+}
+
+extension AUAudioUnit: AUHostUnit {}
 
 enum AUStateIssue: String, LocalizedError {
     case unknownDevice = "Cannot restore Audio Unit settings without an output device."
@@ -148,12 +165,21 @@ final class AUStateOwnership {
 final class AUPluginManager {
     var onPluginInvalidated: (String) -> Void = { _ in }
 
-    private let stateStore: AUStateStore
+    private let stateStore: any AUHostState
+    private let factory: (@MainActor (AUPluginDescriptor) async throws -> any AUHostUnit)?
     private let ownership: AUStateOwnership
 
     private(set) var availablePlugins: [AUPluginDescriptor] = []
+    // A request can outlive discovery, a rate change, or a rejected swap. Never relabel
+    // the outgoing instance: its state must still be written under its own descriptor.
+    private(set) var requestedPluginID: String?
     private(set) var selectedDescriptor: AUPluginDescriptor?
-    private(set) var audioUnit: AUAudioUnit?
+    var requiresPlugin: Bool { requestedPluginID != nil && !isExplicitlyNoneSelected }
+    var requestedDescriptor: AUPluginDescriptor? {
+        guard requiresPlugin else { return nil }
+        return availablePlugins.first { $0.id == requestedPluginID }
+    }
+    private(set) var audioUnit: (any AUHostUnit)?
     private(set) var currentSampleRate: Double = 48_000
     var activeDeviceUID: String? { ownership.deviceUID }
     var stateError: String? { ownership.issue?.rawValue }
@@ -169,8 +195,20 @@ final class AUPluginManager {
     private var invalidationObserver: NSObjectProtocol?
     private var debouncedSaveTask: Task<Void, Never>?
 
+    /// No component discovery, notifications or real storage for an isolated host.
+    init(isolated store: any AUHostState, available: [AUPluginDescriptor],
+         factory: @escaping @MainActor (AUPluginDescriptor) async throws -> any AUHostUnit) {
+        stateStore = store
+        requestedPluginID = store.lastSelectedPluginID
+        ownership = AUStateOwnership(store: store)
+        availablePlugins = available
+        self.factory = factory
+    }
+
     init(stateStore: AUStateStore) {
+        factory = nil
         self.stateStore = stateStore
+        requestedPluginID = stateStore.lastSelectedPluginID
         ownership = AUStateOwnership(store: stateStore)
         refreshAvailablePlugins()
         installInvalidationObserver()
@@ -215,28 +253,32 @@ final class AUPluginManager {
     }
 
     var isExplicitlyNoneSelected: Bool {
-        stateStore.isExplicitlyNoneSelected
+        requestedPluginID == AUStateStore.nonePluginSentinel
     }
 
-    func preferredInitialPlugin() -> AUPluginDescriptor? {
-        if stateStore.isExplicitlyNoneSelected {
-            return nil
-        }
-        if let savedID = stateStore.lastSelectedPluginID,
-           let saved = availablePlugins.first(where: { $0.id == savedID })
-        {
-            return saved
-        }
-        return nil
+    func preferredInitialPlugin() -> AUPluginDescriptor? { requestedDescriptor }
+
+    func rememberRequest(_ id: String) {
+        requestedPluginID = id
+        stateStore.lastSelectedPluginID = id
+    }
+
+    /// Also runs for a same-UID restart, where ProfileHandoff intentionally skips the read.
+    /// A different UID has already saved the previous owner and revoked its write access.
+    func alignStoppedSelection() -> Bool {
+        let target = requestedDescriptor
+        if selectedDescriptor == target, requiresPlugin || stateError == nil { return true }
+        if ownership.ownerID != nil && !saveCurrentStateNow() { return false }
+        guard unloadInstanceKeepingSelection() else { return false }
+        selectedDescriptor = target
+        return true
     }
 
     func selectDescriptorWithoutLoading(_ descriptor: AUPluginDescriptor?) {
         guard audioUnit == nil else { return }
         if selectedDescriptor != descriptor { ownership.invalidate() }
         selectedDescriptor = descriptor
-        if let descriptor {
-            stateStore.lastSelectedPluginID = descriptor.id
-        }
+        if let descriptor { rememberRequest(descriptor.id) }
     }
 
     /// Updates the active device context for per-device plugin state persistence.
@@ -266,24 +308,26 @@ final class AUPluginManager {
         if saveCurrent { saveCurrentStateNow() }
         guard unloadInstanceKeepingSelection() else { return false }
         selectedDescriptor = nil
-        stateStore.lastSelectedPluginID = AUStateStore.nonePluginSentinel
+        rememberRequest(AUStateStore.nonePluginSentinel)
         return true
     }
 
-    func loadPlugin(_ descriptor: AUPluginDescriptor, sampleRate: Double) async throws -> AUAudioUnit {
+    func loadPlugin(_ descriptor: AUPluginDescriptor, sampleRate: Double) async throws -> any AUHostUnit {
         saveCurrentStateNow()
         guard !hasUnsavedState else { throw AUStateIssue.saveFailed }
         unloadInstanceKeepingSelection(clearError: false)
         let revision = ownership.revision
 
-        let instantiated = try await AUAudioUnit.instantiate(
-            with: descriptor.componentDescription,
-            options: []
-        )
+        let instantiated: any AUHostUnit
+        if let factory {
+            instantiated = try await factory(descriptor)
+        } else {
+            instantiated = try await AUAudioUnit.instantiate(with: descriptor.componentDescription, options: [])
+        }
 
         // A superseded instantiation must not replace the owner of a live render block.
         try Task.checkCancellation()
-        guard revision == ownership.revision else { throw CancellationError() }
+        guard revision == ownership.revision, requestedPluginID == descriptor.id else { throw CancellationError() }
         factoryDefaultState = AUStateOwnership.factorySnapshot(instantiated.fullState)
 
         try configureFormatAndAllocate(instantiated, sampleRate: sampleRate, restorePluginID: descriptor.id)
@@ -291,7 +335,6 @@ final class AUPluginManager {
         audioUnit = instantiated
         selectedDescriptor = descriptor
         currentSampleRate = sampleRate
-        stateStore.lastSelectedPluginID = descriptor.id
 
         installParameterObserver(for: instantiated)
         return instantiated
@@ -358,10 +401,21 @@ final class AUPluginManager {
     }
 
     private func configureFormatAndAllocate(
-        _ unit: AUAudioUnit,
+        _ unit: any AUHostUnit,
         sampleRate: Double,
         restorePluginID: String
     ) throws {
+        if let native = unit as? AUAudioUnit { try configureBusses(native, sampleRate: sampleRate) }
+        guard restoreState(for: unit, pluginID: restorePluginID) else { throw ownership.issue ?? .failed }
+        do {
+            try unit.allocateRenderResources()
+        } catch {
+            ownership.invalidate()
+            throw error
+        }
+    }
+
+    private func configureBusses(_ unit: AUAudioUnit, sampleRate: Double) throws {
         guard unit.inputBusses.count > 0, unit.outputBusses.count > 0 else {
             throw AUPluginError.missingBusses
         }
@@ -377,17 +431,9 @@ final class AUPluginManager {
         unit.inputBusses[0].isEnabled = true
         unit.outputBusses[0].isEnabled = true
         unit.maximumFramesToRender = AUAudioFrameCount(RealtimeRenderEngine.maxFrames)
-
-        guard restoreState(for: unit, pluginID: restorePluginID) else { throw ownership.issue ?? .failed }
-        do {
-            try unit.allocateRenderResources()
-        } catch {
-            ownership.invalidate()
-            throw error
-        }
     }
 
-    private func restoreState(for unit: AUAudioUnit, pluginID: String) -> Bool {
+    private func restoreState(for unit: any AUHostUnit, pluginID: String) -> Bool {
         ownership.restore(pluginID: pluginID, factory: factoryDefaultState) { unit.fullState = $0 }
     }
 
@@ -420,14 +466,14 @@ final class AUPluginManager {
         onPluginInvalidated(crashedName)
     }
 
-    private func removeParameterObserver(from unit: AUAudioUnit) {
+    private func removeParameterObserver(from unit: any AUHostUnit) {
         guard let token = parameterObserverToken else { return }
-        unit.parameterTree?.removeParameterObserver(token)
+        (unit as? AUAudioUnit)?.parameterTree?.removeParameterObserver(token)
         parameterObserverToken = nil
     }
 
-    private func installParameterObserver(for unit: AUAudioUnit) {
-        guard let tree = unit.parameterTree else { return }
+    private func installParameterObserver(for unit: any AUHostUnit) {
+        guard let tree = (unit as? AUAudioUnit)?.parameterTree else { return }
         let revision = ownership.revision
         parameterObserverToken = Self.addParameterObserver(to: tree) { [weak self] in
             Task { @MainActor [weak self] in
