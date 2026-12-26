@@ -121,7 +121,8 @@ struct SpatialTransitionBoundaryTests {
                 let input = x + [Float](repeating: 0, count: delay)
                 let actual = render(e, 1, input, mono: mono, sizes: sizes)
                 #expect(e.lastStereoActiveMask == 3) // meter reports the target, not the fading routes
-                let shifted = expected.map { [Float](repeating: 0, count: delay) + $0 }
+                // Zero delay is the identity; avoid appending to Swift's shared empty storage.
+                let shifted = delay == 0 ? expected : expected.map { [Float](repeating: 0, count: delay) + $0 }
                 check(actual, shifted, "channels=\(channels) mask=\(mask) mode=\(mode) sizes=\(sizes) delay=\(delay)")
             }
         }

@@ -105,6 +105,7 @@ struct MenuBarViewModel {
     var availablePluginNames: [String] = []
     var canToggleBypass: Bool = false
     var canAllowOutputOnce = false
+    var outputChoice: OutputDeviceInfo? = nil
     var canToggleDeviceTakeover: Bool = false
     var canToggleSampleRate: Bool = false
     var canOpenPluginWindow: Bool = false
@@ -219,6 +220,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onSelectAtmos714: () -> Void = {}
         var onToggleAppBundleID: (String) -> Void = { _ in }
         var onAllowOutputOnce: () -> Void = {}
+        var onConfirmOutput: (OutputDeviceInfo) -> Void = { _ in }
         var onToggleDeviceTakeover: () -> Void = {}
         var onToggleAutoSampleRate: () -> Void = {}
         var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
@@ -241,6 +243,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var actions: Actions
     private var viewModel = MenuBarViewModel()
+    private var presentedOutputChoice: OutputDeviceInfo?
     private(set) var isMenuOpen: Bool = false
 
     private let headerItem = NSMenuItem()
@@ -248,6 +251,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
     private let allowOnceItem = NSMenuItem(title: "Allow Output Once…", action: #selector(handleAllowOnce), keyEquivalent: "")
+    private let confirmOutputItem = NSMenuItem(title: "", action: #selector(handleConfirmOutput), keyEquivalent: "")
     private let deviceTakeoverItem = NSMenuItem(title: "Enable on This Device", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
     private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
 
@@ -306,6 +310,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // The warning can arrive while a menu is tracking. Expose its recovery action
         // without enumerating processes or rebuilding the plugin and device submenus.
         allowOnceItem.isHidden = !newModel.canAllowOutputOnce
+        updateOutputConfirmationAvailability()
         // Skip menu header/submenu rebuilds while menu is closed to eliminate idle main-thread work.
         guard rebuildSubmenus else { return }
 
@@ -372,7 +377,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         launchAtLoginItem.state = newModel.isLaunchAtLoginEnabled ? .on : .off
-        reconnectItem.isEnabled = newModel.canReconnect
     }
 
     // MARK: - NSMenuDelegate
@@ -434,7 +438,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         for item in [
             privacySettingsItem,
-            allowOnceItem, deviceTakeoverItem,
+            allowOnceItem, confirmOutputItem, deviceTakeoverItem,
             bypassItem,
             openPluginItem,
             signalMonitorItem,
@@ -488,6 +492,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         allowOnceItem.isHidden = true
         menu.addItem(allowOnceItem)
+        confirmOutputItem.isHidden = true
+        confirmOutputItem.isEnabled = false
+        menu.addItem(confirmOutputItem)
         menu.addItem(deviceTakeoverItem)
         menu.addItem(bypassItem)
         menu.addItem(.separator())
@@ -500,6 +507,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(settingsSubmenuParentItem)
         menu.addItem(quitItem)
+    }
+
+    private func prepareOutputConfirmation() {
+        let choice = viewModel.outputChoice
+        presentedOutputChoice = choice
+        if let choice {
+            confirmOutputItem.title = "Use \(choice.name)…"
+        }
+        confirmOutputItem.isHidden = choice == nil
+        confirmOutputItem.isEnabled = choice != nil
+        updateOutputConfirmationAvailability()
+    }
+
+    private var canReconnectWithoutOutputConfirmation: Bool {
+        viewModel.canReconnect && viewModel.outputChoice == nil && confirmOutputItem.isHidden
+    }
+
+    private func updateOutputConfirmationAvailability() {
+        // Only a new presentation can bind or re-enable the item, even if the old choice returns.
+        if viewModel.outputChoice == nil {
+            confirmOutputItem.isHidden = true
+        }
+        if presentedOutputChoice != viewModel.outputChoice {
+            confirmOutputItem.isEnabled = false
+        }
+        reconnectItem.isEnabled = canReconnectWithoutOutputConfirmation
     }
 
     private func rebuildOutputGainSubmenu(currentDB: Float, isAutoClipGuardEnabled: Bool, isMatching: Bool, canMatch: Bool) {
@@ -911,6 +944,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         isMenuOpen = true
         actions.onMenuWillOpen()
+        prepareOutputConfirmation()
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
@@ -997,6 +1031,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleAllowOnce() { actions.onAllowOutputOnce() }
 
+    @objc private func handleConfirmOutput() {
+        guard confirmOutputItem.isEnabled,
+              let choice = presentedOutputChoice,
+              choice == viewModel.outputChoice else { return }
+        actions.onConfirmOutput(choice)
+    }
+
     @objc private func handleToggleDeviceTakeover() {
         actions.onToggleDeviceTakeover()
     }
@@ -1059,6 +1100,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleReconnect() {
+        guard canReconnectWithoutOutputConfirmation else { return }
         actions.onReconnect()
     }
 

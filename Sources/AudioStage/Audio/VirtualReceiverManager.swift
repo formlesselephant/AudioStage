@@ -10,9 +10,14 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 }
 
 @MainActor protocol ReceiverRecovery {
+    var retiredWithoutRestoring: Bool { get }
     func activate(physical: String, virtual: String) throws
-    func restoreOutcome(referenceLevel: Float?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?)
+    func restoreOutcome(referenceLevel: Float?, observedPhysicalUID: String?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?)
     func relinquishOutcome() -> RouteRecoveryStore.RestoreOutcome
+}
+
+extension ReceiverRecovery {
+    var retiredWithoutRestoring: Bool { false }
 }
 
 /// The journal owns retry policy. Check the live endpoints at the write boundary, including
@@ -59,6 +64,7 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 
     private let output: CheckedOutput
     private let store: RouteRecoveryStore
+    var retiredWithoutRestoring: Bool { store.retiredWithoutRestoring }
 
     init(devices: ReceiverDevices, output: any DefaultOutputAccess,
          makeStore: (any DefaultOutputAccess) -> RouteRecoveryStore) {
@@ -73,11 +79,11 @@ struct VirtualReceiverDevice: Sendable, Equatable {
         try store.activate(physical: physical, virtual: virtual)
     }
 
-    func restoreOutcome(referenceLevel: Float?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
+    func restoreOutcome(referenceLevel: Float?, observedPhysicalUID: String?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
         output.referenceLevel = referenceLevel
         // A previous rejection may be an unconfirmed reduction. A restarted process
         // has no slider baseline and must not silently retry at the old DAC level.
-        let outcome = store.restoreOutcome(allowRejectedRetry: referenceLevel != nil)
+        let outcome = store.restoreOutcome(allowRejectedRetry: referenceLevel != nil, observedPhysicalUID: observedPhysicalUID)
         guard outcome == .resolved else { return (outcome, nil) }
         defer { output.acceptedUID = nil }
         return (outcome, output.acceptedUID)
@@ -309,7 +315,9 @@ final class VirtualReceiverManager {
     }
 
     func matchesRoute(_ physical: OutputControls) -> Bool {
-        guard !hasUnresolvedRecovery, isPhysical(physical.id, physical.uid),
+        guard !requiresOutputChoice, !hasUnresolvedRecovery,
+              handoffTarget.map({ $0.id == physical.id && $0.uid == physical.uid }) ?? true,
+              isPhysical(physical.id, physical.uid),
               let current = try? devices.defaultID() else { return false }
         if !isEngaged { return current == physical.id }
         guard let virtual = engagedVirtualDevice, current == virtual.id,
@@ -375,6 +383,55 @@ final class VirtualReceiverManager {
     func canReleaseToSelectedOutput(_ device: OutputDeviceInfo) -> Bool {
         !isEngaged && devices.uniqueID(device.uid) == device.id && isPhysical(device.id, device.uid) &&
             (try? devices.defaultID()) == device.id
+    }
+
+    /// A default notification carries no evidence of who selected the device.
+    /// A retired lease must not authorize processing, even after another empty check.
+    private(set) var requiresOutputChoice = false
+
+    private var handoffTarget: OutputDeviceInfo?
+
+    func requireOutputChoice() {
+        handoffTarget = nil
+        requiresOutputChoice = true
+    }
+
+    /// Clock negotiation may change the rate, never the identity that was confirmed.
+    func validateHandoff(_ device: OutputDeviceInfo?) -> Bool {
+        guard let target = handoffTarget else { return true }
+        guard let device, device.id == target.id, device.uid == target.uid,
+              devices.hasPhysicalTransport(device.id), canReleaseToSelectedOutput(device) else {
+            requireOutputChoice()
+            return false
+        }
+        return true
+    }
+
+    func finishHandoff() { handoffTarget = nil }
+
+    func fallbackCandidate() -> OutputDeviceInfo? {
+        guard requiresOutputChoice || recoveryOutcome == .needsAttention, !isEngaged,
+              let id = try? devices.defaultID(), let output = try? devices.output(id), output.id == id,
+              devices.hasPhysicalTransport(id), canReleaseToSelectedOutput(output) else { return nil }
+        return output
+    }
+
+    /// Never accept an enabled fallback without a click on that exact menu snapshot.
+    /// A disabled device may only resume native passthrough, not a new volume session.
+    func acceptFallback(_ shown: OutputDeviceInfo?, enabled: (String) -> Bool) -> OutputDeviceInfo? {
+        guard let candidate = fallbackCandidate(),
+              enabled(candidate.uid) ? shown == candidate : shown == nil,
+              fallbackCandidate() == candidate else { return nil }
+        if hasUnresolvedRecovery {
+            // Only a named confirmation may withdraw an interrupted outstanding write.
+            guard shown != nil else { return nil }
+            requireOutputChoice()
+            disengageWithoutRestoringDefault()
+            guard !hasUnresolvedRecovery, fallbackCandidate() == candidate else { return nil }
+        }
+        handoffTarget = candidate
+        requiresOutputChoice = false
+        return candidate
     }
 
     private(set) var isEngaged: Bool = false
@@ -461,9 +518,10 @@ final class VirtualReceiverManager {
     func recoverIfStuckOnVirtualDeviceAtLaunch() { recheckRecovery() }
 
     /// Call on a default/device event or explicit retry, never from configuration or a timer.
-    @discardableResult func recheckRecovery() -> RouteRecoveryStore.RestoreOutcome {
+    @discardableResult func recheckRecovery(observedPhysicalUID: String? = nil) -> RouteRecoveryStore.RestoreOutcome {
         guard !isEngaged else { return recoveryOutcome }
-        let (outcome, acceptedUID) = recovery.restoreOutcome(referenceLevel: sliderReference)
+        let wasUnresolved = hasUnresolvedRecovery
+        let (outcome, acceptedUID) = recovery.restoreOutcome(referenceLevel: sliderReference, observedPhysicalUID: observedPhysicalUID)
         if outcome == .resolved { sliderReference = nil }
         recoveryOutcome = outcome
         confirmedRestoredOutput = nil
@@ -472,6 +530,9 @@ final class VirtualReceiverManager {
            output.uid == uid, isPhysical(id, uid), devices.hasPhysicalTransport(id),
            (try? devices.defaultID()) == id {
             confirmedRestoredOutput = output
+            requiresOutputChoice = false
+        } else if outcome == .resolved && (wasUnresolved || recovery.retiredWithoutRestoring) {
+            requireOutputChoice()
         }
         return outcome
     }
@@ -563,6 +624,14 @@ final class VirtualReceiverManager {
         removeVolumeListeners()
         clearEngagement()
         recheckRecovery()
+    }
+
+    /// Latch departure at the first observed external default, before notification
+    /// coalescing. Losing ownership never implies consent to process a fallback.
+    func observeExternalDefault() {
+        guard isEngaged else { return }
+        requireOutputChoice()
+        disengageWithoutRestoringDefault()
     }
 
     /// Clears engaged tracking without forcing a default-device change (used when the user

@@ -70,7 +70,9 @@ import Testing
             #expect(throws: (any Error).self) { try store.activate(physical: "P", virtual: "V") }
             #expect(try entry(file)?.transaction == claim.transaction)
             try out.deliver()
-            #expect(RouteRecoveryStore(url: file, output: out).restore())
+            let restarted = RouteRecoveryStore(url: file, output: out)
+            #expect(restarted.restore())
+            #expect(restarted.retiredWithoutRestoring)
             #expect(out.attempts == ["V", "P"] && out.uid == "P" && out.observations.last == "P")
             #expect(try entry(file) == nil)
         }
@@ -90,9 +92,50 @@ import Testing
             }
             #expect(out.attempts == ["V", "P"])
             try out.deliver()
-            #expect(RouteRecoveryStore(url: file, output: out).restore())
+            let restarted = RouteRecoveryStore(url: file, output: out)
+            #expect(restarted.restoreOutcome() == .resolved)
+            #expect(restarted.retiredWithoutRestoring) // Persisted acceptance is not live proof.
             #expect(out.accepted == ["V", "P"] && out.observations.last == "P")
             #expect(try entry(file) == nil)
+        }
+    }
+
+    @Test(arguments: ["P", "T"])
+    func nonVirtualDefaultAtLaunchRetiresLeaseWithoutRestoring(_ defaultUID: String) throws {
+        try isolated { out, file in
+            try RouteRecoveryStore(url: file, output: out).activate(physical: "P", virtual: "V")
+            out.uid = defaultUID
+            let restarted = RouteRecoveryStore(url: file, output: out)
+            #expect(!restarted.retiredWithoutRestoring)
+            #expect(restarted.restoreOutcome() == .resolved)
+            #expect(restarted.retiredWithoutRestoring)
+            #expect(try entry(file) == nil)
+            #expect(out.attempts == ["V"] && out.uid == defaultUID)
+
+            out.unreadable = true // No journal: resolve without consulting the default.
+            #expect(restarted.restoreOutcome() == .resolved)
+            #expect(!restarted.retiredWithoutRestoring)
+        }
+    }
+
+    @Test func thirdDefaultDuringPendingRestoreDoesNotRetireLease() throws {
+        try isolated { out, file in
+            let store = RouteRecoveryStore(url: file, output: out)
+            try store.activate(physical: "P", virtual: "V")
+            let claim = try #require(try entry(file))
+            out.delay = true
+            #expect(store.restoreOutcome() == .pending)
+            #expect(!store.retiredWithoutRestoring)
+
+            out.uid = "T"
+            #expect(store.restoreOutcome() == .needsAttention)
+            #expect(!store.retiredWithoutRestoring)
+            #expect(try entry(file)?.transaction == claim.transaction)
+            try out.deliver()
+            let restarted = RouteRecoveryStore(url: file, output: out)
+            #expect(restarted.restoreOutcome() == .needsAttention)
+            #expect(!restarted.retiredWithoutRestoring)
+            #expect(out.attempts == ["V", "P"])
         }
     }
 
@@ -117,6 +160,7 @@ import Testing
             out.uid = "T"
             out.onRead = { try FileManager.default.moveItem(at: file, to: saved) }
             #expect(store.restoreOutcome() == .needsAttention)
+            #expect(!store.retiredWithoutRestoring)
             out.onRead = nil
             try FileManager.default.moveItem(at: saved, to: file)
             out.uid = "V"

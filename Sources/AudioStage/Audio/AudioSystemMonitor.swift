@@ -58,9 +58,12 @@ final class AudioSystemMonitor {
             mElement: kAudioObjectPropertyElementMain
         )
         let defaultBlock = Self.makeListenerBlock { [weak self] in
+            // Preserve the event's snapshot across the main-actor hop. A later
+            // readback may already be BlackHole again and cannot undo departure.
+            let observed = try? CoreAudioHelpers.getDefaultOutputDeviceInfo()
             Task { @MainActor [weak self] in
-                if let output = try? CoreAudioHelpers.getDefaultOutputDeviceInfo() {
-                    self?.callbacks.onPhysicalDefaultObserved(output)
+                if let observed {
+                    self?.callbacks.onPhysicalDefaultObserved(observed)
                 }
                 self?.scheduleDefaultOutputChange()
             }

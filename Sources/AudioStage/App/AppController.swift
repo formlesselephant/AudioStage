@@ -170,7 +170,6 @@ final class AppController: AURequestHost {
     private var installedRoomUID: String?
     private let routes = RouteTransactions()
     private var pendingDeviceCheck = false
-    private var needsOutputChoice = false
     private var volumeCheckTask: Task<Void, Never>?
     private var blockedVolumeTicket: UInt64?
     private var volumeWarning: VolumeWarningPanel?
@@ -336,6 +335,11 @@ final class AppController: AURequestHost {
                     self?.toggleSelectedApp(bundleID)
                 },
                 onAllowOutputOnce: { [weak self] in self?.showVolumeWarning() },
+                onConfirmOutput: { [weak self] shown in
+                    guard let self, !self.isSystemSleeping, !self.isSwitchingSampleRate,
+                          self.routeBlocked else { return }
+                    self.reconnectPipeline(confirmedChoice: shown)
+                },
                 onToggleDeviceTakeover: { [weak self] in
                     self?.toggleDeviceTakeover()
                 },
@@ -391,7 +395,10 @@ final class AppController: AURequestHost {
             callbacks: .init(
                 onPhysicalDefaultObserved: { [weak self] device in
                     guard let self, !self.isSystemSleeping, !self.virtualReceiver.isVirtualReceiverUID(device.uid) else { return }
-                    self.prepareVolumeSession(device)
+                    self.observeExternalOutput(device)
+                    if !self.routeBlocked, self.virtualReceiver.canReleaseToSelectedOutput(device) {
+                        self.prepareVolumeSession(device)
+                    }
                 },
                 onPhysicalRemovalObserved: { [weak self] in self?.invalidateVolumeSession() },
                 onJackReconnected: { [weak self] device in
@@ -492,14 +499,15 @@ final class AppController: AURequestHost {
 
     private func handleManualReconnect() {
         if routeBlocked {
-            if let selected = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
+            if virtualReceiver.hasUnresolvedRecovery,
+               let selected = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
                virtualReceiver.canReleaseToSelectedOutput(selected) {
+                virtualReceiver.requireOutputChoice()
                 virtualReceiver.disengageWithoutRestoringDefault()
-                needsOutputChoice = virtualReceiver.hasUnresolvedRecovery
             } else if virtualReceiver.hasUnresolvedRecovery {
                 recheckPendingRoute()
             }
-            guard !routeBlocked else { refreshUI(); return }
+            if routeBlocked { reconnectPipeline(); return }
         }
         profiles.requestReadRetry()
         failedClock = nil
@@ -1359,6 +1367,7 @@ extension AppController {
     private func applyRoute(_ request: RouteTransactions.Request) async {
         guard !isSystemSleeping, !Task.isCancelled, !routeBlocked else { return }
         let device = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
+        guard virtualReceiver.validateHandoff(device) else { invalidateVolumeSession(); refreshUI(); return }
         let desired = resolveDesiredStartMode(processes: CoreAudioHelpers.getAllAudioProcesses(), realDevice: device)
         let plan = RoutePlan(request: request, device: device,
                              enabled: preferences.isAutoSampleRateEnabled && (device.map { preferences.isDeviceEnabled($0.uid) } ?? false),
@@ -1600,14 +1609,34 @@ extension AppController {
 
     // MARK: - System Event Handlers
 
-    private var routeBlocked: Bool { needsOutputChoice || virtualReceiver.hasUnresolvedRecovery }
+    private var routeBlocked: Bool { virtualReceiver.requiresOutputChoice || virtualReceiver.hasUnresolvedRecovery }
+
+    private func observeExternalOutput(_ device: OutputDeviceInfo) {
+        guard !virtualReceiver.isVirtualReceiverUID(device.uid) else { return }
+        if virtualReceiver.hasUnresolvedRecovery {
+            recheckPendingRoute(observedPhysicalUID: device.uid)
+            return
+        }
+        let lostCurrent = pipeline.currentOutputDevice.map { old in
+            old.uid != device.uid && (try? CoreAudioHelpers.getDeviceUID(old.id)) != old.uid
+        } ?? false
+        guard virtualReceiver.isEngaged || !virtualReceiver.validateHandoff(device) || lostCurrent else { return }
+        virtualReceiver.requireOutputChoice()
+        virtualReceiver.observeExternalDefault()
+        routes.invalidate()
+        switchingTicket = nil
+        pendingDeviceCheck = false
+        pipeline.gainTransition = nil
+        invalidateVolumeSession()
+        pipeline.stop()
+        refreshUI()
+    }
 
     // Only route events and explicit retries may revisit a rejected write. A retired
     // lease alone cannot authorize processing on a new default, e.g. built-in speakers.
-    private func recheckPendingRoute() {
+    private func recheckPendingRoute(observedPhysicalUID: String? = nil) {
         guard virtualReceiver.hasUnresolvedRecovery else { return }
-        if virtualReceiver.recheckRecovery() == .resolved {
-            needsOutputChoice = virtualReceiver.confirmedRestoredOutput == nil
+        if virtualReceiver.recheckRecovery(observedPhysicalUID: observedPhysicalUID) == .resolved {
             virtualRoutingCooldownUntil = .distantPast
         }
     }
@@ -1616,7 +1645,7 @@ extension AppController {
         guard !isSystemSleeping else { return }
         guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
         recheckPendingRoute()
-        guard !routeBlocked else { refreshUI(); return }
+        guard !routeBlocked else { reconnectPipeline(); return }
 
         guard let sysDefault = try? CoreAudioHelpers.getDefaultOutputDeviceInfo() else {
             reconnectPipeline()
@@ -1641,7 +1670,7 @@ extension AppController {
                 virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
                 systemMonitor?.updateMonitoredOutputDevice(restored.id)
             } else if !virtualReceiver.hasUnresolvedRecovery {
-                needsOutputChoice = true
+                virtualReceiver.requireOutputChoice()
             }
             reconnectPipeline()
             return
@@ -1659,10 +1688,8 @@ extension AppController {
         cancelStandbyTimer()
         isStandbyActive = false
 
-        if virtualReceiver.isEngaged {
-            virtualReceiver.disengageWithoutRestoringDefault()
-            guard !routeBlocked else { invalidateVolumeSession(); refreshUI(); return }
-        }
+        observeExternalOutput(sysDefault)
+        if routeBlocked { reconnectPipeline(); return }
 
         prepareVolumeSession(sysDefault)
         systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
@@ -1880,6 +1907,7 @@ extension AppController {
         pendingDeviceCheck = false
         cancelStandbyTimer()
         isStandbyActive = false
+        if !virtualReceiver.isEngaged { virtualReceiver.requireOutputChoice() }
         releaseVirtualReceiverIfEngaged()
         pipeline.stop()
         reconnectPipeline()
@@ -1891,7 +1919,9 @@ extension AppController {
         guard virtualReceiver.isEngaged else { return }
         virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
         virtualReceiver.restoreRealOutputIfEngaged()
-        needsOutputChoice = !virtualReceiver.hasUnresolvedRecovery && virtualReceiver.confirmedRestoredOutput == nil
+        if !virtualReceiver.hasUnresolvedRecovery && virtualReceiver.confirmedRestoredOutput == nil {
+            virtualReceiver.requireOutputChoice()
+        }
         if routeBlocked { invalidateVolumeSession() }
     }
 
@@ -2071,15 +2101,30 @@ extension AppController {
     private func reconnectPipeline(
         preserveTapIfPossible: Bool = false,
         waitForSignalOnFadeIn: Bool = false,
-        afterClockTransaction: Bool = false
+        afterClockTransaction: Bool = false,
+        confirmedChoice: OutputDeviceInfo? = nil
     ) {
         guard !isSystemSleeping else { return }
         cancelStandbyTimer()
-        guard !routeBlocked else { invalidateVolumeSession(); refreshUI(); return }
+        let realDevice: OutputDeviceInfo?
+        if routeBlocked {
+            invalidateVolumeSession()
+            guard let selected = virtualReceiver.acceptFallback(confirmedChoice, enabled: preferences.isDeviceEnabled) else {
+                refreshUI()
+                return
+            }
+            isStandbyActive = false
+            virtualRoutingCooldownUntil = .distantPast
+            pipeline.isBypassed = false
+            realDevice = selected
+        } else {
+            guard confirmedChoice == nil else { return }
+            realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
+        }
+        guard virtualReceiver.validateHandoff(realDevice) else { invalidateVolumeSession(); refreshUI(); return }
         pluginLoadError = nil
         brirLoadError = nil
 
-        let realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         if let realDevice {
             prepareVolumeSession(realDevice)
             systemMonitor?.updateMonitoredOutputDevice(realDevice.id)
@@ -2175,6 +2220,7 @@ extension AppController {
             }
         }
 
+        guard virtualReceiver.validateHandoff(realDevice) else { invalidateVolumeSession(); refreshUI(); return }
         let resultingState = pipeline.start(
             mode: startMode,
             explicitOutputDevice: realDevice,
@@ -2182,8 +2228,9 @@ extension AppController {
             waitForSignalOnFadeIn: waitForSignalOnFadeIn
         )
 
-        if case .error = resultingState { releaseVirtualReceiverIfEngaged() }
-        if case .runningAtmos714(let physicalOutput, let virtualDevice) = startMode,
+        if case .error = resultingState {
+            releaseVirtualReceiverIfEngaged()
+        } else if case .runningAtmos714(let physicalOutput, let virtualDevice) = startMode,
            case .running = resultingState
         {
             do {
@@ -2192,11 +2239,19 @@ extension AppController {
                     virtualDevice: virtualDevice,
                     physicalOutput: physicalOutput
                 )
+                virtualReceiver.finishHandoff()
             } catch {
                 releaseVirtualReceiverIfEngaged()
                 pipeline.stop()
                 pluginLoadError = error.localizedDescription
             }
+        } else if virtualReceiver.validateHandoff(realDevice) {
+            virtualReceiver.finishHandoff()
+        } else {
+            invalidateVolumeSession()
+            pipeline.stop()
+            refreshUI()
+            return
         }
 
         // The previous output can still own the pipeline during stopped preparation.
@@ -2450,17 +2505,24 @@ extension AppController {
             model.isLaunchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
             model.canToggleDeviceTakeover = (activeDevice != nil)
             model.canToggleSampleRate = preferences.sourceMode != .atmos714
-            model.canReconnect = true
             model.availablePluginNames = pluginManager.availablePlugins.map(\.menuTitle)
             model.selectedPluginName = pluginManager.requestedDescriptor?.menuTitle
                 ?? (pluginManager.requiresPlugin ? "Unavailable" : nil)
             model.canOpenPluginWindow = (pluginManager.requestedDescriptor != nil)
         }
 
+        model.canReconnect = true
         if routeBlocked {
             model.visualState = .error
-            model.statusSummary = virtualReceiver.recoveryOutcome == .pending
-                ? "Waiting for Output Change" : "Select a Physical Output · Reconnect"
+            if let candidate = virtualReceiver.fallbackCandidate(), preferences.isDeviceEnabled(candidate.uid) {
+                model.outputChoice = candidate
+                model.outputDeviceSummary = "\(candidate.name) · \(candidate.formattedSampleRate)"
+                model.statusSummary = "Confirm Output to Resume"
+                model.visualState = .waitingForAudio
+            } else {
+                model.statusSummary = virtualReceiver.recoveryOutcome == .pending
+                    ? "Waiting for Output Change" : "Select a Physical Output · Reconnect"
+            }
             model.canToggleBypass = false
             model.canToggleDeviceTakeover = false
         }

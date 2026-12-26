@@ -121,7 +121,7 @@ import Testing
             activations += 1
             if confirmActivation { current = 22 }
         }
-        func restoreOutcome(referenceLevel: Float?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
+        func restoreOutcome(referenceLevel: Float?, observedPhysicalUID: String?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
             current = 11
             return (.resolved, dac.uid)
         }
@@ -306,6 +306,107 @@ import Testing
             #expect(manager.restorePhysicalOutputFromUnengagedVirtual() == rig.dac)
             #expect(!manager.hasUnresolvedRecovery && rig.changes == [rig.receiver.uid, "DAC"])
         }
+    }
+
+    @Test(arguments: [0, 1, 2]) func fallbackNeverGrantsProcessingByItself(_ order: Int) throws {
+        try IsolatedFixture.withDirectory { root in
+            let url = root.appendingPathComponent("lease.json")
+            let rig = Rig(), live = rig.make(journal: url)
+            try rig.engage(live)
+            rig.io.ids[11] = nil
+            if order == 0 { live.restoreRealOutputIfEngaged() }
+            rig.io.ids[44] = "speakers"; rig.current = 44
+            let manager = order == 2 ? rig.make(journal: url) : live
+            switch order {
+            case 0: manager.recheckRecovery()
+            case 1: manager.observeExternalDefault()
+            default: manager.recoverIfStuckOnVirtualDeviceAtLaunch()
+            }
+            #expect(manager.requiresOutputChoice)
+            manager.recheckRecovery()
+            #expect(manager.acceptFallback(nil, enabled: { _ in true }) == nil)
+            let shown = try #require(manager.fallbackCandidate())
+            rig.io.ids[44] = "different"
+            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == nil)
+            rig.io.ids[44] = "speakers"
+            rig.current = 22
+            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == nil)
+            manager.recheckRecovery()
+            #expect(rig.current == 22 && rig.changes == [rig.receiver.uid])
+            rig.current = 44
+            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == shown)
+            #expect(!manager.requiresOutputChoice)
+            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == nil)
+            #expect(rig.current == 44 && rig.changes == [rig.receiver.uid])
+        }
+    }
+
+    @Test func failedAtmosActivationDoesNotReleaseConfirmationToAnotherDefault() throws {
+        let rig = Rig(), manager = rig.make()
+        manager.requireOutputChoice()
+        #expect(!manager.matchesRoute(rig.physical))
+        #expect(manager.acceptFallback(rig.dac, enabled: { _ in true }) == rig.dac)
+        try rig.prepare(manager)
+        rig.io.ids[44] = "speakers"; rig.current = 44
+        #expect(throws: (any Error).self) {
+            try manager.activateDefaultOutput(virtualDevice: rig.receiver, physicalOutput: rig.dac)
+        }
+        let speakers = try #require(manager.resolveRealPhysicalOutputDevice())
+        #expect(!manager.matchesRoute(OutputControls(id: 44, uid: "speakers", io: rig.io)))
+        #expect(!manager.validateHandoff(speakers))
+        #expect(manager.requiresOutputChoice && rig.activations == 0 && rig.changes.isEmpty)
+    }
+
+    @Test func observedFallbackSurvivesBounceBeforeRecoveryRead() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            rig.io.ids[11] = nil
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .retryable)
+            // The notification saw speakers; the HAL already reports BlackHole again.
+            rig.io.ids[11] = "DAC"
+            manager.recheckRecovery(observedPhysicalUID: "speakers")
+            manager.recheckRecovery()
+            #expect(manager.requiresOutputChoice && manager.fallbackCandidate() == nil)
+            #expect(rig.current == 22 && rig.changes == [rig.receiver.uid])
+        }
+    }
+
+    @Test func singleConfirmationBindsQueuedClockWorkAndWithdrawsSupersededLease() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            rig.delay = true
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .pending)
+            rig.io.ids[44] = "speakers"; rig.current = 44
+            manager.recheckRecovery(observedPhysicalUID: "speakers")
+            #expect(manager.recoveryOutcome == .needsAttention)
+            let shown = try #require(manager.fallbackCandidate())
+            #expect(manager.acceptFallback(nil, enabled: { _ in true }) == nil)
+            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == shown)
+            #expect(!manager.hasUnresolvedRecovery && manager.validateHandoff(shown))
+            rig.current = 11
+            #expect(!manager.validateHandoff(rig.dac))
+            #expect(manager.requiresOutputChoice && manager.fallbackCandidate() == rig.dac)
+            #expect(rig.changes == [rig.receiver.uid, "DAC"])
+        }
+    }
+
+    @Test func disabledFallbackRequiresUniquePhysicalDefaultButNoClick() throws {
+        let rig = Rig(), manager = rig.make()
+        manager.requireOutputChoice()
+        rig.transport = kAudioDeviceTransportTypeVirtual
+        #expect(manager.acceptFallback(nil, enabled: { _ in false }) == nil)
+        rig.transport = kAudioDeviceTransportTypeBuiltIn
+        rig.io.ids[44] = "DAC"
+        #expect(manager.fallbackCandidate() == nil)
+        rig.io.ids[44] = nil
+        #expect(manager.acceptFallback(nil, enabled: { _ in rig.current = 22; return false }) == nil)
+        rig.current = 11
+        #expect(manager.acceptFallback(nil, enabled: { _ in false }) == rig.dac)
+        #expect(!manager.requiresOutputChoice && rig.changes.isEmpty && rig.activations == 0)
     }
 
     @Test func thirdDefaultIsNotAConfirmedRestoration() throws {

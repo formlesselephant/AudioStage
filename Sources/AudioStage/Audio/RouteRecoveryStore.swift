@@ -39,6 +39,10 @@ enum OutputChangeError: Error { case sourceChanged }
 @MainActor final class RouteRecoveryStore {
     // A failed journal update cannot restore authority in this live manager.
     private var withdrawalFailed = false
+    /// The last restore check removed a journal after observing a non-virtual default.
+    /// The store cannot prove a live restore even when that default is the original UID.
+    private(set) var retiredWithoutRestoring: Bool = false
+
     enum RestoreOutcome {
         case resolved        // No remaining lease. Not proof of the current device.
         case pending         // Accepted; await a route event, never resubmit on timeout.
@@ -138,14 +142,22 @@ enum OutputChangeError: Error { case sourceChanged }
         }
         try FileManager.default.removeItem(at: url)
         withdrawalFailed = false
+        retiredWithoutRestoring = true
         return .resolved
     }
 
-    func restoreOutcome(allowRejectedRetry: Bool = true) -> RestoreOutcome {
+    func restoreOutcome(allowRejectedRetry: Bool = true, observedPhysicalUID: String? = nil) -> RestoreOutcome {
+        retiredWithoutRestoring = false
         do {
             guard !withdrawalFailed else { return .needsAttention }
             guard var record = try load() else { return .resolved }
             guard record.attempt != .superseded else { return .needsAttention }
+            // A non-virtual observation is already evidence of interrupted ownership.
+            // Never turn it into permission to write if the default changes back mid-check.
+            if let uid = observedPhysicalUID {
+                guard uid != record.virtual else { return .needsAttention }
+                return try observedElsewhere(uid, record: record)
+            }
             let current = try output.current()
             guard current == record.virtual else { return try observedElsewhere(current, record: record) }
 
