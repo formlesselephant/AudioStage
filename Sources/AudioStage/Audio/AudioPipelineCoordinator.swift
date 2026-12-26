@@ -51,6 +51,13 @@ final class AudioPipelineCoordinator {
         renderEngine.installWetResetHandler()
     }
 
+    // Offline dry graphs only: no wet chain and no background event relay.
+    init(offlineDryRenderer: RealtimeRenderEngine, hardware: any PipelineHardware) {
+        self.renderEngine = offlineDryRenderer
+        self.hardware = hardware
+        offlineDryRenderer.gate.close()
+    }
+
     var isBypassed: Bool {
         get { renderEngine.isBypassed }
         set { renderEngine.isBypassed = newValue }
@@ -94,11 +101,20 @@ final class AudioPipelineCoordinator {
         }
     }
 
-    func armVolumeCheck(_ ticket: UInt64) { renderEngine.armVolumeCheck(ticket) }
+    // The renderer clears its ticket on success. Retain the granted generation for standby.
+    private var authorizedVolumeSession: UInt64?
+    func armVolumeCheck(_ ticket: UInt64) {
+        authorizedVolumeSession = nil
+        renderEngine.armVolumeCheck(ticket)
+    }
     func onFirstSignal(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
         renderEngine.onFirstSignal(handler)
     }
-    func authorizeVolume(_ ticket: UInt64) -> Bool { renderEngine.authorizeVolume(ticket) }
+    func authorizeVolume(_ ticket: UInt64) -> Bool {
+        guard renderEngine.authorizeVolume(ticket) else { return false }
+        authorizedVolumeSession = ticket
+        return true
+    }
 
     func requireAU(_ required: Bool) { renderEngine.requireAU(required) }
     func onRenderStatus(_ handler: @escaping @MainActor @Sendable () -> Void) {
@@ -232,20 +248,32 @@ final class AudioPipelineCoordinator {
         return state
     }
 
+    func transitionToStandby(expectedRevision: UInt64, volumeSession: UInt64,
+                             ifEligible: @escaping @MainActor () -> Bool,
+                             finish: @escaping @MainActor () -> Void) async -> Bool {
+        await transition(preserveTap: false, expectedRevision: expectedRevision, ifCurrent: {
+            ifEligible() && self.isIOProcRunning && self.authorizedVolumeSession == volumeSession
+        }, finish: finish)
+    }
+
     /// Cancellation is optional before teardown, never after it. A synchronous restart
     /// takes over the cleanup obligation by advancing revision. Capture the ticket inside
     /// the serialized job, not after resuming the caller on the main actor.
     @discardableResult
     func transition(preserveTap: Bool, expectedRevision: UInt64? = nil,
+                    ifCurrent: @escaping @MainActor () -> Bool = { true },
                     prepare: @escaping @MainActor () async -> Void = {},
                     finish: @escaping @MainActor () -> Void) async -> Bool {
         if let expectedRevision, expectedRevision != revision { return false }
         var completed = false
         await runSerialized {
             let before = self.revision
+            guard ifCurrent(), before == self.revision else { return }
             if self.isIOProcRunning { await self.waitForMasterFadeOut() }
+            // Queuing and fading can outlive the idle observation or the volume grant.
+            let eligible = before == self.revision && !Task.isCancelled && ifCurrent()
             guard before == self.revision else { return }
-            guard !Task.isCancelled else { self.renderEngine.cancelMasterFadeOut(); return }
+            guard eligible, !Task.isCancelled else { self.renderEngine.cancelMasterFadeOut(); return }
             guard self.stopForConfiguration(preserveTap: preserveTap, keepBRIRs: preserveTap) else { return }
             let ticket = self.revision
             await prepare()

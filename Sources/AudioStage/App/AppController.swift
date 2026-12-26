@@ -491,6 +491,7 @@ final class AppController {
     // MARK: - Per-Device Profile Persistence
 
     private func invalidateVolumeSession() {
+        cancelStandbyTimer()
         atmosClock = nil
         failedClock = nil
         volumeCheckTask?.cancel()
@@ -538,6 +539,7 @@ final class AppController {
                 if self.pipeline.authorizeVolume(ticket) {
                     self.virtualReceiver.enableVerifiedMirror()
                     self.preferences.finishVolumeSessionCheck(ticket)
+                    self.scheduleStandbyAfterVolumeCheck()
                 }
                 return
             }
@@ -1055,6 +1057,7 @@ final class AppController {
         // This is not a verified hardware level. Do not enable upward mirroring or persist consent.
         preferences.finishVolumeSessionCheck(ticket, explicitlyAllowed: true)
         blockedVolumeTicket = nil
+        scheduleStandbyAfterVolumeCheck()
         refreshUI()
     }
 
@@ -1460,6 +1463,20 @@ final class AppController {
         }
     }
 
+    private func scheduleStandbyAfterVolumeCheck() {
+        guard preferences.isAutoStandbyEnabled, !isSystemSleeping else { return }
+        updateStandbySchedule(for: currentActivity(from: CoreAudioHelpers.getAllAudioProcesses()))
+    }
+
+    private func canEnterStandby(volumeSession: UInt64) -> Bool {
+        guard !isSystemSleeping, preferences.isAutoStandbyEnabled,
+              preferences.volumeSession == volumeSession, !preferences.needsFirstSignalCheck,
+              blockedVolumeTicket == nil, let device = pipeline.currentOutputDevice else { return false }
+        let controls = OutputControls(id: device.id, uid: device.uid)
+        return preferences.ownsVolumeSession(controls) && virtualReceiver.matchesRoute(controls)
+            && !currentActivity(from: CoreAudioHelpers.getAllAudioProcesses()).anyTargetOutputting
+    }
+
     private func updateStandbySchedule(
         for activity: (anyTargetOutputting: Bool, musicOutputting: Bool, otherMediaOutputting: Bool)
     ) {
@@ -1468,7 +1485,8 @@ final class AppController {
             return
         }
 
-        if activity.anyTargetOutputting {
+        // Until first-signal approval the muting Tap may be the only protection.
+        if activity.anyTargetOutputting || preferences.needsFirstSignalCheck || blockedVolumeTicket != nil {
             cancelStandbyTimer()
             return
         }
@@ -1477,6 +1495,7 @@ final class AppController {
         guard standbyTimerTask == nil else { return }
 
         let deadlineRevision = pipeline.routeRevision
+        let volumeSession = preferences.volumeSession
         standbyTimerTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .seconds(Self.standbyTimeoutSeconds))
@@ -1487,16 +1506,16 @@ final class AppController {
                 return
             }
             defer { if !Task.isCancelled { self.standbyTimerTask = nil } }
-            let latestActivity = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
-            guard !latestActivity.anyTargetOutputting else { return }
-
             guard self.pipeline.isIOProcRunning else { return }
-            let finished = await self.pipeline.transition(preserveTap: false, expectedRevision: deadlineRevision, finish: {
+            let finished = await self.pipeline.transitionToStandby(
+                expectedRevision: deadlineRevision, volumeSession: volumeSession,
+                ifEligible: { self.canEnterStandby(volumeSession: volumeSession) }
+            ) {
                 guard !self.isSystemSleeping else { return }
                 let latest = self.currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
                 self.isStandbyActive = !Task.isCancelled && self.preferences.isAutoStandbyEnabled && !latest.anyTargetOutputting
                 self.reconnectPipeline()
-            })
+            }
             if !finished, !Task.isCancelled, case .error = self.pipeline.state {
                 self.releaseVirtualReceiverIfEngaged()
                 self.refreshUI()
