@@ -7,7 +7,12 @@ import Testing
         var uid = "dac"
         var writes: [String] = []
         var unavailable = Set<String>()
-        var ignoreWrite = false
+        var deferWrite = false
+        private(set) var pending: String?
+        func settle() throws {
+            uid = try #require(pending)
+            pending = nil
+        }
         var readError = false
         var userSwitchedDuringWrite = false
         func current() throws -> String {
@@ -18,7 +23,7 @@ import Testing
             if userSwitchedDuringWrite { uid = to }
             guard from == uid, !unavailable.contains(to) else { throw CocoaError(.fileNoSuchFile) }
             writes.append(to)
-            if !ignoreWrite { uid = to }
+            if deferWrite { pending = to } else { uid = to }
         }
     }
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("route.json")
@@ -33,10 +38,13 @@ import Testing
         #expect(!relaunched.restore())
         #expect(hal.writes == ["bh"])
         hal.unavailable.removeAll()
-        hal.ignoreWrite = true
+        hal.deferWrite = true
         #expect(!relaunched.restore())
-        hal.ignoreWrite = false
+        #expect(relaunched.restoreOutcome() == .pending)
+        #expect(hal.writes == ["bh", "dac"] && hal.uid == "bh")
+        try hal.settle()
         #expect(relaunched.restore())
+        #expect(hal.writes == ["bh", "dac"])
         #expect(hal.uid == "dac")
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
@@ -69,11 +77,16 @@ import Testing
         defer { cleanup() }
         let hal = FakeOutput()
         let store = RouteRecoveryStore(url: url, output: hal)
-        hal.ignoreWrite = true
+        hal.unavailable.insert("bh")
         #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
-        #expect(store.restore())
-        hal.ignoreWrite = false
-        try store.activate(physical: "dac", virtual: "bh")
+        #expect(store.restore() && hal.writes.isEmpty)
+        hal.unavailable.removeAll()
+        hal.deferWrite = true
+        #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
+        #expect(store.restoreOutcome() == .pending)
+        #expect(hal.uid == "dac" && hal.writes == ["bh"])
+        try hal.settle()
+        hal.deferWrite = false
         hal.readError = true
         #expect(!store.restore())
         hal.readError = false
