@@ -1,0 +1,2 @@
+# AS-039-VAL-048 r1 · 静态全套准入
+D development/v3.9.0 HEAD 8cf25ff。只读 AGENTS.md、此文、D 已跟踪基线的 Package.swift、Tests/AudioStageTests 和所需 Sources/AudioStage（用 git show HEAD:路径 或当前未变文件，忽略新增）。不写文件，冻结报告在回复里。LOAD-0，GIT_OPTIONAL_LOCKS=0。先独立定义准入条件；列出不准直接运行的测试与具体副作用，给出最小隔离办法及可安全执行的套件正向过滤清单。假端合成、私有 TMPDIR 和 AUDIOSTAGE_TEST_TMP 可用；不得接触设备、系统服务、AU 实例、真实偏好、素材、网络、历史资料或其他任务。不构建、不测试、不运行代码、不委派。只交中文判据与证据，限关键内容。

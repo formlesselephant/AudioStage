@@ -1,0 +1,2 @@
+# AS-039-DEV-049 r1 · 回归隔离
+按 docs/tasks/RC3_G2.md，W inode 51453082。仅改 W Tests/AudioStageTests 下 AudioStageTests.swift、AtmosRateTests.swift、CenterFocusTests.swift、SafetyTests.swift、RouteRecoveryTests.swift 及可新建 MemoryTestValues.swift。把 8 个 UserDefaults UUID 用例改为独立内存 StoreValues 注入，保留所有原断言及重开语义；两个系统临时目录入口改用现有 IsolatedFixture.withDirectory，不触碰任何真实文件、偏好或服务。不减断言，不改生产，不涉真 AU/UI。仅做测试隔离，禁止构建运行。若不能等价替换则保留相应测试原样并报告。

@@ -80,11 +80,7 @@ struct AudioStageTests {
     @MainActor
     @Test("PreferencesStore Per-Device Profile, Atmos Gain, and Output Gain round-trip")
     func deviceProfileAndOutputGainPersistence() throws {
-        let suiteName = "AudioStageTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let store = PreferencesStore(defaults: defaults)
+        let store = PreferencesStore(values: MemoryTestValues())
         #expect(store.outputGainDB == 0.0)
         #expect(store.atmosGain == .zero)
         #expect(store.atmosGain.linearGain == 1.0)

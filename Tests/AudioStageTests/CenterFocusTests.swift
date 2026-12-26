@@ -4,29 +4,27 @@ import Testing
 
 @Suite struct CenterFocusTests {
     @MainActor @Test func absentIsOffButExplicitPreferencesAndProfilesSurvive() throws {
-        let name = "FocusTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let store = PreferencesStore(defaults: defaults)
+        let values = MemoryTestValues()
+        let store = PreferencesStore(values: values)
         #expect(!store.isCenterFocusEnabled)
         #expect(!store.currentSettingsProfile(selectedPluginID: nil).isCenterFocusEnabled)
-        #expect(defaults.object(forKey: "AudioStage.centerFocusEnabled") == nil)
+        #expect(values.object(forKey: "AudioStage.centerFocusEnabled") == nil)
         let renderer = RealtimeRenderEngine()
         let menu = MenuBarViewModel()
         #expect(!renderer.isCenterFocusEnabled)
         #expect(!menu.isCenterFocusEnabled)
         for enabled in [true, false] {
-            defaults.set(enabled, forKey: "AudioStage.centerFocusEnabled")
+            values.set(enabled, forKey: "AudioStage.centerFocusEnabled")
             let saved = store.currentSettingsProfile(selectedPluginID: nil)
             #expect(saved.isCenterFocusEnabled == enabled)
             store.saveDeviceProfile(saved, for: "device-\(enabled)")
         }
-        let restored = PreferencesStore(defaults: defaults)
+        let restored = PreferencesStore(values: values)
         for enabled in [true, false] {
             let saved = try #require(restored.deviceProfile(for: "device-\(enabled)"))
             restored.applyDeviceProfileToActivePreferences(saved)
             #expect(restored.isCenterFocusEnabled == enabled)
-            #expect(defaults.object(forKey: "AudioStage.centerFocusEnabled") as? Bool == enabled)
+            #expect(values.object(forKey: "AudioStage.centerFocusEnabled") as? Bool == enabled)
         }
     }
 

@@ -1,5 +1,6 @@
 import AVFAudio
 import CoreAudio
+import Darwin
 import Foundation
 import Testing
 @testable import AudioStage
@@ -7,36 +8,43 @@ import Testing
 @Suite("Offline safety regressions")
 struct SafetyTests {
     @Test func personalImportNeverReplacesAnExistingFile() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: root) }
-        let library = BRIRLibrary(directoryURL: root.appendingPathComponent("Library"))
-        library.ensureDirectoryExists()
-        let source = root.appendingPathComponent("Fixture.wav")
-        let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Quadraphonic))
-        let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: layout)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))
-        buffer.frameLength = 64
-        for channel in 0..<4 { buffer.floatChannelData![channel].update(repeating: 0.1, count: 64) }
-        do {
-            var settings = format.settings
-            settings[AVLinearPCMIsNonInterleaved] = false
-            let file = try AVAudioFile(forWriting: source, settings: settings)
-            try file.write(from: buffer)
+        try IsolatedFixture.withDirectory { root in
+            let fm = FileManager.default
+            let libraryDirectory = root.appendingPathComponent("Library", isDirectory: true)
+            let library = BRIRLibrary(directoryURL: libraryDirectory)
+            library.ensureDirectoryExists()
+            let source = root.appendingPathComponent("Fixture.wav")
+            let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Quadraphonic))
+            let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: layout)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))
+            buffer.frameLength = 64
+            for channel in 0..<4 { buffer.floatChannelData![channel].update(repeating: 0.1, count: 64) }
+            do {
+                var settings = format.settings
+                settings[AVLinearPCMIsNonInterleaved] = false
+                let file = try AVAudioFile(forWriting: source, settings: settings)
+                try file.write(from: buffer)
+            }
+            let original = try Data(contentsOf: source)
+            let destination = libraryDirectory
+                .appendingPathComponent(BRIRLibrary.personalSubdirectoryName, isDirectory: true)
+                .appendingPathComponent(source.lastPathComponent)
+            let imported = try library.importBRIR(from: source)
+            try #require(imported.url == destination)
+            #expect(try Data(contentsOf: destination) == original)
+            #expect(try library.importBRIR(from: destination).url == destination)
+            let previous = Data("must survive".utf8)
+            try previous.write(to: destination)
+            #expect(throws: (any Error).self) { try library.importBRIR(from: source) }
+            #expect(try Data(contentsOf: destination) == previous)
+            try fm.removeItem(at: destination)
+            try fm.createSymbolicLink(at: destination, withDestinationURL: source)
+            // The fixture cleanup rejects symlinks. Unlink only this entry, without following it.
+            defer { #expect(unlink(destination.path) == 0) }
+            #expect(throws: (any Error).self) { try library.importBRIR(from: source) }
+            #expect(try fm.destinationOfSymbolicLink(atPath: destination.path) == source.path)
+            #expect(try Data(contentsOf: source) == original)
         }
-        let original = try Data(contentsOf: source)
-        let destination = try library.importBRIR(from: source).url
-        #expect(try Data(contentsOf: destination) == original)
-        #expect(try library.importBRIR(from: destination).url == destination)
-        let previous = Data("must survive".utf8)
-        try previous.write(to: destination)
-        #expect(throws: (any Error).self) { try library.importBRIR(from: source) }
-        #expect(try Data(contentsOf: destination) == previous)
-        try fm.removeItem(at: destination)
-        try fm.createSymbolicLink(at: destination, withDestinationURL: source)
-        #expect(throws: (any Error).self) { try library.importBRIR(from: source) }
-        #expect(try fm.destinationOfSymbolicLink(atPath: destination.path) == source.path)
-        #expect(try Data(contentsOf: source) == original)
     }
 
     private final class FakeOutput: OutputControlIO {
@@ -79,12 +87,9 @@ struct SafetyTests {
         #expect(dac.muted == 1)
     }
 
-    @MainActor @Test func unverifiedOrDisabledTakeoverIsNotCommitted() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    @MainActor @Test func unverifiedOrDisabledTakeoverIsNotCommitted() {
         // Preserve the original stricter 42% regression as a non-default policy.
-        let store = PreferencesStore(defaults: defaults, initializationCeiling: 0.42)
+        let store = PreferencesStore(values: MemoryTestValues(), initializationCeiling: 0.42)
         let dac = FakeOutput()
         dac.volume = [1: 0.1, 2: 1]
         store.checkFirstTakeover(dac.controls)
@@ -111,11 +116,8 @@ struct SafetyTests {
         #expect(dac.volume[2] == 0.8)
     }
 
-    @MainActor @Test func knownHeadphonesReattachedWhileIdle() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = PreferencesStore(defaults: defaults)
+    @MainActor @Test func knownHeadphonesReattachedWhileIdle() {
+        let store = PreferencesStore(values: MemoryTestValues())
         store.setDeviceEnabled(true, for: "dac")
         store.markDeviceKnown("dac")
         let dac = FakeOutput()
@@ -126,11 +128,8 @@ struct SafetyTests {
         #expect(dac.muted == 1)
     }
 
-    @MainActor @Test func firstSignalCatchesDelayedRestoreButSameSessionHonorsLaterRequests() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = PreferencesStore(defaults: defaults)
+    @MainActor @Test func firstSignalCatchesDelayedRestoreButSameSessionHonorsLaterRequests() {
+        let store = PreferencesStore(values: MemoryTestValues())
         let dac = FakeOutput()
         store.setDeviceEnabled(true, for: "dac")
         dac.volume = [0: 0.625]
@@ -215,11 +214,8 @@ struct SafetyTests {
         #expect(dac.muted == 1)
     }
 
-    @MainActor @Test func fixedDACConsentDoesNotSurviveReconnection() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = PreferencesStore(defaults: defaults)
+    @MainActor @Test func fixedDACConsentDoesNotSurviveReconnection() {
+        let store = PreferencesStore(values: MemoryTestValues())
         let dac = FakeOutput()
         store.setDeviceEnabled(true, for: "dac")
         #expect(!store.checkFirstTakeover(dac.controls))
@@ -350,11 +346,8 @@ struct SafetyTests {
         #expect(settled() == 0.25)
     }
 
-    @MainActor @Test func firstEnableDoesNotSeedItselfAsKnown() throws {
-        let name = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let store = PreferencesStore(defaults: defaults)
+    @MainActor @Test func firstEnableDoesNotSeedItselfAsKnown() {
+        let store = PreferencesStore(values: MemoryTestValues())
         store.setDeviceEnabled(true, for: "first")
         #expect(!store.isDeviceKnown("first"))
         store.markDeviceKnown("first")

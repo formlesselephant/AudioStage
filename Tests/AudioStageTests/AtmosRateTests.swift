@@ -3,13 +3,11 @@ import Testing
 @testable import AudioStage
 
 @MainActor @Suite("Atmos entry rate and Stereo preferences") struct AtmosRateTests {
-    @Test func autoRateIsStereoOnly() throws {
-        let name = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let prefs = PreferencesStore(defaults: defaults)
+    @Test func autoRateIsStereoOnly() {
+        let values = MemoryTestValues()
+        let prefs = PreferencesStore(values: values)
         #expect(!prefs.isAutoSampleRateEnabled)
-        defaults.set(true, forKey: "AudioStage.autoSampleRateEnabled")
+        values.set(true, forKey: "AudioStage.autoSampleRateEnabled")
         #expect(prefs.isAutoSampleRateEnabled)
         prefs.sourceMode = .atmos714
         #expect(!prefs.isAutoSampleRateEnabled)

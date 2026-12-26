@@ -26,71 +26,77 @@ import Testing
             if deferWrite { pending = to } else { uid = to }
         }
     }
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("route.json")
-    func cleanup() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
     @Test func restartRestoresOnlyOriginalDevice() throws {
-        defer { cleanup() }
-        let hal = FakeOutput()
-        try RouteRecoveryStore(url: url, output: hal).activate(physical: "dac", virtual: "bh")
-        hal.unavailable.insert("dac")
-        let relaunched = RouteRecoveryStore(url: url, output: hal)
-        #expect(!relaunched.restore())
-        #expect(hal.writes == ["bh"])
-        hal.unavailable.removeAll()
-        hal.deferWrite = true
-        #expect(!relaunched.restore())
-        #expect(relaunched.restoreOutcome() == .pending)
-        #expect(hal.writes == ["bh", "dac"] && hal.uid == "bh")
-        try hal.settle()
-        #expect(relaunched.restore())
-        #expect(hal.writes == ["bh", "dac"])
-        #expect(hal.uid == "dac")
-        #expect(!FileManager.default.fileExists(atPath: url.path))
+        try IsolatedFixture.withDirectory { root in
+            let url = root.appendingPathComponent("route.json")
+            let hal = FakeOutput()
+            try RouteRecoveryStore(url: url, output: hal).activate(physical: "dac", virtual: "bh")
+            hal.unavailable.insert("dac")
+            let relaunched = RouteRecoveryStore(url: url, output: hal)
+            #expect(!relaunched.restore())
+            #expect(hal.writes == ["bh"])
+            hal.unavailable.removeAll()
+            hal.deferWrite = true
+            #expect(!relaunched.restore())
+            #expect(relaunched.restoreOutcome() == .pending)
+            #expect(hal.writes == ["bh", "dac"] && hal.uid == "bh")
+            try hal.settle()
+            #expect(relaunched.restore())
+            #expect(hal.writes == ["bh", "dac"])
+            #expect(hal.uid == "dac")
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
     }
     @Test func ownershipNeverInferredFromBlackHoleAlone() throws {
-        defer { cleanup() }
-        let hal = FakeOutput()
-        let store = RouteRecoveryStore(url: url, output: hal)
-        hal.uid = "bh"
-        #expect(store.restore())
-        #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
-        #expect(hal.writes.isEmpty)
-        hal.uid = "dac"
-        try store.activate(physical: "dac", virtual: "bh")
-        try store.activate(physical: "dac", virtual: "bh")
-        hal.uid = "user-choice"
-        #expect(store.restore())
-        #expect(hal.writes == ["bh"] && hal.uid == "user-choice")
+        try IsolatedFixture.withDirectory { root in
+            let url = root.appendingPathComponent("route.json")
+            let hal = FakeOutput()
+            let store = RouteRecoveryStore(url: url, output: hal)
+            hal.uid = "bh"
+            #expect(store.restore())
+            #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
+            #expect(hal.writes.isEmpty)
+            hal.uid = "dac"
+            try store.activate(physical: "dac", virtual: "bh")
+            try store.activate(physical: "dac", virtual: "bh")
+            hal.uid = "user-choice"
+            #expect(store.restore())
+            #expect(hal.writes == ["bh"] && hal.uid == "user-choice")
+        }
     }
     @Test func failedClaimIsNotProofOfOwnership() throws {
-        defer { cleanup() }
-        let hal = FakeOutput()
-        let store = RouteRecoveryStore(url: url, output: hal)
-        hal.userSwitchedDuringWrite = true
-        #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
-        hal.userSwitchedDuringWrite = false
-        _ = store.restore()
-        #expect(hal.writes.isEmpty && hal.uid == "bh")
+        try IsolatedFixture.withDirectory { root in
+            let url = root.appendingPathComponent("route.json")
+            let hal = FakeOutput()
+            let store = RouteRecoveryStore(url: url, output: hal)
+            hal.userSwitchedDuringWrite = true
+            #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
+            hal.userSwitchedDuringWrite = false
+            _ = store.restore()
+            #expect(hal.writes.isEmpty && hal.uid == "bh")
+        }
     }
     @Test func failedReadbackDoesNotCommit() throws {
-        defer { cleanup() }
-        let hal = FakeOutput()
-        let store = RouteRecoveryStore(url: url, output: hal)
-        hal.unavailable.insert("bh")
-        #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
-        #expect(store.restore() && hal.writes.isEmpty)
-        hal.unavailable.removeAll()
-        hal.deferWrite = true
-        #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
-        #expect(store.restoreOutcome() == .pending)
-        #expect(hal.uid == "dac" && hal.writes == ["bh"])
-        try hal.settle()
-        hal.deferWrite = false
-        hal.readError = true
-        #expect(!store.restore())
-        hal.readError = false
-        #expect(store.restore())
-        #expect(hal.uid == "dac")
+        try IsolatedFixture.withDirectory { root in
+            let url = root.appendingPathComponent("route.json")
+            let hal = FakeOutput()
+            let store = RouteRecoveryStore(url: url, output: hal)
+            hal.unavailable.insert("bh")
+            #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
+            #expect(store.restore() && hal.writes.isEmpty)
+            hal.unavailable.removeAll()
+            hal.deferWrite = true
+            #expect(throws: (any Error).self) { try store.activate(physical: "dac", virtual: "bh") }
+            #expect(store.restoreOutcome() == .pending)
+            #expect(hal.uid == "dac" && hal.writes == ["bh"])
+            try hal.settle()
+            hal.deferWrite = false
+            hal.readError = true
+            #expect(!store.restore())
+            hal.readError = false
+            #expect(store.restore())
+            #expect(hal.uid == "dac")
+        }
     }
 }
