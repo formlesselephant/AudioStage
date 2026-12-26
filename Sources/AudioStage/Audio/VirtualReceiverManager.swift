@@ -11,11 +11,72 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 
 @MainActor protocol ReceiverRecovery {
     func activate(physical: String, virtual: String) throws
-    @discardableResult func restore() -> Bool
-    func relinquish()
+    func restoreOutcome() -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?)
+    func relinquishOutcome() -> RouteRecoveryStore.RestoreOutcome
 }
 
-extension RouteRecoveryStore: ReceiverRecovery {}
+/// The journal owns retry policy. Check the live endpoints at the write boundary, including
+/// for records from earlier launches whose physical/virtual fields were never validated here.
+@MainActor final class ReceiverJournal: ReceiverRecovery {
+    private final class CheckedOutput: DefaultOutputAccess {
+        let base: any DefaultOutputAccess
+        let devices: ReceiverDevices
+        var claiming = false
+        var acceptedUID: String?
+
+        init(base: any DefaultOutputAccess, devices: ReceiverDevices) {
+            self.base = base
+            self.devices = devices
+        }
+
+        func current() throws -> String { try base.current() }
+
+        func change(from: String, to: String) throws {
+            let virtual = claiming ? to : from
+            let physical = claiming ? from : to
+            guard let receiver = devices.uniqueID(virtual), devices.isReceiver(receiver, virtual) else {
+                throw OutputChangeError.sourceChanged
+            }
+            guard let dac = devices.uniqueID(physical), devices.isPhysical(dac, physical),
+                  devices.hasPhysicalTransport(dac) else {
+                throw CoreAudioError.invalidPropertyData("Original physical output not available")
+            }
+            guard (try? devices.defaultID()) == (claiming ? dac : receiver) else {
+                throw OutputChangeError.sourceChanged
+            }
+            try base.change(from: from, to: to)
+            if !claiming { acceptedUID = to }
+        }
+    }
+
+    private let output: CheckedOutput
+    private let store: RouteRecoveryStore
+
+    init(devices: ReceiverDevices, output: any DefaultOutputAccess,
+         makeStore: (any DefaultOutputAccess) -> RouteRecoveryStore) {
+        let checked = CheckedOutput(base: output, devices: devices)
+        self.output = checked
+        store = makeStore(checked)
+    }
+
+    func activate(physical: String, virtual: String) throws {
+        output.claiming = true
+        defer { output.claiming = false }
+        try store.activate(physical: physical, virtual: virtual)
+    }
+
+    func restoreOutcome() -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
+        let outcome = store.restoreOutcome()
+        guard outcome == .resolved else { return (outcome, nil) }
+        defer { output.acceptedUID = nil }
+        return (outcome, output.acceptedUID)
+    }
+
+    func relinquishOutcome() -> RouteRecoveryStore.RestoreOutcome {
+        output.acceptedUID = nil
+        return store.relinquishOutcome()
+    }
+}
 
 protocol ReceiverListenerIO: AnyObject {
     @MainActor var monitoredDeviceID: AudioDeviceID { get }
@@ -33,6 +94,38 @@ protocol ReceiverListenerIO: AnyObject {
     let rate: (AudioDeviceID) throws -> Double
     let layout: (AudioDeviceID) throws -> Void
     let layoutMatches: @MainActor (AudioDeviceID) -> Bool
+    let transport: (AudioDeviceID) -> UInt32?
+
+    // Automatic Atmos routing only. Names alone cannot rule out a renamed virtual device.
+    func hasPhysicalTransport(_ id: AudioDeviceID) -> Bool {
+        guard let type = transport(id) else { return false }
+        switch type {
+        case kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypePCI,
+             kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypeThunderbolt,
+             kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort,
+             kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return true
+        default: return false
+        }
+    }
+
+    func uniqueID(_ uid: String) -> AudioDeviceID? {
+        let matches = ids().filter { controls.uid($0) == uid }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func isReceiver(_ id: AudioDeviceID, _ uid: String) -> Bool {
+        id != kAudioObjectUnknown && uid == VirtualReceiverManager.preferredBlackHole16UID &&
+            channels(id, kAudioObjectPropertyScopeInput) == 16 &&
+            channels(id, kAudioObjectPropertyScopeOutput) == 16 && controls.uid(id) == uid
+    }
+
+    func isPhysical(_ id: AudioDeviceID, _ uid: String) -> Bool {
+        guard id != kAudioObjectUnknown, !uid.isEmpty, uid != VirtualReceiverManager.preferredBlackHole16UID,
+              !uid.contains("AudioStage.aggregate"), let name = try? name(id), !name.isEmpty,
+              !name.localizedCaseInsensitiveContains("BlackHole"),
+              channels(id, kAudioObjectPropertyScopeOutput) > 0 else { return false }
+        return controls.uid(id) == uid
+    }
 
     static let system = ReceiverDevices(
         controls: HALOutputControlIO(), ids: CoreAudioHelpers.getAllDeviceIDs,
@@ -46,7 +139,15 @@ protocol ReceiverListenerIO: AnyObject {
                 throw CoreAudioError.invalidPropertyData("Virtual layout is not writable")
             }
             try CoreAudioHelpers.setAtmos714ChannelLayout(on: id)
-        }, layoutMatches: hasAtmosLayout)
+        }, layoutMatches: hasAtmosLayout, transport: { id in
+            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var transport: UInt32 = 0
+            var size = UInt32(MemoryLayout.size(ofValue: transport))
+            guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr,
+                  size == MemoryLayout<UInt32>.size else { return nil }
+            return transport
+        })
 
     // The setter only reports OSStatus. Confirm the explicit 12 labels and four unused outputs.
     private static func hasAtmosLayout(_ id: AudioDeviceID) -> Bool {
@@ -167,7 +268,8 @@ final class VirtualReceiverManager {
     private let devices: ReceiverDevices
 
     convenience init() {
-        self.init(listeners: ListenerRegistry(), recovery: RouteRecoveryStore(), devices: .system)
+        let recovery = ReceiverJournal(devices: .system, output: SystemDefaultOutput()) { RouteRecoveryStore(output: $0) }
+        self.init(listeners: ListenerRegistry(), recovery: recovery, devices: .system)
     }
 
     init(listeners: any ReceiverListenerIO, recovery: any ReceiverRecovery, devices: ReceiverDevices) {
@@ -193,7 +295,7 @@ final class VirtualReceiverManager {
     }
 
     func matchesRoute(_ physical: OutputControls) -> Bool {
-        guard isPhysical(physical.id, physical.uid),
+        guard !hasUnresolvedRecovery, isPhysical(physical.id, physical.uid),
               let current = try? devices.defaultID() else { return false }
         if !isEngaged { return current == physical.id }
         guard let virtual = engagedVirtualDevice, current == virtual.id,
@@ -245,11 +347,7 @@ final class VirtualReceiverManager {
 
     /// Cheap point check for callers holding a receiver across a clock or graph transition.
     func isCurrentReceiver(_ receiver: VirtualReceiverDevice) -> Bool {
-        receiver.id != kAudioObjectUnknown && receiver.uid == Self.preferredBlackHole16UID &&
-            receiver.inputChannels == 16 && receiver.outputChannels == 16 &&
-            devices.channels(receiver.id, kAudioObjectPropertyScopeInput) == 16 &&
-            devices.channels(receiver.id, kAudioObjectPropertyScopeOutput) == 16 &&
-            devices.controls.uid(receiver.id) == receiver.uid
+        receiver.inputChannels == 16 && receiver.outputChannels == 16 && devices.isReceiver(receiver.id, receiver.uid)
     }
 
     func findVirtualReceiverDevice() -> VirtualReceiverDevice? {
@@ -274,16 +372,13 @@ final class VirtualReceiverManager {
     }
 
     private func isPhysical(_ id: AudioDeviceID, _ uid: String) -> Bool {
-        guard id != kAudioObjectUnknown, !uid.isEmpty, uid != Self.preferredBlackHole16UID,
-              !uid.contains("AudioStage.aggregate"), let name = try? devices.name(id), !name.isEmpty,
-              !name.localizedCaseInsensitiveContains("BlackHole"),
-              devices.channels(id, kAudioObjectPropertyScopeOutput) > 0 else { return false }
-        return devices.controls.uid(id) == uid
+        devices.isPhysical(id, uid)
     }
 
     /// Resolves the true physical output device, even while `BlackHole 16ch` is currently set
     /// as macOS's default output device.
     func resolveRealPhysicalOutputDevice(preferredUIDs: Set<String> = []) -> OutputDeviceInfo? {
+        guard !hasUnresolvedRecovery else { return nil }
         if isEngaged {
             if let uid = savedPhysicalOutputUID,
                let id = devices.ids().first(where: { devices.controls.uid($0) == uid }),
@@ -321,16 +416,31 @@ final class VirtualReceiverManager {
         }
     }
 
-    func recoverIfStuckOnVirtualDeviceAtLaunch() {
-        if !isEngaged { recovery.restore() }
+    private(set) var recoveryOutcome: RouteRecoveryStore.RestoreOutcome = .resolved
+    var hasUnresolvedRecovery: Bool { recoveryOutcome != .resolved }
+    /// Snapshot for this check only. An empty or retired lease is not evidence of restoration.
+    private(set) var confirmedRestoredOutput: OutputDeviceInfo?
+
+    func recoverIfStuckOnVirtualDeviceAtLaunch() { recheckRecovery() }
+
+    /// Call on a default/device event or explicit retry, never from configuration or a timer.
+    @discardableResult func recheckRecovery() -> RouteRecoveryStore.RestoreOutcome {
+        guard !isEngaged else { return recoveryOutcome }
+        let (outcome, acceptedUID) = recovery.restoreOutcome()
+        recoveryOutcome = outcome
+        confirmedRestoredOutput = nil
+        if outcome == .resolved, let uid = acceptedUID, let id = try? devices.defaultID(),
+           devices.uniqueID(uid) == id, let output = try? devices.output(id), output.id == id,
+           output.uid == uid, isPhysical(id, uid), devices.hasPhysicalTransport(id),
+           (try? devices.defaultID()) == id {
+            confirmedRestoredOutput = output
+        }
+        return outcome
     }
 
-    /// Retry a failed restore only for an existing journal, never an arbitrary fallback.
     func restorePhysicalOutputFromUnengagedVirtual() -> OutputDeviceInfo? {
-        guard !isEngaged, recovery.restore(),
-              let output = try? devices.output(devices.defaultID()),
-              isPhysical(output.id, output.uid) else { return nil }
-        return output
+        guard !isEngaged, recheckRecovery() == .resolved else { return nil }
+        return confirmedRestoredOutput
     }
 
     /// Phase 1 (BEFORE creating/starting the Aggregate Device):
@@ -343,7 +453,7 @@ final class VirtualReceiverManager {
         sampleRate: Double
     ) throws {
         let physical = controls(physicalOutput.id, physicalOutput.uid)
-        guard matchesRoute(physical), isCurrentReceiver(virtualDevice) else {
+        guard matchesRoute(physical), devices.hasPhysicalTransport(physical.id), isCurrentReceiver(virtualDevice) else {
             throw CoreAudioError.invalidPropertyData("Output identity changed")
         }
         try devices.layout(virtualDevice.id)
@@ -376,10 +486,11 @@ final class VirtualReceiverManager {
         virtualDevice: VirtualReceiverDevice,
         physicalOutput: OutputDeviceInfo
     ) throws {
-        guard matchesRoute(controls(physicalOutput.id, physicalOutput.uid)), isCurrentReceiver(virtualDevice),
-              devices.layoutMatches(virtualDevice.id) else {
+        guard matchesRoute(controls(physicalOutput.id, physicalOutput.uid)), devices.hasPhysicalTransport(physicalOutput.id),
+              isCurrentReceiver(virtualDevice), devices.layoutMatches(virtualDevice.id) else {
             throw CoreAudioError.invalidPropertyData("Output changed during startup")
         }
+        confirmedRestoredOutput = nil
         do {
             try recovery.activate(physical: physicalOutput.uid, virtual: virtualDevice.uid)
             guard try devices.defaultID() == virtualDevice.id, isPhysical(physicalOutput.id, physicalOutput.uid),
@@ -392,7 +503,8 @@ final class VirtualReceiverManager {
             }
         } catch {
             removeVolumeListeners()
-            recovery.restore()
+            clearEngagement()
+            recheckRecovery()
             throw error
         }
         savedPhysicalOutputUID = physicalOutput.uid
@@ -405,15 +517,16 @@ final class VirtualReceiverManager {
     func restoreRealOutputIfEngaged() {
         guard isEngaged else { return }
         removeVolumeListeners()
-        recovery.restore()
         clearEngagement()
+        recheckRecovery()
     }
 
     /// Clears engaged tracking without forcing a default-device change (used when the user
     /// explicitly switched macOS Default Output to another real physical device in Control Center).
     func disengageWithoutRestoringDefault() {
         removeVolumeListeners()
-        recovery.relinquish()
+        confirmedRestoredOutput = nil
+        recoveryOutcome = recovery.relinquishOutcome()
         clearEngagement()
     }
 

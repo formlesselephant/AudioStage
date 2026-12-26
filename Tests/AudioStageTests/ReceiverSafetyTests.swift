@@ -1,4 +1,5 @@
 import CoreAudio
+import Foundation
 import Testing
 @testable import AudioStage
 
@@ -59,7 +60,29 @@ import Testing
         var confirmActivation = true
         var layoutConfirmed = true
 
-        func make() -> VirtualReceiverManager {
+        var changes: [String] = []
+        var delay = false
+        var reject = false
+        var sourceChanged = false
+        var transport: UInt32? = kAudioDeviceTransportTypeUSB
+
+        private struct Output: DefaultOutputAccess {
+            let rig: Rig
+            func current() throws -> String {
+                guard let uid = rig.io.uid(rig.current) else { throw CocoaError(.fileReadUnknown) }
+                return uid
+            }
+            func change(from: String, to: String) throws {
+                guard !rig.sourceChanged, try current() == from else { throw OutputChangeError.sourceChanged }
+                rig.changes.append(to)
+                guard !rig.reject, let id = rig.io.ids.first(where: { $0.value == to })?.key else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                if !rig.delay { rig.current = id }
+            }
+        }
+
+        func make(journal: URL? = nil) -> VirtualReceiverManager {
             let devices = ReceiverDevices(controls: io, ids: { [11, 33, 22, 44] },
                 name: { $0 == 11 || $0 == 44 ? self.dacName : "BlackHole 16ch" },
                 channels: { id, scope in
@@ -71,7 +94,14 @@ import Testing
                     return OutputDeviceInfo(id: id, uid: try #require(self.io.uid(id)), name: id == 44 ? "DAC" : "BlackHole 16ch",
                                             sampleRate: 96000, availableSampleRates: [96000])
                 }, rate: { _ in 96000 }, layout: { id in self.layouts.append(id); self.afterLayout() },
-                layoutMatches: { id in id == 22 && self.layoutConfirmed })
+                layoutMatches: { id in id == 22 && self.layoutConfirmed },
+                transport: { id in id == 11 || id == 44 ? self.transport : kAudioDeviceTransportTypeVirtual })
+            if let journal {
+                let recovery = ReceiverJournal(devices: devices, output: Output(rig: self)) {
+                    RouteRecoveryStore(url: journal, output: $0)
+                }
+                return VirtualReceiverManager(listeners: self, recovery: recovery, devices: devices)
+            }
             return VirtualReceiverManager(listeners: self, recovery: self, devices: devices)
         }
         func prepare(_ manager: VirtualReceiverManager, seed: Bool = true) throws {
@@ -91,8 +121,168 @@ import Testing
             activations += 1
             if confirmActivation { current = 22 }
         }
-        func restore() -> Bool { current = 11; return true }
-        func relinquish() { Issue.record("Unexpected relinquish") }
+        func restoreOutcome() -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
+            current = 11
+            return (.resolved, dac.uid)
+        }
+        func relinquishOutcome() -> RouteRecoveryStore.RestoreOutcome {
+            Issue.record("Unexpected relinquish")
+            return .needsAttention
+        }
+    }
+
+    @Test func launchChecksLegacyEndpointsBeforeWriting() throws {
+        enum Endpoint: CaseIterable { case normal, wrongUID, wrongChannels, lookalike, unreadable, duplicate }
+        for variant in Endpoint.allCases {
+            try IsolatedFixture.withDirectory { root in
+                let rig = Rig(), file = root.appendingPathComponent("lease.json")
+                rig.current = variant == .wrongUID ? 33 : 22
+                if variant == .wrongChannels { rig.inputs = 12 }
+                if variant == .lookalike { rig.dacName = "BlackHole 16ch" }
+                if variant == .unreadable { rig.transport = nil }
+                if variant == .duplicate { rig.io.ids[44] = "DAC" }
+                let record = """
+                {"physical":"DAC","virtual":"\(try #require(rig.io.uid(rig.current)))","transaction":"\(UUID())","phase":"engaged"}
+                """
+                try Data(record.utf8).write(to: file, options: .withoutOverwriting)
+                let manager = rig.make(journal: file)
+                manager.recoverIfStuckOnVirtualDeviceAtLaunch()
+                if variant == .normal {
+                    #expect(rig.changes == ["DAC"] && rig.current == 11)
+                    #expect(manager.recoveryOutcome == .resolved && manager.confirmedRestoredOutput == rig.dac)
+                    #expect(!FileManager.default.fileExists(atPath: file.path))
+                    #expect(manager.restorePhysicalOutputFromUnengagedVirtual() == nil)
+                    #expect(rig.changes == ["DAC"])
+                } else {
+                    #expect(manager.hasUnresolvedRecovery && manager.confirmedRestoredOutput == nil)
+                    #expect(rig.changes.isEmpty)
+                    #expect(FileManager.default.fileExists(atPath: file.path))
+                }
+            }
+        }
+    }
+
+    @Test func transportGatesOnlyAutomaticAtmosRouting() throws {
+        let unsupported: [UInt32?] = [nil, kAudioDeviceTransportTypeUnknown, kAudioDeviceTransportTypeVirtual,
+                                      kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAirPlay]
+        for transport in unsupported {
+            try IsolatedFixture.withDirectory { root in
+                let rig = Rig(), file = root.appendingPathComponent("lease.json")
+                let manager = rig.make(journal: file)
+                rig.transport = transport // Still named "DAC" with the exact same UID and channels.
+                #expect(manager.resolveRealPhysicalOutputDevice() == rig.dac && manager.matchesRoute(rig.physical))
+                #expect(throws: (any Error).self) { try rig.prepare(manager) }
+                #expect(throws: (any Error).self) {
+                    try manager.activateDefaultOutput(virtualDevice: rig.receiver, physicalOutput: rig.dac)
+                }
+                #expect(rig.layouts.isEmpty && rig.io.writes.isEmpty && rig.changes.isEmpty)
+                rig.transport = kAudioDeviceTransportTypeUSB
+                try rig.engage(manager)
+                rig.transport = transport
+                manager.restoreRealOutputIfEngaged()
+                #expect(manager.recoveryOutcome == .retryable && rig.changes == [rig.receiver.uid])
+                #expect(FileManager.default.fileExists(atPath: file.path))
+                rig.transport = kAudioDeviceTransportTypeUSB
+                #expect(manager.recheckRecovery() == .resolved && manager.confirmedRestoredOutput == rig.dac)
+                #expect(rig.changes == [rig.receiver.uid, "DAC"])
+            }
+        }
+    }
+
+    @Test func delayedClaimBlocksSetupOnStalePhysicalDefault() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            rig.delay = true
+            #expect(throws: (any Error).self) { try rig.engage(manager) }
+            #expect(!manager.isEngaged && rig.current == 11)
+            #expect(manager.resolveRealPhysicalOutputDevice() == nil)
+            #expect(!manager.matchesRoute(rig.physical))
+            #expect(throws: (any Error).self) { try rig.prepare(manager) }
+            #expect(rig.layouts == [22] && rig.changes == [rig.receiver.uid])
+            #expect(manager.recoveryOutcome == .pending)
+            #expect(throws: (any Error).self) {
+                try manager.activateDefaultOutput(virtualDevice: rig.receiver, physicalOutput: rig.dac)
+            }
+            rig.current = 22
+            #expect(manager.recheckRecovery() == .pending)
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recheckRecovery() == .pending)
+            rig.current = 11
+            #expect(manager.restorePhysicalOutputFromUnengagedVirtual() == rig.dac)
+            #expect(!manager.hasUnresolvedRecovery && rig.changes == [rig.receiver.uid, "DAC"])
+        }
+    }
+
+    @Test func thirdDefaultIsNotAConfirmedRestoration() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            rig.reject = true
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .retryable)
+            rig.io.ids[44] = "fallback"
+            rig.current = 44
+            #expect(manager.restorePhysicalOutputFromUnengagedVirtual() == nil)
+            #expect(manager.recoveryOutcome == .resolved && manager.confirmedRestoredOutput == nil)
+            #expect(rig.current == 44 && rig.changes == [rig.receiver.uid, "DAC"])
+        }
+    }
+
+    @Test func missingOriginalCanRetryOnReconnectionOnly() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            rig.io.ids[11] = nil
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .retryable && !manager.isEngaged && rig.monitoredDeviceID == 0)
+            rig.io.ids[44] = "DAC"
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.resolveRealPhysicalOutputDevice() == nil && rig.changes == [rig.receiver.uid])
+            #expect(manager.recheckRecovery() == .resolved && manager.confirmedRestoredOutput?.id == 44)
+            #expect(rig.changes == [rig.receiver.uid, "DAC"] && rig.current == 44)
+        }
+    }
+
+    @Test func outstandingOrSupersededWriteCannotReclaimFallback() throws {
+        for changedAtWrite in [false, true] {
+            try IsolatedFixture.withDirectory { root in
+                let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+                try rig.engage(manager)
+                rig.delay = true
+                rig.sourceChanged = changedAtWrite
+                manager.restoreRealOutputIfEngaged()
+                #expect(manager.recoveryOutcome == (changedAtWrite ? .needsAttention : .pending))
+                let writes = rig.changes
+                rig.sourceChanged = false
+                rig.io.ids[44] = "fallback"
+                rig.current = 44
+                #expect(manager.recheckRecovery() == .needsAttention)
+                #expect(manager.resolveRealPhysicalOutputDevice() == nil)
+                rig.current = 22
+                #expect(manager.recheckRecovery() == .needsAttention)
+                manager.disengageWithoutRestoringDefault()
+                #expect(!manager.hasUnresolvedRecovery && manager.confirmedRestoredOutput == nil)
+                #expect(rig.changes == writes && rig.current == 22)
+            }
+        }
+    }
+
+    @Test func failedExplicitWithdrawalStaysBlocked() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), file = root.appendingPathComponent("lease.json")
+            let manager = rig.make(journal: file)
+            try rig.engage(manager)
+            let held = root.appendingPathComponent("held")
+            try FileManager.default.moveItem(at: file, to: held)
+            try Data("unreadable".utf8).write(to: file, options: .withoutOverwriting)
+            manager.disengageWithoutRestoringDefault()
+            #expect(manager.recoveryOutcome == .needsAttention && !manager.isEngaged)
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(at: held, to: file)
+            #expect(manager.recheckRecovery() == .needsAttention && rig.changes == [rig.receiver.uid])
+            manager.disengageWithoutRestoringDefault()
+            #expect(!manager.hasUnresolvedRecovery && rig.current == 22 && rig.changes == [rig.receiver.uid])
+        }
     }
 
     @Test func exactReceiverOnlyAndNoPhysicalFallback() throws {
