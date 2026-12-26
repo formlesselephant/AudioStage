@@ -60,15 +60,18 @@ final class AudioPipelineCoordinator {
 
     var isBypassed: Bool {
         get { renderEngine.isBypassed }
-        set { renderEngine.isBypassed = newValue }
+        set {
+            renderEngine.isBypassed = newValue
+            invalidateGainIntent()
+        }
     }
     var isWideEnvelopmentEnabled: Bool {
         get { renderEngine.isWideEnvelopmentEnabled }
-        set { renderEngine.isWideEnvelopmentEnabled = newValue }
+        set { renderEngine.isWideEnvelopmentEnabled = newValue; invalidateGainIntent() }
     }
     var isCenterFocusEnabled: Bool {
         get { renderEngine.isCenterFocusEnabled }
-        set { renderEngine.isCenterFocusEnabled = newValue }
+        set { renderEngine.isCenterFocusEnabled = newValue; invalidateGainIntent() }
     }
     var isAtmosTrackHintActive: Bool {
         get { renderEngine.isAtmosTrackHintActive }
@@ -80,19 +83,73 @@ final class AudioPipelineCoordinator {
     }
     var isAutoClipGuardEnabled: Bool {
         get { renderEngine.isAutoClipGuardEnabled }
-        set { renderEngine.isAutoClipGuardEnabled = newValue }
+        set { renderEngine.isAutoClipGuardEnabled = newValue; invalidateGainIntent() }
     }
-    func setAtmosGainLinear(_ gain: Float) { renderEngine.setAtmosGainLinear(gain) }
-    func setOutputGainLinear(_ gain: Float) { renderEngine.setOutputGainLinear(gain) }
+    func setAtmosGainLinear(_ gain: Float) { renderEngine.setAtmosGainLinear(gain); invalidateGainIntent() }
+    func setOutputGainLinear(_ gain: Float) { renderEngine.setOutputGainLinear(gain); invalidateGainIntent() }
     var clipCount: UInt64 { renderEngine.clipCount }
     var hasAUOutputFault: Bool { renderEngine.hasAUOutputFault }
     var isUsingAtmosFold: Bool { renderEngine.isUsingAtmosFold }
     func resetClipCount() { renderEngine.resetClipCount() }
     func readTelemetrySnapshot() -> RenderTelemetrySnapshot { renderEngine.readTelemetrySnapshot() }
-    func beginLoudnessMatchMeasurement() { renderEngine.beginLoudnessMatchMeasurement() }
-    func finishLoudnessMatchMeasurement() -> LoudnessMatchMeasurement? { renderEngine.finishLoudnessMatchMeasurement() }
-    func cancelLoudnessMatchMeasurement() { renderEngine.cancelLoudnessMatchMeasurement() }
-    func consumePendingAutoClipTrimDB() -> Float { renderEngine.consumePendingAutoClipTrimDB() }
+
+    // The renderer owns publications; only the current host window owns the timer and UI.
+    struct GainTarget: Equatable {
+        let uid: String
+        let session: UInt64
+        let revision: UInt64
+        let gainDB: Float
+    }
+    @MainActor final class MatchWindow {
+        let target: GainTarget
+        var timer: Task<Void, Never>?
+        fileprivate init(_ target: GainTarget) { self.target = target }
+    }
+    private(set) var matchWindow: MatchWindow?
+    // A forced reconnect can wait behind another job. Fence both submission and
+    // completion: even the old graph can publish *after* the first invalidation.
+    var gainTransition: UUID? { didSet { invalidateGainIntent() } }
+    private var gainMutationRevision: UInt64?
+
+    func gainTarget(profileUID: String?, session: UInt64, gainDB: Float) -> GainTarget? {
+        guard gainTransition == nil, gainMutationRevision != revision,
+              case .running(let device) = state, isIOProcRunning, !isBypassed,
+              !hasAUOutputFault, !(isUsingAtmosFold && isLiveMultichannelActive),
+              !device.uid.isEmpty, device.uid == profileUID, session == authorizedVolumeSession else { return nil }
+        return GainTarget(uid: device.uid, session: session, revision: revision, gainDB: gainDB)
+    }
+
+    func invalidateGainIntent() {
+        matchWindow?.timer?.cancel()
+        matchWindow = nil
+        renderEngine.invalidateGainIntent()
+    }
+
+    func beginMatch(for target: GainTarget) -> MatchWindow {
+        matchWindow?.timer?.cancel()
+        let window = MatchWindow(target)
+        matchWindow = window
+        renderEngine.beginLoudnessMatchMeasurement()
+        return window
+    }
+
+    func finishMatch(_ window: MatchWindow, current: GainTarget?) -> Float? {
+        guard matchWindow === window else { return nil }
+        matchWindow = nil
+        guard current == window.target else { renderEngine.invalidateGainIntent(); return nil }
+        guard let measurement = renderEngine.finishLoudnessMatchMeasurement() else { return nil }
+        let gain = window.target.gainDB
+        return PreferencesStore.clampOutputGainDB(min(gain - measurement.gainDeltaDB,
+                                                      gain + (-3.5 - measurement.rawWetPeakDB)))
+    }
+
+    func guardedGainDB(for ticket: UInt64, current: GainTarget?) -> Float? {
+        let excess = renderEngine.consumePendingAutoClipTrimDB(for: ticket)
+        guard let current, isAutoClipGuardEnabled, current.gainDB > 0.05, excess > 0 else { return nil }
+        let step = min(2.0, max(0.5, floor(excess * 2.0) / 2.0))
+        return max(0.0, current.gainDB - step)
+    }
+
     func onInvalidLayout(_ handler: @escaping @MainActor @Sendable () -> Void) {
         renderEngine.onInvalidLayout { [weak self] in
             guard let self, self.isIOProcRunning else { return }
@@ -106,25 +163,28 @@ final class AudioPipelineCoordinator {
     func armVolumeCheck(_ ticket: UInt64) {
         authorizedVolumeSession = nil
         renderEngine.armVolumeCheck(ticket)
+        invalidateGainIntent()
     }
     func onFirstSignal(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
         renderEngine.onFirstSignal(handler)
     }
     func authorizeVolume(_ ticket: UInt64) -> Bool {
         guard renderEngine.authorizeVolume(ticket) else { return false }
+        // Retire any in-flight publication between revocation and the new grant too.
+        invalidateGainIntent()
         authorizedVolumeSession = ticket
         return true
     }
 
-    func requireAU(_ required: Bool) { renderEngine.requireAU(required) }
+    func requireAU(_ required: Bool) { renderEngine.requireAU(required); invalidateGainIntent() }
     func onRenderStatus(_ handler: @escaping @MainActor @Sendable () -> Void) {
         renderEngine.onRenderStatus(handler)
     }
     func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
         renderEngine.setOnLiveMultichannelChanged(handler)
     }
-    func setOnAutoClipGuardTriggered(_ handler: @escaping @Sendable () -> Void) {
-        renderEngine.setOnAutoClipGuardTriggered(handler)
+    func setOnAutoClipGuardRequested(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
+        renderEngine.setOnAutoClipGuardRequested(handler)
     }
     var isLiveMultichannelActive: Bool { isAtmos714Active && renderEngine.isLiveMultichannelDetected }
     var effectiveSpatialMode: SpatialMode { isSpatialSuppressedForAtmos ? .off : requestedSpatialMode }
@@ -159,6 +219,7 @@ final class AudioPipelineCoordinator {
     /// if HAL fails or the last callback has not exited, pin the entire graph and fail closed.
     func stopForConfiguration(preserveTap: Bool, keepBRIRs: Bool) -> Bool {
         revision &+= 1
+        invalidateGainIntent()
         deferredSurroundDisposeTask?.cancel()
         deferredSurroundDisposeTask = nil
         renderEngine.gate.close()
@@ -295,13 +356,21 @@ final class AudioPipelineCoordinator {
     }
 
     /// Synchronous stops can preempt a queued operation. Never let its continuation mutate a new session.
-    private func runSerialized(_ operation: @escaping @MainActor () async -> Void) async {
+    private func runSerialized(mutatingWetChain: Bool = false, _ operation: @escaping @MainActor () async -> Void) async {
         let previous = operationQueueTail
         let version = revision
         let job = Task { @MainActor in
             await previous?.value
             guard !Task.isCancelled, self.revision == version else { return }
+            if mutatingWetChain {
+                self.gainMutationRevision = version
+                self.invalidateGainIntent()
+            }
             await operation()
+            if mutatingWetChain {
+                self.gainMutationRevision = nil
+                if self.revision == version { self.invalidateGainIntent() }
+            }
         }
         operationQueueTail = job
         await withTaskCancellationHandler {
@@ -343,7 +412,7 @@ final class AudioPipelineCoordinator {
     @discardableResult
     func setAURenderBlockSmooth(_ unit: AUAudioUnit?, ifCurrent: @escaping @MainActor () -> Bool = { true }) async -> Bool {
         var committed = false
-        await runSerialized {
+        await runSerialized(mutatingWetChain: true) {
             await self.withRenderSuspendedSmooth {
                 guard ifCurrent(), unit?.renderResourcesAllocated != false else { return }
                 self.renderEngine.setAURenderBlock(unit?.renderBlock, owner: unit)
@@ -360,6 +429,7 @@ final class AudioPipelineCoordinator {
 
     /// False means the caller must keep the AU allocated. Do not reopen another job's suspension.
     func detachAU() -> Bool {
+        invalidateGainIntent()
         if isAUDetached { return true }
         if canConfigureWhileStopped {
             renderEngine.setAURenderBlock(nil)
@@ -409,7 +479,7 @@ final class AudioPipelineCoordinator {
                                    atmos: MIMOConvolverEngine?, updateAtmos: Bool,
                                    updatedSpatialMode: SpatialMode? = nil) async {
         guard updateMusic || updateAtmos else { return }
-        await runSerialized {
+        await runSerialized(mutatingWetChain: true) {
             let rate = self.currentOutputDevice?.sampleRate ?? 48_000
             if self.isIOProcRunning {
                 if updateMusic, let music, !music.matchesTimeline(rate: rate) { return }
@@ -493,6 +563,7 @@ final class AudioPipelineCoordinator {
     }
 
     private func applyEffectiveSpatialMode() {
+        defer { invalidateGainIntent() }
         deferredSurroundDisposeTask?.cancel()
         deferredSurroundDisposeTask = nil
         let mode = effectiveSpatialMode

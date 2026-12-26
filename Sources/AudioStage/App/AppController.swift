@@ -44,8 +44,6 @@ final class AppController {
     private var blockedVolumeTicket: UInt64?
     private var volumeWarning: VolumeWarningPanel?
     private var standbyTimerTask: Task<Void, Never>?
-    private var loudnessMatchTask: Task<Void, Never>?
-    private var isMatchingDryLevel = false
     private var switchingTicket: UUID?
     private var atmosClock: AtmosClock?
     private var failedClock: AtmosClock?
@@ -53,7 +51,9 @@ final class AppController {
     private var isSwitchingSampleRate: Bool { switchingTicket != nil }
     private var isSystemSleeping = false
     private var isStandbyActive = false
-    private var activeProfileDeviceUID: String?
+    private var activeProfileDeviceUID: String? {
+        didSet { if oldValue != activeProfileDeviceUID { pipeline.invalidateGainIntent() } }
+    }
     private var virtualRoutingCooldownUntil: Date = .distantPast
 
     private var currentTrackFormat: AppleMusicTrackFormat?
@@ -119,17 +119,19 @@ final class AppController {
         }
 
         pipeline.onFirstSignal { [weak self] ticket in self?.confirmFirstSignal(ticket) }
-        pipeline.onRenderStatus { [weak self] in self?.refreshUI(rebuildSubmenus: false) }
+        pipeline.onRenderStatus { [weak self] in
+            // Fault and recovery can coalesce before the next Guard delivery.
+            self?.pipeline.invalidateGainIntent()
+            self?.refreshUI()
+        }
         pipeline.setOnLiveMultichannelChanged { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshUI()
             }
         }
 
-        pipeline.setOnAutoClipGuardTriggered { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.handleAutoClipGuardTriggered()
-            }
+        pipeline.setOnAutoClipGuardRequested { [weak self] ticket in
+            self?.handleAutoClipGuardRequested(ticket)
         }
 
         streamObserver.onTrackFormatDetected = { [weak self] format in
@@ -401,7 +403,29 @@ final class AppController {
         refreshUI()
     }
 
+    // Never use a fallback device for a gain write. A profile can lead or trail
+    // the live graph while a device switch is being processed.
+    private func activeGainUID() -> String? {
+        guard !isSystemSleeping, pipeline.gainTransition == nil,
+              let uid = activeProfileDeviceUID, !uid.isEmpty,
+              let device = pipeline.currentOutputDevice, device.uid == uid else { return nil }
+        let controls = OutputControls(id: device.id, uid: uid)
+        guard preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls) else { return nil }
+        return uid
+    }
+
+    private func liveGainTarget() -> AudioPipelineCoordinator.GainTarget? {
+        guard !preferences.needsFirstSignalCheck, blockedVolumeTicket == nil,
+              pluginLoadError == nil, let uid = activeGainUID() else { return nil }
+        return pipeline.gainTarget(profileUID: uid, session: preferences.volumeSession, gainDB: preferences.outputGainDB)
+    }
+
     private func selectOutputGainDB(_ db: Float) {
+        guard activeGainUID() != nil else { return }
+        commitOutputGainDB(db)
+    }
+
+    private func commitOutputGainDB(_ db: Float) {
         let clamped = PreferencesStore.clampOutputGainDB(db)
         preferences.outputGainDB = clamped
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: clamped))
@@ -415,49 +439,25 @@ final class AppController {
         refreshUI()
     }
 
-    private func handleAutoClipGuardTriggered() {
-        let excessDB = pipeline.consumePendingAutoClipTrimDB()
-        guard case .running = pipeline.state, !pipeline.isBypassed,
-              !pipeline.hasAUOutputFault, preferences.isAutoClipGuardEnabled,
-              preferences.outputGainDB > 0.05,
-              excessDB > 0.0
-        else {
-            return
-        }
-        let step = min(2.0, max(0.5, floor(excessDB * 2.0) / 2.0))
-        let target = max(0.0, preferences.outputGainDB - step)
-        selectOutputGainDB(target)
+    private func handleAutoClipGuardRequested(_ ticket: UInt64) {
+        let current = preferences.isAutoClipGuardEnabled ? liveGainTarget() : nil
+        if let db = pipeline.guardedGainDB(for: ticket, current: current) { commitOutputGainDB(db) }
     }
 
     private func matchDryLevel() {
-        guard case .running = pipeline.state, !pipeline.isBypassed,
-              !pipeline.hasAUOutputFault, pluginLoadError == nil else { return }
-        loudnessMatchTask?.cancel()
-        isMatchingDryLevel = true
-        pipeline.beginLoudnessMatchMeasurement()
-        refreshUI()
-
-        loudnessMatchTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(3500))
-            } catch {
-                self?.pipeline.cancelLoudnessMatchMeasurement()
-                self?.isMatchingDryLevel = false
-                return
-            }
-            guard let self, !Task.isCancelled else { return }
-            let measurement = self.pipeline.finishLoudnessMatchMeasurement()
-            self.isMatchingDryLevel = false
-            self.loudnessMatchTask = nil
-            if let measurement {
-                let desiredDB = self.preferences.outputGainDB - measurement.gainDeltaDB
-                let maxSafeDB = self.preferences.outputGainDB + (-3.5 - measurement.rawWetPeakDB)
-                let targetDB = PreferencesStore.clampOutputGainDB(min(desiredDB, maxSafeDB))
-                self.selectOutputGainDB(targetDB)
+        guard let target = liveGainTarget() else { return }
+        let window = pipeline.beginMatch(for: target)
+        window.timer = Task { @MainActor [weak self, weak window] in
+            do { try await Task.sleep(for: .milliseconds(3500)) }
+            catch { return } // Only the owner closes the window, never a cancelled timer.
+            guard let self, let window, !Task.isCancelled, self.pipeline.matchWindow === window else { return }
+            if let db = self.pipeline.finishMatch(window, current: self.liveGainTarget()) {
+                self.commitOutputGainDB(db)
             } else {
                 self.refreshUI()
             }
         }
+        refreshUI()
     }
 
     private func selectSpatialMode(_ mode: SpatialMode) {
@@ -686,6 +686,7 @@ final class AppController {
     }
 
     private func reloadActiveBRIRsBatchSmooth() {
+        pipeline.invalidateGainIntent()
         brirBatchSwapTask?.cancel()
         musicBRIRSwapTask?.cancel()
         atmosBRIRSwapTask?.cancel()
@@ -785,6 +786,7 @@ final class AppController {
 
     /// Unified smooth BRIR swap for both Stereo Music and Atmos 7.1.4 chains.
     private func swapBRIRSmooth(target: BRIRTarget, updatedSpatialMode: SpatialMode? = nil) {
+        pipeline.invalidateGainIntent()
         brirBatchSwapTask?.cancel()
         switch target {
         case .music:
@@ -1138,6 +1140,7 @@ final class AppController {
     }
 
     private func selectNonePlugin() {
+        pipeline.invalidateGainIntent()
         activeLoadTask?.cancel()
         activeLoadTask = nil
         pluginLoadError = nil
@@ -1259,6 +1262,7 @@ final class AppController {
     }
 
     private func enqueueRoute(_ request: RouteTransactions.Request) {
+        if request.force { pipeline.gainTransition = UUID() }
         routes.submit(request) { [weak self] next in await self?.applyRoute(next) }
     }
 
@@ -1299,10 +1303,12 @@ final class AppController {
         guard plan.reconnect else { refreshUI(); return }
         cancelStandbyTimer()
         let ticket = UUID()
+        pipeline.gainTransition = ticket
         let revision = sourceRevision
         if case .runningAtmos714 = desired { switchingTicket = ticket }
         else if plan.hardwareRate != nil { switchingTicket = ticket }
         defer {
+            if pipeline.gainTransition == ticket { pipeline.gainTransition = nil }
             if switchingTicket == ticket { switchingTicket = nil }
             if pendingDeviceCheck && !isSystemSleeping && !isSwitchingSampleRate && !Task.isCancelled {
                 pendingDeviceCheck = false
@@ -1794,6 +1800,7 @@ final class AppController {
         invalidateVolumeSession()
         guard !isSystemSleeping else { return }
         routes.invalidate()
+        pipeline.gainTransition = nil
         switchingTicket = nil
         pendingDeviceCheck = false
         cancelStandbyTimer()
@@ -2120,10 +2127,7 @@ final class AppController {
         routes.invalidate()
         switchingTicket = nil
         pendingDeviceCheck = false
-        loudnessMatchTask?.cancel()
-        loudnessMatchTask = nil
-        isMatchingDryLevel = false
-        pipeline.cancelLoudnessMatchMeasurement()
+        pipeline.gainTransition = nil
         cancelStandbyTimer()
     }
 
@@ -2338,13 +2342,8 @@ final class AppController {
             model.atmosGain = preferences.atmosGain
             model.outputGainDB = preferences.outputGainDB
             model.isAutoClipGuardEnabled = preferences.isAutoClipGuardEnabled
-            model.isMatchingDryLevel = isMatchingDryLevel
-            model.canMatchDryLevel = {
-                if case .running = pipeline.state {
-                    return !pipeline.isBypassed && !pipeline.hasAUOutputFault && pluginLoadError == nil
-                }
-                return false
-            }()
+            model.isMatchingDryLevel = pipeline.matchWindow != nil
+            model.canMatchDryLevel = liveGainTarget() != nil
             model.isAutoStandbyEnabled = preferences.isAutoStandbyEnabled
             model.isSignalMonitorVisible = signalMonitorController.isVisible
             model.isLaunchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
