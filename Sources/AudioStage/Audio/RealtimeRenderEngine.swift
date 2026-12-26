@@ -102,7 +102,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let outputGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
     /// Lock-free Auto Clip Guard enable flag (trims positive Output Gain toward 0 dB on sustained limiting).
     private let autoClipGuardEnabledFlag = Atomic<Bool>(true)
-    private let pendingAutoClipTrimDBBits = Atomic<UInt32>(0)
+    private let clipRequests = AutoClipPublication()
     private var discrete71Engine: Discrete71HRTFEngine?
     /// Shared final Atmos limiter; native Stereo keeps its zero-delay Dry path.
     private let peakLimiter = LookaheadPeakLimiter()
@@ -189,8 +189,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Lock-free telemetry & loudness-match atomics (zero idle overhead when `telemetryEnabledFlag` is false).
     private let telemetryEnabledFlag = Atomic<Bool>(false)
-    private let loudnessMeasureFlag = Atomic<Bool>(false)
-    private let loudnessMeasureResetFlag = Atomic<Bool>(false)
+    private let match = MatchPublication()
     private let clipCountAtomic = Atomic<UInt64>(0)
     private let limiterGRdBBits = Atomic<UInt32>(0)
     private let limiterLookaheadFramesAtomic = Atomic<Int>(95)
@@ -205,9 +204,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let outPeakRBits = Atomic<UInt32>(0)
     private let dryRMSBits = Atomic<UInt32>(0)
     private let wetRMSBits = Atomic<UInt32>(0)
-    private let measureDryRMSBits = Atomic<UInt32>(0)
-    private let measureWetRMSBits = Atomic<UInt32>(0)
-    private let measureWetPeakBits = Atomic<UInt32>(0)
     private let dspLoadBits = Atomic<UInt32>(0)
     private let chRMS0Bits = Atomic<UInt32>(0)
     private let chRMS1Bits = Atomic<UInt32>(0)
@@ -419,30 +415,50 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         events.listen(.multichannel, handler: handler)
     }
 
-    /// Registers a MainActor-safe notification callback invoked when Auto Clip Guard requests a gain trim.
+    /// Coalesced wakeups have no identity. Bind the delivery to the pending trim
+    /// here, before any further hop or deferral by the host.
+    @MainActor func setOnAutoClipGuardRequested(_ handler: @escaping @MainActor @Sendable (UInt64) -> Void) {
+        events.listen(.clipGuard) { [weak self] in
+            if let ticket = self?.pendingAutoClipTicket { handler(ticket) }
+        }
+    }
+
+    /// Compatibility for synchronous consumers. Deferred work must carry the ticket.
     @MainActor func setOnAutoClipGuardTriggered(_ handler: @escaping @Sendable () -> Void) {
-        events.listen(.clipGuard, handler: handler)
+        setOnAutoClipGuardRequested { _ in handler() }
     }
 
     var isAutoClipGuardEnabled: Bool {
         get { autoClipGuardEnabledFlag.load(ordering: .relaxed) }
-        set { autoClipGuardEnabledFlag.store(newValue, ordering: .releasing) }
+        set {
+            autoClipGuardEnabledFlag.store(newValue, ordering: .releasing)
+            clipRequests.invalidate()
+        }
     }
 
-    /// Atomically consumes and clears the pending Auto Clip Guard excess gain reduction in dB.
+    var pendingAutoClipTicket: UInt64? { clipRequests.pending }
+
+    func consumePendingAutoClipTrimDB(for ticket: UInt64) -> Float {
+        clipRequests.consume(ticket)
+    }
+
     func consumePendingAutoClipTrimDB() -> Float {
-        let bits = pendingAutoClipTrimDBBits.exchange(0, ordering: .acquiringAndReleasing)
-        return Float(bitPattern: bits)
+        guard let ticket = pendingAutoClipTicket else { return 0 }
+        return consumePendingAutoClipTrimDB(for: ticket)
+    }
+
+    /// Call on the serialized control plane at gain/profile/graph intent boundaries.
+    /// Never reset the RT cooldown here: applying a trim is itself a gain change.
+    func invalidateGainIntent() {
+        cancelLoudnessMatchMeasurement()
+        clipRequests.invalidate()
     }
 
     var isBypassed: Bool {
         get { bypassedFlag.load(ordering: .relaxed) }
         set {
             bypassedFlag.store(newValue, ordering: .releasing)
-            if newValue {
-                cancelLoudnessMatchMeasurement()
-                pendingAutoClipTrimDBBits.store(0, ordering: .releasing)
-            }
+            if newValue { invalidateGainIntent() }
         }
     }
 
@@ -475,7 +491,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     var isActive: Bool {
         get { activeFlag.load(ordering: .acquiring) }
-        set { activeFlag.store(newValue, ordering: .releasing) }
+        set {
+            activeFlag.store(newValue, ordering: .releasing)
+            if !newValue { invalidateGainIntent() }
+        }
     }
 
     /// Lock-free hint from Apple Music stream observer indicating the active track is Dolby Atmos
@@ -502,6 +521,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let clamped = (gain.isFinite && gain > 0.0) ? max(0.25, min(gain, 4.0)) : 1.0
         let normalized: Float = abs(clamped - 1.0) < 1e-6 ? 1.0 : clamped
         outputGainBits.store(normalized.bitPattern, ordering: .releasing)
+        invalidateGainIntent()
     }
 
     // MARK: - Lock-Free Telemetry & Loudness Match Control
@@ -530,19 +550,13 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     func beginLoudnessMatchMeasurement() {
-        measureDryRMSBits.store(0, ordering: .relaxed)
-        measureWetRMSBits.store(0, ordering: .relaxed)
-        measureWetPeakBits.store(0, ordering: .relaxed)
-        loudnessMeasureResetFlag.store(true, ordering: .releasing)
-        loudnessMeasureFlag.store(true, ordering: .releasing)
+        clipRequests.invalidate()
+        match.begin()
     }
 
     /// Stops loudness measurement and returns integrated `Wet - Dry` RMS delta plus pre-softclip wet peak.
     func finishLoudnessMatchMeasurement() -> LoudnessMatchMeasurement? {
-        guard loudnessMeasureFlag.exchange(false, ordering: .acquiringAndReleasing) else { return nil }
-        let dry = Float(bitPattern: measureDryRMSBits.load(ordering: .relaxed))
-        let wet = Float(bitPattern: measureWetRMSBits.load(ordering: .relaxed))
-        let rawPeak = Float(bitPattern: measureWetPeakBits.load(ordering: .relaxed))
+        guard let (dry, wet, rawPeak) = match.finish(), rawPeak.isFinite else { return nil }
         guard dry > 1e-3, wet > 1e-3 else { return nil } // > -60 dBFS
         let delta = 20.0 * log10f(wet / dry)
         let peakDB = 20.0 * log10f(max(rawPeak, 1e-6))
@@ -551,7 +565,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     }
 
     func cancelLoudnessMatchMeasurement() {
-        loudnessMeasureFlag.store(false, ordering: .releasing)
+        match.cancel()
     }
 
     func readTelemetrySnapshot() -> RenderTelemetrySnapshot {
@@ -737,7 +751,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         limiterLookaheadFramesAtomic.store(peakLimiter.latencyFrames, ordering: .relaxed)
         dryEnvelope = false
         mixedDelayRemaining = 0
-        pendingAutoClipTrimDBBits.store(0, ordering: .relaxed)
+        invalidateGainIntent()
         foldActive.store(false, ordering: .releasing)
         auSafety.reset(rate: sr)
         auFault.store(false, ordering: .releasing)
@@ -776,6 +790,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Must only be called while the Core Audio IOProc is stopped or render-suspended.
     func setAURenderBlock(_ renderBlock: AURenderBlock?, owner: (any AUTransientOwner)? = nil) {
+        invalidateGainIntent()
         auSafety.reset(rate: currentSampleRate)
         auFault.store(false, ordering: .releasing)
         auRenderBlock = renderBlock
@@ -858,6 +873,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return noErr
         }
         defer { gate.leave() }
+        let matchTicket = match.capture()
+        let clipTicket = clipRequests.capture()
         // A later well-formed block cannot rehabilitate an invalid graph while the
         // control thread is still handling the fault or a pending volume decision.
         guard activeFlag.load(ordering: .acquiring), invalidSession.load(ordering: .acquiring) != session else {
@@ -866,7 +883,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
 
         let telemetryEnabled = telemetryEnabledFlag.load(ordering: .relaxed)
-        let loudnessMeasureActive = loudnessMeasureFlag.load(ordering: .relaxed)
+        let loudnessMeasureActive = matchTicket != nil
         let startNsec: UInt64 = telemetryEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0
 
         // Input identity is independent of renderer availability. Layout is still checked below.
@@ -1392,7 +1409,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
         let processedWet = fullyWet && !unitFailed && !awaitingAU && !(isUsingAtmosFold && targetIsMultichannel)
         let validWet = wetOnly && processedWet
-        if loudnessMeasureActive && !validWet { cancelLoudnessMatchMeasurement() }
+        if let matchTicket, !validWet { match.reject(matchTicket) }
         if processedWet,
            autoClipGuardEnabledFlag.load(ordering: .relaxed),
            currentOutputGain > 1.005,
@@ -1403,11 +1420,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             if attributable < Self.autoClipGuardGRThresholdLinear || (wetOnly && didClipInCallback) {
                 let grDB = -20.0 * log10f(max(attributable, 1e-4))
                 let excessDB = max(0.5, grDB - 1.0)
-                let prevPending = Float(bitPattern: pendingAutoClipTrimDBBits.load(ordering: .relaxed))
-                let updated = max(prevPending, excessDB)
-                pendingAutoClipTrimDBBits.store(updated.bitPattern, ordering: .releasing)
-                clipGuardCooldownRemaining = clipGuardCooldownFrames
-                events.post(.clipGuard)
+                if clipRequests.publish(clipTicket, trim: excessDB) {
+                    clipGuardCooldownRemaining = clipGuardCooldownFrames
+                    events.post(.clipGuard)
+                }
             }
         }
 
@@ -1491,7 +1507,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 filteredLFERMS: callbackFilteredLFERMS,
                 stereoMeter: callbackStereoMeter,
                 telemetryEnabled: telemetryEnabled,
-                loudnessMeasureActive: loudnessMeasureActive,
+                matchTicket: matchTicket,
                 startNsec: startNsec
             )
         }
@@ -1514,7 +1530,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         filteredLFERMS: Float?,
         stereoMeter: StereoMeteringSample?,
         telemetryEnabled: Bool,
-        loudnessMeasureActive: Bool,
+        matchTicket: MatchPublication.Ticket?,
         startNsec: UInt64
     ) {
         let invFrames = 1.0 / Double(frames)
@@ -1542,28 +1558,20 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             if ar > peakR { peakR = ar }
         }
 
-        if loudnessMeasureActive {
-            if loudnessMeasureResetFlag.exchange(false, ordering: .acquiring) {
+        if isSteadyWet, let ticket = matchTicket, match.reserve(ticket) {
+            if ticket.firstBlock {
                 rtMeasureDrySumSq = 0.0
                 rtMeasureWetSumSq = 0.0
                 rtMeasureWetPeak = 0.0
                 rtMeasureSamples = 0
             }
-            if isSteadyWet {
-                rtMeasureDrySumSq += drySq
-                rtMeasureWetSumSq += wetSq
-                if callbackRawWetPeak > rtMeasureWetPeak {
-                    rtMeasureWetPeak = callbackRawWetPeak
-                }
-                rtMeasureSamples += frames * 2
-                if rtMeasureSamples > 0 {
-                    let mDry = Float(sqrt(rtMeasureDrySumSq / Double(rtMeasureSamples)))
-                    let mWet = Float(sqrt(rtMeasureWetSumSq / Double(rtMeasureSamples)))
-                    measureDryRMSBits.store(mDry.bitPattern, ordering: .relaxed)
-                    measureWetRMSBits.store(mWet.bitPattern, ordering: .relaxed)
-                    measureWetPeakBits.store(rtMeasureWetPeak.bitPattern, ordering: .relaxed)
-                }
-            }
+            rtMeasureDrySumSq += drySq
+            rtMeasureWetSumSq += wetSq
+            rtMeasureWetPeak = max(rtMeasureWetPeak, callbackRawWetPeak)
+            rtMeasureSamples += frames * 2
+            let count = Double(rtMeasureSamples)
+            match.publish(ticket, dryRMS: Float(sqrt(rtMeasureDrySumSq / count)),
+                          wetRMS: Float(sqrt(rtMeasureWetSumSq / count)), rawPeak: rtMeasureWetPeak)
         }
 
         guard telemetryEnabled else { return }
