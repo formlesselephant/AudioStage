@@ -175,7 +175,17 @@ struct VolumeMirror {
                 return
             }
         }
-        guard last[control] != nil else { last[control] = value; return }
+        if last[control] == nil {
+            // Keep the slider's initial observation passive. Without a mute baseline,
+            // only asserting mute is safe; cache it only after the physical check below.
+            switch control {
+            case .volume:
+                last[control] = value
+                return
+            case .mute:
+                guard value == 1 else { return }
+            }
+        }
         // A duplicate notification after a partial write may repair attenuation,
         // but must never raise a quieter channel or unmute the device.
         if physical.apply(control, value, reductionsOnly: returningToCache) {
