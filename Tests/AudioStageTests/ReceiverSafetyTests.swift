@@ -121,7 +121,7 @@ import Testing
             activations += 1
             if confirmActivation { current = 22 }
         }
-        func restoreOutcome() -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
+        func restoreOutcome(referenceLevel: Float?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
             current = 11
             return (.resolved, dac.uid)
         }
@@ -129,6 +129,101 @@ import Testing
             Issue.record("Unexpected relinquish")
             return .needsAttention
         }
+    }
+
+    @Test func clockRechecksBothEndpointsBeforeNegotiation() {
+        let rig = Rig(), manager = rig.make()
+        #expect(manager.allowsClockChange(rig.physical, receiver: rig.receiver))
+        rig.inputs = 2
+        #expect(!manager.allowsClockChange(rig.physical, receiver: rig.receiver))
+        rig.inputs = 16
+        rig.transport = kAudioDeviceTransportTypeVirtual
+        #expect(!manager.allowsClockChange(rig.physical, receiver: rig.receiver))
+        rig.transport = kAudioDeviceTransportTypeUSB
+        rig.io.ids[44] = "DAC"
+        #expect(!manager.allowsClockChange(rig.physical, receiver: rig.receiver))
+    }
+
+    @Test func manualConsentCannotDiscardPendingMuteOrReduction() throws {
+        let rig = Rig(), manager = rig.make()
+        try rig.engage(manager)
+        rig.io.virtual = State(volume: 0.25, mute: 1)
+        rig.io.ignoreWrites = 11
+        #expect(!manager.allowsExplicitOutput(rig.physical))
+        rig.io.ignoreWrites = nil
+        #expect(manager.allowsExplicitOutput(rig.physical))
+        #expect(rig.io.physical == rig.io.virtual)
+        let fixed = Rig(), other = fixed.make()
+        try fixed.engage(other, seed: false)
+        fixed.io.unreadable = 11
+        #expect(other.allowsExplicitOutput(fixed.physical))
+        #expect(fixed.io.writes.isEmpty)
+    }
+
+    @Test func releaseWaitsForPendingReductionsEvenAfterSessionInvalidation() throws {
+        for target in [State(volume: 0.1), State(volume: 0.6, mute: 1)] {
+            try IsolatedFixture.withDirectory { root in
+                let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+                try rig.engage(manager)
+                rig.io.virtual = target
+                rig.io.ignoreWrites = 11
+                manager.beginPhysicalSession()
+                manager.restoreRealOutputIfEngaged()
+                #expect(manager.hasUnresolvedRecovery && rig.current == 22)
+                #expect(rig.changes == [rig.receiver.uid])
+                rig.io.ignoreWrites = nil
+                #expect(manager.recheckRecovery() == .resolved)
+                #expect(rig.io.physical == target && rig.current == 11)
+                #expect(rig.changes == [rig.receiver.uid, "DAC"])
+            }
+        }
+    }
+
+    @Test func rejectedReductionCannotBeForgottenAcrossRestart() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), file = root.appendingPathComponent("lease.json")
+            let manager = rig.make(journal: file)
+            try rig.engage(manager)
+            rig.io.virtual.volume = 0.15
+            rig.io.ignoreWrites = 11
+            manager.restoreRealOutputIfEngaged()
+            try #require(manager.recoveryOutcome == .retryable)
+            let reopened = rig.make(journal: file)
+            reopened.recoverIfStuckOnVirtualDeviceAtLaunch()
+            #expect(reopened.recoveryOutcome == .needsAttention)
+            #expect(rig.current == 22 && rig.changes == [rig.receiver.uid])
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    @Test func liveMuteFailureRevokesPermission() throws {
+        for missing in [true, false] {
+            let rig = Rig(), manager = rig.make()
+            rig.io.dacMute = !missing
+            try rig.engage(manager)
+            try #require(manager.finishPhysicalCheck(rig.physical))
+            manager.enableVerifiedMirror()
+            var revoked = false
+            manager.onReductionFailure = { revoked = true }
+            rig.io.muteReadFails = !missing
+            rig.io.virtual.mute = 1
+            let deliver = try #require(rig.callbacks.last)
+            deliver(.mute)
+            #expect(revoked)
+            #expect(!manager.allowsExplicitOutput(rig.physical))
+        }
+    }
+
+    @Test func unverifiedSliderFallStillBlocksConsentUntilApplied() throws {
+        let rig = Rig(), manager = rig.make()
+        rig.io.virtual.volume = 0.7
+        try rig.engage(manager, seed: false)
+        rig.io.virtual.volume = 0.15
+        rig.io.ignoreWrites = 11
+        #expect(!manager.allowsExplicitOutput(rig.physical))
+        rig.io.ignoreWrites = nil
+        #expect(manager.allowsExplicitOutput(rig.physical))
+        #expect(rig.io.physical.volume == 0.15)
     }
 
     @Test func launchChecksLegacyEndpointsBeforeWriting() throws {

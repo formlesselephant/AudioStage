@@ -5,6 +5,100 @@ import ServiceManagement
 import UniformTypeIdentifiers
 
 @MainActor
+final class ProfileHandoff {
+    enum Decision: Equatable {
+        case apply(DeviceAudioProfile), initialize, block
+    }
+
+    static func decision(_ read: StoreRead<DeviceAudioProfile>) -> Decision {
+        switch read {
+        case .value(let profile): .apply(profile)
+        case .missing: .initialize
+        case .invalid, .failed, .unresolved: .block
+        }
+    }
+
+    typealias Write = (DeviceAudioProfile, String) -> Bool
+    private(set) var activeUID: String?
+    private var pending: (profile: DeviceAudioProfile, uid: String)?
+    private var readBlocked = false
+    private var retryRequested = false
+    private(set) var error: String?
+
+    func requestReadRetry() { retryRequested = readBlocked }
+
+    func save(_ profile: DeviceAudioProfile, for uid: String, write: Write) -> Bool {
+        guard uid == activeUID, !readBlocked, pending == nil || pending?.uid == uid else { return false }
+        pending = (profile, uid)
+        return flush(write)
+    }
+
+    // Never rebuild an outgoing retry from the incoming device's live preferences.
+    func flush(_ write: Write) -> Bool {
+        guard let pending else { return true }
+        guard write(pending.profile, pending.uid) else {
+            error = "Could not save the output profile. Reconnect to retry."
+            return false
+        }
+        self.pending = nil
+        error = nil
+        return true
+    }
+
+    /// A failed switch revokes publication, but neither drops a dirty snapshot nor rebinds its AU.
+    func activate(_ uid: String?, stopped: Bool, read: (String) -> StoreRead<DeviceAudioProfile>,
+                  write: Write, bind: (String?) -> Bool, apply: (DeviceAudioProfile) -> Bool,
+                  initial: () -> DeviceAudioProfile) -> Bool {
+        guard stopped else { return false }
+        let previous = activeUID
+        activeUID = nil
+        guard flush(write) else { return false }
+        guard let uid else {
+            let released = bind(nil)
+            if !readBlocked { error = released ? nil : "Could not release Audio Unit settings. Reconnect to retry." }
+            return false
+        }
+        guard !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if previous == uid {
+            activeUID = uid
+            return true
+        }
+        guard !readBlocked || retryRequested else { return false }
+        retryRequested = false
+        let decision = Self.decision(read(uid))
+        readBlocked = decision == .block
+        guard !readBlocked else {
+            error = "Could not read the output profile. Reconnect to retry."
+            return false
+        }
+        error = "Could not switch output profiles. Reconnect to retry."
+        guard bind(uid) else { return false }
+        if case .apply(let profile) = decision, !apply(profile) { return false }
+        activeUID = uid
+        error = nil
+        if decision == .initialize { return save(initial(), for: uid, write: write) }
+        return true
+    }
+
+    func accepts(uid: String, managerUID: String?, outputUID: String?, sameInstance: Bool) -> Bool {
+        uid == activeUID && uid == managerUID && uid == outputUID && sameInstance
+    }
+
+    static func saveOwnedUnit(uid: String?, stateError: String?, dirty: Bool, save: () -> Bool) -> Bool {
+        if !dirty, uid == nil || stateError != nil { return true } // No successful restore to save.
+        return uid != nil && save()
+    }
+
+    static func canReuseUnit(allocated: Bool, currentRate: Double, targetRate: Double) -> Bool {
+        allocated && abs(currentRate - targetRate) < 0.5
+    }
+
+    static func requiresAU(ready: Bool, selected: Bool, stateError: String?) -> Bool {
+        !ready || selected || stateError != nil
+    }
+}
+
+@MainActor
 final class AppController {
     private static let generalTargetSampleRate: Double = 96_000.0
     private static let standbyTimeoutSeconds: Int = 30
@@ -51,9 +145,8 @@ final class AppController {
     private var isSwitchingSampleRate: Bool { switchingTicket != nil }
     private var isSystemSleeping = false
     private var isStandbyActive = false
-    private var activeProfileDeviceUID: String? {
-        didSet { if oldValue != activeProfileDeviceUID { pipeline.invalidateGainIntent() } }
-    }
+    private let profiles = ProfileHandoff()
+    private var activeProfileDeviceUID: String? { profiles.activeUID }
     private var virtualRoutingCooldownUntil: Date = .distantPast
 
     private var currentTrackFormat: AppleMusicTrackFormat?
@@ -63,6 +156,19 @@ final class AppController {
 
     func start() {
         // Only recover a route we own. An unclaimed virtual device belongs to the user.
+        virtualReceiver.onReductionFailure = { [weak self] in
+            guard let self, !self.preferences.needsFirstSignalCheck else { return }
+            // Close the RT gate synchronously, keeping the muting Tap and listener alive.
+            self.cancelStandbyTimer()
+            self.preferences.endVolumeSession()
+            self.pipeline.armVolumeCheck(self.preferences.volumeSession)
+            guard let device = self.pipeline.currentOutputDevice else { return }
+            let controls = OutputControls(id: device.id, uid: device.uid)
+            guard self.virtualReceiver.matchesRoute(controls) else { return }
+            self.preferences.checkFirstTakeover(controls)
+            self.pipeline.armVolumeCheck(self.preferences.volumeSession)
+            self.refreshUI()
+        }
         virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch()
 
         brirLibrary.ensureDirectoryExists()
@@ -73,7 +179,7 @@ final class AppController {
         }
 
         pluginWindowController.onWillHideOrResign = { [weak self] in
-            self?.pluginManager.saveCurrentStateNow()
+            _ = self?.saveOwnedUnit()
         }
         pluginWindowController.onDidHide = { [weak self] in
             self?.syncPluginLifecycleForCurrentState()
@@ -108,6 +214,7 @@ final class AppController {
             self?.openPluginWindow()
         }
 
+        pluginManager.onStateError = { [weak self] _ in self?.refreshUI(rebuildSubmenus: false) }
         pluginManager.onPluginInvalidated = { [weak self] pluginName in
             self?.handlePluginInvalidated(name: pluginName)
         }
@@ -297,7 +404,6 @@ final class AppController {
 
         if let initialDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs) {
             prepareVolumeSession(initialDevice)
-            applyDeviceProfileIfNeeded(for: initialDevice.uid)
         }
 
         pipeline.setSpatialMode(preferences.spatialMode)
@@ -328,18 +434,19 @@ final class AppController {
         systemMonitor = nil
 
         signalMonitorController.hide()
-        pluginManager.saveCurrentStateNow()
+        _ = profiles.flush(preferences.saveDeviceProfile)
+        let saved = saveOwnedUnit()
         releaseVirtualReceiverIfEngaged()
         let stopped = pipeline.stop()
         pluginWindowController.hide()
-        if stopped && pipeline.detachAU() { pluginManager.unloadCurrentPlugin() }
+        if stopped && pipeline.detachAU() && saved { pluginManager.unloadCurrentPlugin() }
     }
 
     // MARK: - User Actions
 
     private func handleMenuWillOpen() {
         pluginManager.refreshAvailablePlugins()
-        if pluginManager.selectedDescriptor == nil, !pluginManager.isExplicitlyNoneSelected {
+        if pluginManager.stateError == nil, pluginManager.selectedDescriptor == nil, !pluginManager.isExplicitlyNoneSelected {
             pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
         }
         availableBRIRPresets = brirLibrary.scanPresets()
@@ -347,6 +454,17 @@ final class AppController {
     }
 
     private func handleManualReconnect() {
+        if routeBlocked {
+            if let selected = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
+               virtualReceiver.canReleaseToSelectedOutput(selected) {
+                virtualReceiver.disengageWithoutRestoringDefault()
+                needsOutputChoice = virtualReceiver.hasUnresolvedRecovery
+            } else if virtualReceiver.hasUnresolvedRecovery {
+                recheckPendingRoute()
+            }
+            guard !routeBlocked else { refreshUI(); return }
+        }
+        profiles.requestReadRetry()
         failedClock = nil
         pluginManager.refreshAvailablePlugins()
         if pluginManager.selectedDescriptor == nil, !pluginManager.isExplicitlyNoneSelected {
@@ -461,6 +579,7 @@ final class AppController {
     }
 
     private func selectSpatialMode(_ mode: SpatialMode) {
+        guard confirmedProfileUID() != nil else { return }
         preferences.spatialMode = mode
         pipeline.setSpatialMode(mode)
         persistCurrentDeviceProfile()
@@ -468,7 +587,7 @@ final class AppController {
     }
 
     private func toggleWideEnvelopment() {
-        guard preferences.spatialMode.usesSurroundHRTF else { return }
+        guard confirmedProfileUID() != nil, preferences.spatialMode.usesSurroundHRTF else { return }
         preferences.isWideEnvelopmentEnabled.toggle()
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
         persistCurrentDeviceProfile()
@@ -476,7 +595,7 @@ final class AppController {
     }
 
     private func toggleCenterFocus() {
-        guard let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
+        guard confirmedProfileUID() != nil, let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
               preset.format.hasCenterChannel,
               preferences.spatialMode != .off
         else {
@@ -504,13 +623,14 @@ final class AppController {
     }
 
     private func prepareVolumeSession(_ device: OutputDeviceInfo) {
-        guard !device.uid.isEmpty, !virtualReceiver.isVirtualReceiverUID(device.uid),
+        guard !routeBlocked, !device.uid.isEmpty, !virtualReceiver.isVirtualReceiverUID(device.uid),
               !device.uid.contains("AudioStage.aggregate") else { return }
         let controls = OutputControls(id: device.id, uid: device.uid)
         guard preferences.isDeviceEnabled(device.uid) else {
             invalidateVolumeSession()
             return
         }
+        guard virtualReceiver.matchesRoute(controls) else { return }
         let newSession = !preferences.ownsVolumeSession(controls)
         if newSession { invalidateVolumeSession() }
         preferences.checkFirstTakeover(controls)
@@ -558,42 +678,92 @@ final class AppController {
         return pluginManager.selectedDescriptor?.id
     }
 
-    private func persistCurrentDeviceProfile() {
-        guard let uid = activeProfileDeviceUID ?? currentRealOutputDeviceOrFetch()?.uid,
-              preferences.isDeviceEnabled(uid)
-        else {
-            return
-        }
-        let profile = preferences.currentSettingsProfile(selectedPluginID: currentSelectedPluginIDForProfile())
-        preferences.saveDeviceProfile(profile, for: uid)
+    private func confirmedProfileUID(sameInstance: Bool = true) -> String? {
+        guard !isSystemSleeping, let uid = activeProfileDeviceUID,
+              let device = pipeline.currentOutputDevice,
+              profiles.accepts(uid: uid, managerUID: pluginManager.activeDeviceUID,
+                               outputUID: device.uid, sameInstance: sameInstance) else { return nil }
+        let controls = OutputControls(id: device.id, uid: uid)
+        guard preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls) else { return nil }
+        return uid
     }
 
-    private func applyDeviceProfileIfNeeded(for deviceUID: String) {
-        guard preferences.isDeviceEnabled(deviceUID) else {
-            if activeProfileDeviceUID != nil {
-                pluginManager.saveCurrentStateNow()
-                pluginManager.setActiveDeviceUID(nil)
-                activeProfileDeviceUID = nil
+    private func persistCurrentDeviceProfile() {
+        guard let uid = confirmedProfileUID() else { return }
+        let profile = preferences.currentSettingsProfile(selectedPluginID: currentSelectedPluginIDForProfile())
+        if !profiles.save(profile, for: uid, write: preferences.saveDeviceProfile) { refreshUI() }
+    }
+
+    /// An unreadable pending restore has no owner to save. It may be abandoned for None,
+    /// unlike a failed write, which must keep the original instance and UID alive.
+    private func saveOwnedUnit() -> Bool {
+        ProfileHandoff.saveOwnedUnit(uid: pluginManager.activeDeviceUID, stateError: pluginManager.stateError,
+                                     dirty: pluginManager.hasUnsavedState) {
+            pluginManager.saveCurrentStateNow() && !pluginManager.hasUnsavedState
+        }
+    }
+
+    private func canReplacePlugin() -> Bool {
+        guard profiles.flush(preferences.saveDeviceProfile), saveOwnedUnit() else {
+            refreshUI()
+            return false
+        }
+        return true
+    }
+
+    private func prepareProfileWhileStopped(_ device: OutputDeviceInfo?) -> Bool {
+        guard pipeline.canConfigureWhileStopped else { return false }
+        activeLoadTask?.cancel()
+        activeLoadTask = nil
+        pipeline.requireAU(true)
+        pipeline.setAURenderBlockWhileStopped(nil)
+        let target = device.flatMap { preferences.isDeviceEnabled($0.uid) ? $0 : nil }
+        if target?.uid != activeProfileDeviceUID {
+            musicBRIRSwapTask?.cancel()
+            atmosBRIRSwapTask?.cancel()
+            brirBatchSwapTask?.cancel()
+            pluginWindowController.hide()
+            pluginWindowController.invalidateLoadedUnit()
+        }
+        if let target {
+            let controls = OutputControls(id: target.id, uid: target.uid)
+            guard preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls) else {
+                pluginLoadError = "Output changed. Reconnect to retry."
+                return false
             }
-            return
         }
-        guard activeProfileDeviceUID != deviceUID else { return }
+        let ready = profiles.activate(target?.uid, stopped: pipeline.canConfigureWhileStopped,
+            read: preferences.readDeviceProfile, write: preferences.saveDeviceProfile,
+            bind: { uid in
+                guard self.saveOwnedUnit() else { return false }
+                // Never restore B into A's format and then save it back while reclocking.
+                if let target, uid != self.pluginManager.activeDeviceUID,
+                   let unit = self.pluginManager.audioUnit,
+                   !ProfileHandoff.canReuseUnit(allocated: unit.renderResourcesAllocated,
+                       currentRate: self.pluginManager.currentSampleRate, targetRate: target.sampleRate) {
+                    guard self.pipeline.isAUDetached, self.pluginManager.unloadInstanceKeepingSelection() else { return false }
+                }
+                return self.pluginManager.setActiveDeviceUID(uid)
+            },
+            apply: applyDeviceProfileWhileStopped,
+            initial: { self.preferences.currentSettingsProfile(selectedPluginID: self.currentSelectedPluginIDForProfile()) })
+        guard let target, activeProfileDeviceUID == target.uid, pluginManager.activeDeviceUID == target.uid,
+              !pluginManager.hasUnsavedState || saveOwnedUnit() else { return false }
+        // A failed initial profile write still leaves a pending AU restore. Do not expose the old unit.
+        return pluginManager.applyPendingDeviceStateIfNeeded() && ready
+    }
 
-        // Persist outgoing device's live plugin state before switching device context.
-        if activeProfileDeviceUID != nil {
-            pluginManager.saveCurrentStateNow()
-        }
-        activeProfileDeviceUID = deviceUID
-        pluginManager.setActiveDeviceUID(deviceUID)
-
-        guard let profile = preferences.deviceProfile(for: deviceUID) else {
-            persistCurrentDeviceProfile()
-            if pipeline.canConfigureWhileStopped {
-                pluginManager.applyPendingDeviceStateIfNeeded()
+    private func applyDeviceProfileWhileStopped(_ profile: DeviceAudioProfile) -> Bool {
+        guard pipeline.canConfigureWhileStopped, pipeline.isAUDetached else { return false }
+        if let savedPluginID = profile.selectedPluginID {
+            if savedPluginID == AUStateStore.nonePluginSentinel {
+                guard pluginManager.selectNonePlugin(saveCurrent: false) else { return false }
+            } else if let desc = pluginManager.availablePlugins.first(where: { $0.id == savedPluginID }),
+                      pluginManager.selectedDescriptor?.id != desc.id {
+                guard pluginManager.unloadInstanceKeepingSelection() else { return false }
+                pluginManager.selectDescriptorWithoutLoading(desc)
             }
-            return
         }
-
         preferences.applyDeviceProfileToActivePreferences(profile)
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
@@ -601,36 +771,13 @@ final class AppController {
         pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
 
-        if let savedPluginID = profile.selectedPluginID {
-            if savedPluginID == AUStateStore.nonePluginSentinel {
-                if pluginManager.selectedDescriptor != nil || pluginManager.audioUnit != nil {
-                    activeLoadTask?.cancel()
-                    activeLoadTask = nil
-                    pluginWindowController.hide()
-                    pluginWindowController.invalidateLoadedUnit()
-                    guard pipeline.detachAU() else { activeProfileDeviceUID = nil; return }
-                    pluginManager.selectNonePlugin(saveCurrent: false)
-                }
-            } else if let desc = pluginManager.availablePlugins.first(where: { $0.id == savedPluginID }),
-                      pluginManager.selectedDescriptor?.id != desc.id
-            {
-                activeLoadTask?.cancel()
-                activeLoadTask = nil
-                guard pipeline.detachAU() else { activeProfileDeviceUID = nil; return }
-                pluginWindowController.invalidateLoadedUnit()
-                pluginManager.unloadInstanceKeepingSelection()
-                pluginManager.selectDescriptorWithoutLoading(desc)
-            } else if pipeline.canConfigureWhileStopped {
-                pluginManager.applyPendingDeviceStateIfNeeded()
-            }
-        } else if pipeline.canConfigureWhileStopped {
-            pluginManager.applyPendingDeviceStateIfNeeded()
-        }
+        return true
     }
 
     // MARK: - BRIR Actions (Independent Music & Atmos 7.1.4 Engines)
 
     private func selectMusicBRIR(filename: String?) {
+        guard confirmedProfileUID() != nil else { return }
         preferences.musicBRIRFilename = filename
         brirLoadError = nil
 
@@ -652,6 +799,7 @@ final class AppController {
     }
 
     private func selectAtmosBRIR(filename: String?) {
+        guard confirmedProfileUID() != nil else { return }
         preferences.atmosBRIRFilename = filename
         brirLoadError = nil
         persistCurrentDeviceProfile()
@@ -659,7 +807,7 @@ final class AppController {
     }
 
     private func selectMusicBRIRRoomTail(_ tail: BRIRRoomTail) {
-        guard preferences.musicBRIRRoomTail != tail else { return }
+        guard confirmedProfileUID() != nil, preferences.musicBRIRRoomTail != tail else { return }
         preferences.musicBRIRRoomTail = tail
         persistCurrentDeviceProfile()
         if preferences.musicBRIRFilename != nil {
@@ -670,7 +818,7 @@ final class AppController {
     }
 
     private func selectAtmosBRIRRoomTail(_ tail: BRIRRoomTail) {
-        guard preferences.atmosBRIRRoomTail != tail else { return }
+        guard confirmedProfileUID() != nil, preferences.atmosBRIRRoomTail != tail else { return }
         preferences.atmosBRIRRoomTail = tail
         persistCurrentDeviceProfile()
         if preferences.sourceMode == .atmos714 && preferences.atmosBRIRFilename != nil {
@@ -1054,7 +1202,7 @@ final class AppController {
         guard blockedVolumeTicket == ticket, preferences.volumeSession == ticket,
               !isSystemSleeping, pipeline.isIOProcRunning,
               pipeline.currentOutputDevice?.id == device.id, pipeline.currentOutputDevice?.uid == device.uid,
-              preferences.ownsVolumeSession(controls), virtualReceiver.matchesRoute(controls),
+              !routeBlocked, preferences.ownsVolumeSession(controls), virtualReceiver.allowsExplicitOutput(controls),
               pipeline.authorizeVolume(ticket) else { return }
         // This is not a verified hardware level. Do not enable upward mirroring or persist consent.
         preferences.finishVolumeSessionCheck(ticket, explicitlyAllowed: true)
@@ -1069,17 +1217,11 @@ final class AppController {
         preferences.setDeviceEnabled(nowEnabled, for: device.uid)
         if nowEnabled { prepareVolumeSession(device) } else { invalidateVolumeSession() }
         if !nowEnabled {
-            pluginManager.saveCurrentStateNow()
-            pluginManager.setActiveDeviceUID(nil)
+            activeLoadTask?.cancel()
             pipeline.isBypassed = false
-            activeProfileDeviceUID = nil
-            cancelStandbyTimer()
-            isStandbyActive = false
-        } else {
-            applyDeviceProfileIfNeeded(for: device.uid)
-            cancelStandbyTimer()
-            isStandbyActive = false
         }
+        cancelStandbyTimer()
+        isStandbyActive = false
         scheduleSmoothReconnect(
             preserveTapIfPossible: false,
             waitForSignalOnFadeIn: false,
@@ -1107,7 +1249,7 @@ final class AppController {
     }
 
     private func selectAtmosGain(_ preset: AtmosGainPreset) {
-        guard preferences.atmosGain != preset else { return }
+        guard confirmedProfileUID() != nil, preferences.atmosGain != preset else { return }
         preferences.atmosGain = preset
         pipeline.setAtmosGainLinear(preset.linearGain)
         persistCurrentDeviceProfile()
@@ -1131,7 +1273,8 @@ final class AppController {
     }
 
     private func openPluginWindow() {
-        guard let descriptor = pluginManager.selectedDescriptor else { return }
+        guard confirmedProfileUID() != nil, let descriptor = pluginManager.selectedDescriptor,
+              pluginManager.stateError == nil || pluginManager.hasUnsavedState else { return }
         if let unit = pluginManager.audioUnit {
             pluginWindowController.show(for: unit, title: descriptor.name)
             return
@@ -1139,8 +1282,14 @@ final class AppController {
         loadPlugin(descriptor, openWindowOnReady: true)
     }
 
+    private func isCurrentPlugin(_ uid: String, _ unit: AUAudioUnit?) -> Bool {
+        !Task.isCancelled && uid == confirmedProfileUID(sameInstance: pluginManager.audioUnit === unit)
+    }
+
     private func selectNonePlugin() {
-        pipeline.invalidateGainIntent()
+        guard let uid = confirmedProfileUID(), canReplacePlugin() else { return }
+        let unit = pluginManager.audioUnit
+        pipeline.requireAU(true)
         activeLoadTask?.cancel()
         activeLoadTask = nil
         pluginLoadError = nil
@@ -1148,10 +1297,10 @@ final class AppController {
         pluginWindowController.invalidateLoadedUnit()
 
         activeLoadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard await self.pipeline.setAURenderBlockSmooth(nil),
-                  !Task.isCancelled, self.pipeline.isAUDetached else { return }
-            self.pluginManager.selectNonePlugin()
+            guard let self, self.isCurrentPlugin(uid, unit),
+                  await self.pipeline.setAURenderBlockSmooth(nil, ifCurrent: { self.isCurrentPlugin(uid, unit) }),
+                  self.isCurrentPlugin(uid, unit), self.pipeline.isAUDetached,
+                  self.pluginManager.selectNonePlugin() else { return }
             self.pipeline.requireAU(false)
             self.persistCurrentDeviceProfile()
             self.refreshUI()
@@ -1159,7 +1308,7 @@ final class AppController {
     }
 
     private func selectPlugin(at index: Int) {
-        guard pluginManager.availablePlugins.indices.contains(index) else { return }
+        guard confirmedProfileUID() != nil, pluginManager.availablePlugins.indices.contains(index) else { return }
         let descriptor = pluginManager.availablePlugins[index]
         if descriptor == pluginManager.selectedDescriptor, pluginManager.audioUnit != nil {
             return
@@ -1169,10 +1318,9 @@ final class AppController {
         if canHostPluginNow {
             loadPlugin(descriptor, openWindowOnReady: false)
         } else {
-            pluginManager.saveCurrentStateNow()
-            guard pipeline.detachAU() else { return }
+            guard canReplacePlugin(), pipeline.detachAU(), pluginManager.unloadInstanceKeepingSelection() else { return }
+            activeLoadTask?.cancel()
             pluginWindowController.invalidateLoadedUnit()
-            pluginManager.unloadInstanceKeepingSelection()
             pluginManager.selectDescriptorWithoutLoading(descriptor)
             persistCurrentDeviceProfile()
             refreshUI()
@@ -1275,7 +1423,8 @@ final class AppController {
         func stillCurrent() -> Bool {
             guard !isSystemSleeping, pipeline.canConfigureWhileStopped, pipeline.routeRevision == route,
                   revision == sourceRevision, preferences.sourceMode == .atmos714,
-                  preferences.volumeSession == key.session, preferences.isDeviceEnabled(device.uid),
+                  !routeBlocked, preferences.volumeSession == key.session, preferences.isDeviceEnabled(device.uid),
+                  virtualReceiver.allowsClockChange(OutputControls(id: device.id, uid: device.uid), receiver: receiver),
                   let output = try? CoreAudioHelpers.getDefaultOutputDeviceID(),
                   output == (virtualReceiver.isEngaged ? receiver.id : device.id),
                   let active = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs),
@@ -1294,7 +1443,7 @@ final class AppController {
     }
 
     private func applyRoute(_ request: RouteTransactions.Request) async {
-        guard !isSystemSleeping, !Task.isCancelled else { return }
+        guard !isSystemSleeping, !Task.isCancelled, !routeBlocked else { return }
         let device = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         let desired = resolveDesiredStartMode(processes: CoreAudioHelpers.getAllAudioProcesses(), realDevice: device)
         let plan = RoutePlan(request: request, device: device,
@@ -1320,13 +1469,14 @@ final class AppController {
         let finished = await pipeline.transition(preserveTap: plan.reuse, prepare: {
             guard revision == self.sourceRevision else { return }
             if request.restore { self.releaseVirtualReceiverIfEngaged() }
+            guard !self.routeBlocked else { return }
             if case .runningAtmos714(let physical, let receiver) = desired {
                 await self.prepareAtmosClock(physical, receiver, revision: revision)
                 return
             }
             guard let device, let rate = plan.hardwareRate, self.preferences.isAutoSampleRateEnabled,
                   self.preferences.isDeviceEnabled(device.uid),
-                  self.virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: self.preferences.enabledDeviceUIDs)?.uid == device.uid else { return }
+                  self.virtualReceiver.matchesRoute(OutputControls(id: device.id, uid: device.uid)) else { return }
             // The final reconnect reads HAL again; never publish a guessed format on failure.
             _ = try? await self.sampleRateController.switchSampleRate(device: device, to: rate) {
                 guard plan.reuse, self.pipeline.canConfigureWhileStopped else { return }
@@ -1536,9 +1686,24 @@ final class AppController {
 
     // MARK: - System Event Handlers
 
+    private var needsOutputChoice = false
+    private var routeBlocked: Bool { needsOutputChoice || virtualReceiver.hasUnresolvedRecovery }
+
+    // Only route events and explicit retries may revisit a rejected write. A retired
+    // lease alone cannot authorize processing on a new default, e.g. built-in speakers.
+    private func recheckPendingRoute() {
+        guard virtualReceiver.hasUnresolvedRecovery else { return }
+        if virtualReceiver.recheckRecovery() == .resolved {
+            needsOutputChoice = virtualReceiver.confirmedRestoredOutput == nil
+            virtualRoutingCooldownUntil = .distantPast
+        }
+    }
+
     private func handleDefaultOutputDeviceChanged() {
         guard !isSystemSleeping else { return }
         guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
+        recheckPendingRoute()
+        guard !routeBlocked else { refreshUI(); return }
 
         guard let sysDefault = try? CoreAudioHelpers.getDefaultOutputDeviceInfo() else {
             reconnectPipeline()
@@ -1561,8 +1726,9 @@ final class AppController {
 
             if let restored = virtualReceiver.restorePhysicalOutputFromUnengagedVirtual() {
                 virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
-                applyDeviceProfileIfNeeded(for: restored.uid)
                 systemMonitor?.updateMonitoredOutputDevice(restored.id)
+            } else if !virtualReceiver.hasUnresolvedRecovery {
+                needsOutputChoice = true
             }
             reconnectPipeline()
             return
@@ -1582,20 +1748,14 @@ final class AppController {
 
         if virtualReceiver.isEngaged {
             virtualReceiver.disengageWithoutRestoringDefault()
+            guard !routeBlocked else { invalidateVolumeSession(); refreshUI(); return }
         }
 
         prepareVolumeSession(sysDefault)
         systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
 
         if !preferences.isDeviceEnabled(sysDefault.uid) {
-            if activeProfileDeviceUID != nil {
-                pluginManager.saveCurrentStateNow()
-                pluginManager.setActiveDeviceUID(nil)
-            }
             pipeline.isBypassed = false
-            activeProfileDeviceUID = nil
-        } else {
-            applyDeviceProfileIfNeeded(for: sysDefault.uid)
         }
 
         if let current = pipeline.currentOutputDevice,
@@ -1640,6 +1800,7 @@ final class AppController {
     private func handleDeviceListChanged() {
         guard !isSystemSleeping else { return }
         guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
+        if routeBlocked { handleDefaultOutputDeviceChanged(); return }
 
         if preferences.needsFirstSignalCheck, let current = pipeline.currentOutputDevice,
            preferences.isDeviceEnabled(current.uid),
@@ -1670,7 +1831,6 @@ final class AppController {
         {
             cancelStandbyTimer()
             isStandbyActive = false
-            applyDeviceProfileIfNeeded(for: sysDefault.uid)
             systemMonitor?.updateMonitoredOutputDevice(sysDefault.id)
             reconnectPipeline()
         }
@@ -1765,7 +1925,8 @@ final class AppController {
         cancelAllBackgroundTasks()
 
         streamObserver.stop()
-        pluginManager.saveCurrentStateNow()
+        _ = profiles.flush(preferences.saveDeviceProfile)
+        _ = saveOwnedUnit()
         releaseVirtualReceiverIfEngaged()
         pipeline.stop()
         syncPluginLifecycleForCurrentState()
@@ -1775,7 +1936,8 @@ final class AppController {
         invalidateVolumeSession()
         isSystemSleeping = false
         systemMonitor?.start()
-        virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch()
+        if virtualReceiver.hasUnresolvedRecovery { recheckPendingRoute() }
+        else { virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch() }
         let activity = currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
         isStandbyActive = preferences.isAutoStandbyEnabled && !activity.anyTargetOutputting && preferences.sourceMode != .atmos714
         reconnectPipeline()
@@ -1816,6 +1978,8 @@ final class AppController {
         guard virtualReceiver.isEngaged else { return }
         virtualRoutingCooldownUntil = Date().addingTimeInterval(0.75)
         virtualReceiver.restoreRealOutputIfEngaged()
+        needsOutputChoice = !virtualReceiver.hasUnresolvedRecovery && virtualReceiver.confirmedRestoredOutput == nil
+        if routeBlocked { invalidateVolumeSession() }
     }
 
     private func currentActivity(
@@ -1894,17 +2058,16 @@ final class AppController {
 
     private func syncPluginLifecycleForCurrentState() {
         if canHostPluginNow, let descriptor = pluginManager.selectedDescriptor {
-            if pluginManager.audioUnit == nil {
+            if pluginManager.audioUnit == nil, profiles.error == nil, confirmedProfileUID() != nil {
                 loadPlugin(descriptor, openWindowOnReady: false)
             }
         } else {
             activeLoadTask?.cancel()
             activeLoadTask = nil
             if pluginManager.audioUnit != nil {
-                pluginManager.saveCurrentStateNow()
-                guard pipeline.detachAU() else { refreshUI(); return }
+                guard pipeline.detachAU(), pluginManager.stateError == nil, saveOwnedUnit(),
+                      pluginManager.unloadInstanceKeepingSelection() else { refreshUI(); return }
                 pluginWindowController.invalidateLoadedUnit()
-                pluginManager.unloadInstanceKeepingSelection()
             }
         }
         refreshUI()
@@ -1917,29 +2080,34 @@ final class AppController {
         pluginWindowController.hide()
         pluginWindowController.invalidateLoadedUnit()
         pluginLoadError = "\(name) terminated · Reconnect to reload"
+        let uid = pluginManager.activeDeviceUID
         activeLoadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.pipeline.setAURenderBlockSmooth(nil)
+            guard let self, !Task.isCancelled else { return }
+            await self.pipeline.setAURenderBlockSmooth(nil, ifCurrent: {
+                !Task.isCancelled && self.pluginManager.activeDeviceUID == uid && self.pluginManager.audioUnit == nil
+            })
             self.refreshUI()
         }
     }
 
     private func loadPlugin(_ descriptor: AUPluginDescriptor, openWindowOnReady: Bool) {
+        guard let uid = confirmedProfileUID(), let targetSampleRate = pipeline.currentOutputDevice?.sampleRate,
+              canReplacePlugin() else { return }
+        let oldUnit = pluginManager.audioUnit
         pipeline.requireAU(true)
         activeLoadTask?.cancel()
         pluginLoadError = nil
 
-        let targetSampleRate = currentRealOutputDeviceOrFetch()?.sampleRate ?? 48_000
-
         activeLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                guard await self.pipeline.setAURenderBlockSmooth(nil),
-                      !Task.isCancelled, self.pipeline.isAUDetached else { return }
+                guard self.isCurrentPlugin(uid, oldUnit),
+                      await self.pipeline.setAURenderBlockSmooth(nil, ifCurrent: { self.isCurrentPlugin(uid, oldUnit) }),
+                      self.isCurrentPlugin(uid, oldUnit), self.pipeline.isAUDetached else { return }
                 let unit = try await self.pluginManager.loadPlugin(descriptor, sampleRate: targetSampleRate)
-                guard !Task.isCancelled, await self.pipeline.setAURenderBlockSmooth(unit, ifCurrent: {
-                    self.pluginManager.audioUnit === unit
-                }), !Task.isCancelled else { return }
+                guard self.isCurrentPlugin(uid, unit), await self.pipeline.setAURenderBlockSmooth(unit, ifCurrent: {
+                    self.isCurrentPlugin(uid, unit) && self.pluginManager.stateError == nil
+                }), self.isCurrentPlugin(uid, unit) else { return }
                 self.persistCurrentDeviceProfile()
                 if openWindowOnReady {
                     self.pluginWindowController.show(for: unit, title: descriptor.name)
@@ -1947,8 +2115,8 @@ final class AppController {
                     self.pluginWindowController.refreshIfVisible(for: unit, title: descriptor.name)
                 }
             } catch {
-                guard !Task.isCancelled else { return }
-                await self.pipeline.setAURenderBlockSmooth(nil)
+                // The old block was detached before load. Never clear a successor's block here.
+                guard self.isCurrentPlugin(uid, nil) || self.isCurrentPlugin(uid, oldUnit) else { return }
                 self.pluginWindowController.invalidateLoadedUnit()
                 self.pluginLoadError = error.localizedDescription
             }
@@ -1979,13 +2147,13 @@ final class AppController {
     ) {
         guard !isSystemSleeping else { return }
         cancelStandbyTimer()
+        guard !routeBlocked else { invalidateVolumeSession(); refreshUI(); return }
         pluginLoadError = nil
         brirLoadError = nil
 
         let realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         if let realDevice {
             prepareVolumeSession(realDevice)
-            applyDeviceProfileIfNeeded(for: realDevice.uid)
             systemMonitor?.updateMonitoredOutputDevice(realDevice.id)
         }
 
@@ -2032,6 +2200,7 @@ final class AppController {
 
         if !wantsVirtualEngaged {
             releaseVirtualReceiverIfEngaged()
+            guard !routeBlocked else { refreshUI(); return }
         }
 
         // Preserve the Tap, never an active reader of the BRIR/AU being reconfigured below.
@@ -2042,12 +2211,13 @@ final class AppController {
             return
         }
 
+        let ready = prepareProfileWhileStopped(realDevice)
         if let realDevice, isRunningTarget {
             prepareActiveBRIRsWhileStopped(sampleRate: realDevice.sampleRate)
 
-            pipeline.requireAU(pluginManager.selectedDescriptor != nil)
-            if pluginManager.audioUnit != nil {
-                pluginManager.applyPendingDeviceStateIfNeeded()
+            pipeline.requireAU(ProfileHandoff.requiresAU(ready: ready, selected: pluginManager.selectedDescriptor != nil,
+                                                         stateError: pluginManager.stateError))
+            if ready, pluginManager.audioUnit != nil {
                 do {
                     let updatedBlock = try pluginManager.updateSampleRate(realDevice.sampleRate)
                     pipeline.setAURenderBlockWhileStopped(updatedBlock, owner: pluginManager.audioUnit)
@@ -2055,9 +2225,6 @@ final class AppController {
                     pipeline.setAURenderBlockWhileStopped(nil)
                     pluginLoadError = error.localizedDescription
                 }
-            } else {
-                // Invalidation may have raced a pending async detach in the previous session.
-                pipeline.setAURenderBlockWhileStopped(nil)
             }
         }
 
@@ -2132,6 +2299,7 @@ final class AppController {
     }
 
     private func currentRealOutputDeviceOrFetch() -> OutputDeviceInfo? {
+        guard !routeBlocked else { return nil }
         if let resolved = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs) {
             return resolved
         }
@@ -2303,6 +2471,12 @@ final class AppController {
             model.canToggleBypass = false
         }
 
+        if let issue = pluginManager.hasUnsavedState ? pluginManager.stateError : profiles.error ?? pluginManager.stateError {
+            model.visualState = .error
+            model.statusSummary = issue
+            model.canToggleBypass = false
+        }
+
         if failedClock != nil && preferences.sourceMode == .atmos714 {
             model.visualState = .error
             model.statusSummary = "Atmos Sample Rate Unavailable · Reconnect"
@@ -2355,7 +2529,14 @@ final class AppController {
             model.canOpenPluginWindow = (pluginManager.selectedDescriptor != nil)
         }
 
-        model.canAllowOutputOnce = blockedVolumeTicket != nil && pipeline.isIOProcRunning
+        if routeBlocked {
+            model.visualState = .error
+            model.statusSummary = virtualReceiver.recoveryOutcome == .pending
+                ? "Waiting for Output Change" : "Select a Physical Output · Reconnect"
+            model.canToggleBypass = false
+            model.canToggleDeviceTakeover = false
+        }
+        model.canAllowOutputOnce = !routeBlocked && blockedVolumeTicket != nil && pipeline.isIOProcRunning
         if model.canAllowOutputOnce {
             model.visualState = .error
             model.statusSummary = "Muted: Output Volume Not Verified"

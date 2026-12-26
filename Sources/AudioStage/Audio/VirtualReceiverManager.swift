@@ -11,7 +11,7 @@ struct VirtualReceiverDevice: Sendable, Equatable {
 
 @MainActor protocol ReceiverRecovery {
     func activate(physical: String, virtual: String) throws
-    func restoreOutcome() -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?)
+    func restoreOutcome(referenceLevel: Float?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?)
     func relinquishOutcome() -> RouteRecoveryStore.RestoreOutcome
 }
 
@@ -21,6 +21,7 @@ struct VirtualReceiverDevice: Sendable, Equatable {
     private final class CheckedOutput: DefaultOutputAccess {
         let base: any DefaultOutputAccess
         let devices: ReceiverDevices
+        var referenceLevel: Float?
         var claiming = false
         var acceptedUID: String?
 
@@ -44,6 +45,13 @@ struct VirtualReceiverDevice: Sendable, Equatable {
             guard (try? devices.defaultID()) == (claiming ? dac : receiver) else {
                 throw OutputChangeError.sourceChanged
             }
+            if !claiming {
+                let target = OutputControls(id: dac, uid: physical, io: devices.controls)
+                let slider = OutputControls(id: receiver, uid: virtual, io: devices.controls)
+                guard VirtualReceiverManager.applyReductions(target, slider, reference: referenceLevel, current: {
+                    (try? self.devices.defaultID()) == receiver && self.devices.isReceiver(receiver, virtual)
+                }) else { throw CoreAudioError.invalidPropertyData("Output reduction not confirmed") }
+            }
             try base.change(from: from, to: to)
             if !claiming { acceptedUID = to }
         }
@@ -65,8 +73,11 @@ struct VirtualReceiverDevice: Sendable, Equatable {
         try store.activate(physical: physical, virtual: virtual)
     }
 
-    func restoreOutcome() -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
-        let outcome = store.restoreOutcome()
+    func restoreOutcome(referenceLevel: Float?) -> (RouteRecoveryStore.RestoreOutcome, acceptedUID: String?) {
+        output.referenceLevel = referenceLevel
+        // A previous rejection may be an unconfirmed reduction. A restarted process
+        // has no slider baseline and must not silently retry at the old DAC level.
+        let outcome = store.restoreOutcome(allowRejectedRetry: referenceLevel != nil)
         guard outcome == .resolved else { return (outcome, nil) }
         defer { output.acceptedUID = nil }
         return (outcome, output.acceptedUID)
@@ -284,6 +295,9 @@ final class VirtualReceiverManager {
 
     private var mirror = VolumeMirror()
     private var seededLevel: Float?
+    // Survives session revocation until the lease is retired, including a rejected restore.
+    private var sliderReference: Float?
+    var onReductionFailure: () -> Void = {}
     private var listenerGeneration: UInt64 = 0
     private var awaitingPhysicalCheck = true
 
@@ -316,15 +330,19 @@ final class VirtualReceiverManager {
     }
 
     private func reconcile(_ physical: OutputControls, _ slider: OutputControls) -> Bool {
+        Self.applyReductions(physical, slider, reference: sliderReference) { matchesRoute(physical) }
+    }
+
+    fileprivate static func applyReductions(_ physical: OutputControls, _ slider: OutputControls,
+                                            reference: Float?, current: () -> Bool) -> Bool {
         guard let mute = slider.value(.mute), let level = slider.value(.volume) else { return false }
         if mute == 1 {
-            guard matchesRoute(physical), physical.apply(.mute, 1, reductionsOnly: true) else { return false }
+            guard current(), physical.apply(.mute, 1, reductionsOnly: true) else { return false }
         }
-        // An unseeded receiver can start at zero. Only a fall from an observed seed is a reduction.
-        if let seededLevel, level < seededLevel {
-            guard matchesRoute(physical), physical.protect(ceiling: min(level, 0.66), previous: [:]) != nil else { return false }
+        if let reference, level < reference {
+            guard current(), physical.protect(ceiling: min(level, 0.66), previous: [:]) != nil else { return false }
         }
-        return true
+        return current() && slider.value(.mute) == mute && slider.value(.volume) == level
     }
 
     private func seed(_ physical: OutputControls, _ slider: OutputControls) -> Bool {
@@ -335,10 +353,29 @@ final class VirtualReceiverManager {
               let actual = slider.value(.volume), abs(actual - level) <= 0.02 else { return false }
         // A mute readback failure must not erase a confirmed volume baseline on retry.
         seededLevel = actual
+        sliderReference = actual
         return slider.value(.mute) == (mute ?? 0) && (!hasMute || physical.value(.mute) == mute)
     }
 
     func enableVerifiedMirror() { awaitingPhysicalCheck = false }
+
+    func allowsClockChange(_ physical: OutputControls, receiver: VirtualReceiverDevice) -> Bool {
+        devices.uniqueID(physical.uid) == physical.id && devices.hasPhysicalTransport(physical.id) &&
+            devices.uniqueID(receiver.uid) == receiver.id && isCurrentReceiver(receiver) && matchesRoute(physical)
+    }
+
+    /// Consent waives the level check, not a mute or reduction still awaiting delivery.
+    func allowsExplicitOutput(_ physical: OutputControls) -> Bool {
+        guard matchesRoute(physical) else { return false }
+        guard let virtual = engagedVirtualDevice else { return !isEngaged }
+        return listenerRegistry.monitoredDeviceID == virtual.id &&
+            reconcile(physical, controls(virtual.id, virtual.uid)) && matchesRoute(physical)
+    }
+
+    func canReleaseToSelectedOutput(_ device: OutputDeviceInfo) -> Bool {
+        !isEngaged && devices.uniqueID(device.uid) == device.id && isPhysical(device.id, device.uid) &&
+            (try? devices.defaultID()) == device.id
+    }
 
     private(set) var isEngaged: Bool = false
     private(set) var savedPhysicalOutputUID: String?
@@ -426,7 +463,8 @@ final class VirtualReceiverManager {
     /// Call on a default/device event or explicit retry, never from configuration or a timer.
     @discardableResult func recheckRecovery() -> RouteRecoveryStore.RestoreOutcome {
         guard !isEngaged else { return recoveryOutcome }
-        let (outcome, acceptedUID) = recovery.restoreOutcome()
+        let (outcome, acceptedUID) = recovery.restoreOutcome(referenceLevel: sliderReference)
+        if outcome == .resolved { sliderReference = nil }
         recoveryOutcome = outcome
         confirmedRestoredOutput = nil
         if outcome == .resolved, let uid = acceptedUID, let id = try? devices.defaultID(),
@@ -471,11 +509,17 @@ final class VirtualReceiverManager {
             removeVolumeListeners()
             seededLevel = nil
             mirror = VolumeMirror()
+            sliderReference = nil
             if canSeed {
                 guard seed(physical, controls(virtualDevice.id, virtualDevice.uid)),
                       matchesRoute(physical), isCurrentReceiver(virtualDevice) else {
                     throw CoreAudioError.invalidPropertyData("Virtual volume not confirmed")
                 }
+            } else {
+                guard let initial = controls(virtualDevice.id, virtualDevice.uid).value(.volume) else {
+                    throw CoreAudioError.invalidPropertyData("Virtual volume unavailable")
+                }
+                sliderReference = initial
             }
         }
     }
@@ -527,6 +571,7 @@ final class VirtualReceiverManager {
         removeVolumeListeners()
         confirmedRestoredOutput = nil
         recoveryOutcome = recovery.relinquishOutcome()
+        if !hasUnresolvedRecovery { sliderReference = nil }
         clearEngagement()
     }
 
@@ -546,8 +591,31 @@ final class VirtualReceiverManager {
               listenerRegistry.monitoredDeviceID == deviceID, let uid = savedPhysicalOutputUID else { return }
         let source = controls(deviceID, virtual.uid)
         let destination = controls(savedPhysicalOutputID, uid)
-        guard matchesRoute(destination), control != .volume || seededLevel != nil else { return }
-        mirror.changed(control, from: source, to: destination, protecting: awaitingPhysicalCheck)
+        guard matchesRoute(destination) else { return }
+        let value = source.value(control)
+        if control != .volume || seededLevel != nil {
+            mirror.changed(control, from: source, to: destination, protecting: awaitingPhysicalCheck)
+        }
+        // Only verify the notified control. A mute notice must not move a stale slider.
+        if let value, matchesRoute(destination) {
+            switch control {
+            case .mute:
+                if value == 0 || destination.apply(.mute, 1, reductionsOnly: true) { return }
+            case .volume:
+                if let reference = sliderReference, value < reference {
+                    let ceiling = awaitingPhysicalCheck ? min(value, 0.66) : value
+                    if destination.apply(.volume, ceiling, reductionsOnly: true) {
+                        sliderReference = value
+                        return
+                    }
+                } else {
+                    sliderReference = value
+                    return
+                }
+            }
+        }
+        awaitingPhysicalCheck = true
+        onReductionFailure()
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {

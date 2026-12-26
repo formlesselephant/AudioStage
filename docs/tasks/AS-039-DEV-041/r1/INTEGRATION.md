@@ -1,0 +1,7 @@
+# G1 控制器联合复核 · 2026-12-26
+
+`ee86d2e` 上接 041、043 与 AS-LEAD-01 的控制器路由、时钟、放行、监听和 AU 交接修正。共享控制器必须串行；T023 路由、T024 配置分别独立静态审查，主会话核 041、T025 的 043 并运行离线回归。T023 r1 结束前主会话增加测试导致指纹变化，r1 仅作发现，r2/r3 冻结重查；末轮回执 SHA-256 前缀 `f243f362`、`254d1a91`。最终 AppController `2f476a7ae09a`、VirtualReceiverManager `9654be8b22b8`、RouteRecoveryStore `7dc8ec685d2d`、PreferencesStore `9031127cd5d7`；ReceiverSafetyTests `3ec05d4c9fe4`、ProfileHandoffTests `8aef8eaf4279`、ProfileIntegrityTests `820c3b298032`。
+
+- 路由未决不套档，设备事件重查，不用超时猜测。仅原端获确认才当作恢复。时钟前核双向 16、唯一 UID 和物理传输。未播种非零降幅与初始占位零区分；手动放行不绕过降幅，播放中静音失败重新设防，不销毁 Tap。回切前核降幅与静音；拒绝后重启且没有滑块基准时保留记录，不自动重放。
+- 043 四个枚举值域对照：不支持的目标 UID 不应用、不覆盖；其他设备正常保存，扩展字段保留。停图并保存后才换归属；异率或未分配 AU 不跨 UID 复用。读错误不建档，旧全局未归属不授权 Wet。持续拒写仍允许退出，可能丢本次内存编辑；撤销无法落盘且进程结束不保证保留。P04 插件选择与真实 AU 另验。
+- 开发树 `.build/g1-int-01/evidence/`，按 [G1](../../RC3_G1.md) 的隔离变量和插件参数，`swift test -c release -j 1` 正向过滤。run-9 两反例 5 条失败→10 通过；11 两反例 8 条失败→12 通过；13 四个未知值失败→14 通过；15 重启重放及未分配 AU 4 条失败→16 通过。最终 run-16 **14 套 112 项**，SHA-256 `4b4bb40e9cb8911d23c58d1625146523476e80271d274cc730aa7094d615a690`。过滤 `RouteLeaseTests|FirstMirrorMuteTests|MatchPublicationTests|ProfileIntegrityTests|StandbyProtectionTests|ReceiverSafetyTests|AUStateOwnershipTests|GainIntentTests|ProfileHandoffTests|AtmosClockTests|RateChangeTests|RouteVolumeIntegrationTests|FinalOutputTests|InputLayoutTests`。另 `swift build -c release --arch arm64 -j 1` 通过，build-arm64-1.log `cf772e71…`，CLT 两条搜索路径警告。未运行[不准入套件](../../AS-039-VAL-042/r1/REVIEW.md)、真机、真实 AU、安装或发布；无完整回归或实时性能保证。回退以联合提交为单位，不清理任何用户档案、日志或原始材料。

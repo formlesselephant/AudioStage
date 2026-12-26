@@ -140,6 +140,13 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
     var atmosGainRaw: String
     var outputGainDB: Float
 
+    fileprivate var hasSupportedEnumValues: Bool {
+        SpatialMode(rawValue: spatialModeRaw) != nil &&
+            BRIRRoomTail(rawValue: musicBRIRRoomTailRaw) != nil &&
+            BRIRRoomTail(rawValue: atmosBRIRRoomTailRaw) != nil &&
+            AtmosGainPreset(rawValue: atmosGainRaw) != nil
+    }
+
     var spatialMode: SpatialMode {
         SpatialMode(rawValue: spatialModeRaw) ?? .off
     }
@@ -291,7 +298,7 @@ final class PreferencesStore {
                 return Set(saved)
             }
             // Historical profile metadata only, never a playback authorization.
-            let seeded = enabledDeviceUIDs.union((readDeviceProfiles().storedValue ?? [:]).keys)
+            let seeded = enabledDeviceUIDs.union((profileSnapshot().storedValue?.profiles ?? [:]).keys)
             // An empty snapshot is meaningful: never seed from a later, unverified takeover.
             defaults.set(Array(seeded).sorted(), forKey: knownDevicesKey)
             return seeded
@@ -624,15 +631,16 @@ final class PreferencesStore {
 
     // MARK: - Per-Device Audio Profiles
 
+    /// Returns only profiles this version can apply.
     func readDeviceProfiles() -> StoreRead<[String: DeviceAudioProfile]> {
-        profileSnapshot().flatMap { .value($0.profiles) }
+        profileSnapshot().flatMap { .value($0.profiles.filter { $0.value.hasSupportedEnumValues }) }
     }
 
     func readDeviceProfile(for deviceUID: String) -> StoreRead<DeviceAudioProfile> {
         guard !deviceUID.isEmpty else { return .invalid }
-        return readDeviceProfiles().flatMap { table in
-            guard let profile = table[deviceUID] else { return .missing }
-            return .value(profile)
+        return profileSnapshot().flatMap { snapshot in
+            guard let profile = snapshot.profiles[deviceUID] else { return .missing }
+            return profile.hasSupportedEnumValues ? .value(profile) : .invalid
         }
     }
 
@@ -650,12 +658,14 @@ final class PreferencesStore {
 
     @discardableResult
     func saveDeviceProfile(_ profile: DeviceAudioProfile, for deviceUID: String) -> Bool {
-        guard !deviceUID.isEmpty else { return false }
+        guard !deviceUID.isEmpty, profile.hasSupportedEnumValues else { return false }
         var table: [String: [String: Any]]
         switch profileSnapshot() {
         case .missing:
             table = [:]
         case let .value(snapshot):
+            // An existing unsupported record is not a missing profile we can replace.
+            if let existing = snapshot.profiles[deviceUID], !existing.hasSupportedEnumValues { return false }
             guard let raw = try? JSONSerialization.jsonObject(with: snapshot.bytes) as? [String: [String: Any]]
             else { return false }
             table = raw
@@ -695,6 +705,7 @@ final class PreferencesStore {
     }
 
     func applyDeviceProfileToActivePreferences(_ profile: DeviceAudioProfile) {
+        guard profile.hasSupportedEnumValues else { return }
         spatialMode = profile.spatialMode
         isWideEnvelopmentEnabled = profile.isWideEnvelopmentEnabled
         isCenterFocusEnabled = profile.isCenterFocusEnabled

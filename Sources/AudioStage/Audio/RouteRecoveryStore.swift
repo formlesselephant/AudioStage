@@ -141,7 +141,7 @@ enum OutputChangeError: Error { case sourceChanged }
         return .resolved
     }
 
-    func restoreOutcome() -> RestoreOutcome {
+    func restoreOutcome(allowRejectedRetry: Bool = true) -> RestoreOutcome {
         do {
             guard !withdrawalFailed else { return .needsAttention }
             guard var record = try load() else { return .resolved }
@@ -153,7 +153,7 @@ enum OutputChangeError: Error { case sourceChanged }
             case .preparing: return .needsAttention
             case .restoring:
                 if record.attempt == .accepted { return .pending }
-                guard record.attempt == .rejected else { return .needsAttention }
+                guard record.attempt == .rejected, allowRejectedRetry else { return .needsAttention }
             case .requested, .engaged:
                 // Accepted claim plus a fresh observation of this exact virtual UID.
                 break

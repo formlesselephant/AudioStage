@@ -92,6 +92,55 @@ struct ProfileIntegrityTests {
         #expect(reopened.deviceProfile(for: "B") == original)
     }
 
+    @Test(arguments: ["spatialModeRaw", "musicBRIRRoomTailRaw", "atmosBRIRRoomTailRaw", "atmosGainRaw"])
+    func unsupportedEnumBlocksOnlyItsDevice(field: String) throws {
+        let store = PreferencesStore(values: values)
+        let a = store.currentSettingsProfile(selectedPluginID: "A plugin")
+        let b = store.currentSettingsProfile(selectedPluginID: "B plugin")
+        let encoded = try JSONEncoder().encode(["A": a, "B": b])
+        var table = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: [String: Any]])
+        table["A"]?[field] = "future-case"
+        table["A"]?["extension"] = ["modes": ["one", "two"]]
+        table["B"]?["extension"] = ["version": 42]
+        let originalA = try #require(table["A"])
+        let original = try JSONSerialization.data(withJSONObject: table)
+        values.entries[profiles] = original
+
+        guard case .invalid = store.readDeviceProfile(for: "A") else {
+            Issue.record("An unsupported profile must be invalid, not missing or applicable")
+            return
+        }
+        #expect(store.deviceProfile(for: "A") == nil)
+        #expect(store.readDeviceProfiles().storedValue == ["B": b])
+        #expect(store.deviceProfile(for: "B") == b)
+
+        var gainOnly = a
+        gainOnly.outputGainDB = -3
+        #expect(!store.saveDeviceProfile(gainOnly, for: "A"))
+        let decoded = try JSONDecoder().decode([String: DeviceAudioProfile].self, from: original)
+        let unsupported = try #require(decoded["A"])
+        #expect(!store.saveDeviceProfile(unsupported, for: "B"))
+        store.applyDeviceProfileToActivePreferences(unsupported)
+        #expect(values.writes == 0)
+        #expect(values.data(forKey: profiles) == original)
+
+        var updatedB = b
+        updatedB.outputGainDB = -3
+        try #require(store.saveDeviceProfile(updatedB, for: "B"))
+        let after = try #require(values.data(forKey: profiles))
+        let saved = try #require(JSONSerialization.jsonObject(with: after) as? [String: [String: Any]])
+        let savedA = try #require(saved["A"])
+        #expect(NSDictionary(dictionary: savedA) == NSDictionary(dictionary: originalA))
+        #expect(saved["B"]?["extension"] as? [String: Int] == ["version": 42])
+
+        let reopened = PreferencesStore(values: values)
+        #expect(reopened.deviceProfile(for: "A") == nil)
+        let loadedB = try #require(reopened.deviceProfile(for: "B"))
+        #expect(loadedB == updatedB)
+        reopened.applyDeviceProfileToActivePreferences(loadedB)
+        #expect(reopened.outputGainDB == -3)
+    }
+
     @Test func preservesExtensionsAndClearsRemovedOptions() throws {
         let store = PreferencesStore(values: values)
         var a = store.currentSettingsProfile(selectedPluginID: "old")
