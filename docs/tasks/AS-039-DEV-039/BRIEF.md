@@ -1,0 +1,5 @@
+# AS-039-DEV-039 r1 · G1-H · Match 与 Guard 宿主
+
+按 RC3_G1.md 共同约定，仅 W 基线 C 换为 `d34126aa84b8e052eaf806021ab257ed46ed6b02`，含已核发布层、存储层与待机。W inode 51406929；G1-H 本人私有构建，单前台 Release -j 1，FILTER=GainIntentTests。D 只写本人 r1 状态报告。当前唯一控制器写者，仅写 W Sources/AudioStage/App/AppController.swift、Audio/AudioPipelineCoordinator.swift（均在 Sources/AudioStage 下）内 P05 增益意图相关部位、Tests/AudioStageTests/GainIntentTests.swift。不要改存储/路由/待机策略，不接 AU 存储，不改调音。可在预登记后只读历史提交 dc884384c22a3229ed7aea252eb7f07aa6d8816b 的 AppController.swift 及增益测试作对照；不照搬大型模拟框架。
+
+接入发布层 invalidateGainIntent、setOnAutoClipGuardRequested、consumePendingAutoClipTrimDB(for:)。绑定真实设备 UID、授权会话、图修订和当前用户意图；失效与新启用间的过渡旧事件不得串档。旧异步任务醒来或取消不能结束新窗或改变新 UI，失效、故障、重连、手改、旁路不能让旧增益提交。保留正常 Match、Guard 只降一次与冷却。仅在有确定活动档案且目标吻合时写入，实际保存失败处理由主会话后接，勿改 persistCurrentDeviceProfile 的实现。复用简单真实决策点+离线模拟；确认有效增益可达与过期零提交，不依赖真实控制器、用户偏好、设备或 AU。先交接新增接口及与其他调用者边界；停写后由主会话接回控制器。
