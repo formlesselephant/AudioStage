@@ -157,6 +157,56 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
     }
 }
 
+/// Only `missing` permits initializing a new record. `unresolved` is an
+/// unassigned AU original, not a factory state.
+enum StoreRead<Value> {
+    case missing
+    case value(Value)
+    case invalid
+    case failed
+    case unresolved
+
+    var storedValue: Value? {
+        guard case let .value(value) = self else { return nil }
+        return value
+    }
+
+    func flatMap<T>(_ transform: (Value) -> StoreRead<T>) -> StoreRead<T> {
+        switch self {
+        case let .value(value): transform(value)
+        case .missing: .missing
+        case .invalid: .invalid
+        case .failed: .failed
+        case .unresolved: .unresolved
+        }
+    }
+}
+
+@MainActor
+protocol StoreValues: AnyObject {
+    func object(forKey key: String) -> Any?
+    func data(forKey key: String) -> Data?
+    func string(forKey key: String) -> String?
+    func stringArray(forKey key: String) -> [String]?
+    func bool(forKey key: String) -> Bool
+    func float(forKey key: String) -> Float
+    func set(_ value: Any?, forKey key: String)
+    func set(_ value: Bool, forKey key: String)
+    func set(_ value: Float, forKey key: String)
+    func removeObject(forKey key: String)
+}
+
+extension UserDefaults: StoreValues {}
+
+extension StoreValues {
+    func readData(forKey key: String) -> StoreRead<Data> {
+        guard let raw = object(forKey: key) else { return .missing }
+        guard let bytes = raw as? Data else { return .invalid }
+        guard data(forKey: key) == bytes else { return .failed }
+        return .value(bytes)
+    }
+}
+
 @MainActor
 final class PreferencesStore {
     static let outputGainRange: ClosedRange<Float> = -12.0...12.0
@@ -170,7 +220,7 @@ final class PreferencesStore {
     private(set) var volumeSession: UInt64 = 2
     private(set) var needsFirstSignalCheck = true
 
-    private let defaults: UserDefaults
+    private let defaults: any StoreValues
 
     private let enabledDevicesKey = "AudioStage.enabledDeviceUIDs"
     private let knownDevicesKey = "AudioStage.knownDeviceUIDs"
@@ -196,10 +246,14 @@ final class PreferencesStore {
     private let autoClipGuardKey = "AudioStage.autoClipGuardEnabled"
     private let deviceProfilesKey = "AudioStage.deviceProfilesV2"
 
-    init(defaults: UserDefaults = .standard, initializationCeiling: Float = 0.66) {
+    convenience init(defaults: UserDefaults = .standard, initializationCeiling: Float = 0.66) {
+        self.init(values: defaults, initializationCeiling: initializationCeiling)
+    }
+
+    init(values: any StoreValues, initializationCeiling: Float = 0.66) {
         precondition((0...0.66).contains(initializationCeiling))
         self.initializationCeiling = initializationCeiling
-        self.defaults = defaults
+        self.defaults = values
     }
 
     /// Allowlist of output device UIDs where processing takeover is enabled.
@@ -237,7 +291,7 @@ final class PreferencesStore {
                 return Set(saved)
             }
             // Historical profile metadata only, never a playback authorization.
-            let seeded = enabledDeviceUIDs.union(allDeviceProfiles().keys)
+            let seeded = enabledDeviceUIDs.union((readDeviceProfiles().storedValue ?? [:]).keys)
             // An empty snapshot is meaningful: never seed from a later, unverified takeover.
             defaults.set(Array(seeded).sorted(), forKey: knownDevicesKey)
             return seeded
@@ -570,17 +624,59 @@ final class PreferencesStore {
 
     // MARK: - Per-Device Audio Profiles
 
-    func deviceProfile(for deviceUID: String) -> DeviceAudioProfile? {
-        allDeviceProfiles()[deviceUID]
+    func readDeviceProfiles() -> StoreRead<[String: DeviceAudioProfile]> {
+        profileSnapshot().flatMap { .value($0.profiles) }
     }
 
-    func saveDeviceProfile(_ profile: DeviceAudioProfile, for deviceUID: String) {
-        guard !deviceUID.isEmpty else { return }
-        var profiles = allDeviceProfiles()
-        profiles[deviceUID] = profile
-        if let data = try? JSONEncoder().encode(profiles) {
-            defaults.set(data, forKey: deviceProfilesKey)
+    func readDeviceProfile(for deviceUID: String) -> StoreRead<DeviceAudioProfile> {
+        guard !deviceUID.isEmpty else { return .invalid }
+        return readDeviceProfiles().flatMap { table in
+            guard let profile = table[deviceUID] else { return .missing }
+            return .value(profile)
         }
+    }
+
+    func deviceProfile(for deviceUID: String) -> DeviceAudioProfile? {
+        readDeviceProfile(for: deviceUID).storedValue
+    }
+
+    private func profileSnapshot() -> StoreRead<(bytes: Data, profiles: [String: DeviceAudioProfile])> {
+        defaults.readData(forKey: deviceProfilesKey).flatMap { data in
+            guard let profiles = try? JSONDecoder().decode([String: DeviceAudioProfile].self, from: data)
+            else { return .invalid }
+            return .value((data, profiles))
+        }
+    }
+
+    @discardableResult
+    func saveDeviceProfile(_ profile: DeviceAudioProfile, for deviceUID: String) -> Bool {
+        guard !deviceUID.isEmpty else { return false }
+        var table: [String: [String: Any]]
+        switch profileSnapshot() {
+        case .missing:
+            table = [:]
+        case let .value(snapshot):
+            guard let raw = try? JSONSerialization.jsonObject(with: snapshot.bytes) as? [String: [String: Any]]
+            else { return false }
+            table = raw
+        case .invalid, .failed, .unresolved:
+            return false
+        }
+
+        // Replace known fields only. Synthesized Codable omits nil optionals;
+        // remove their old values without discarding extensions on this UID.
+        guard let bytes = try? JSONEncoder().encode(profile),
+              let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+        else { return false }
+        var item = table[deviceUID] ?? [:]
+        for key in ["selectedPluginID", "musicBRIRFilename", "atmosBRIRFilename"] {
+            item.removeValue(forKey: key)
+        }
+        item.merge(fields) { _, new in new }
+        table[deviceUID] = item
+        guard let data = try? JSONSerialization.data(withJSONObject: table) else { return false }
+        defaults.set(data, forKey: deviceProfilesKey)
+        return defaults.data(forKey: deviceProfilesKey) == data
     }
 
     func currentSettingsProfile(selectedPluginID: String?) -> DeviceAudioProfile {
@@ -608,15 +704,6 @@ final class PreferencesStore {
         atmosBRIRRoomTail = profile.atmosBRIRRoomTail
         atmosGain = profile.atmosGain
         outputGainDB = profile.outputGainDB
-    }
-
-    private func allDeviceProfiles() -> [String: DeviceAudioProfile] {
-        guard let data = defaults.data(forKey: deviceProfilesKey),
-              let decoded = try? JSONDecoder().decode([String: DeviceAudioProfile].self, from: data)
-        else {
-            return [:]
-        }
-        return decoded
     }
 
     func activeBRIRFilename(for sourceMode: AudioSourceMode) -> String? {

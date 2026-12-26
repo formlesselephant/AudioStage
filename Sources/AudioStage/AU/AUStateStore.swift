@@ -1,14 +1,18 @@
+import Darwin
 import Foundation
 
 @MainActor
 final class AUStateStore {
     static let nonePluginSentinel = "__none__"
 
-    private let defaults: UserDefaults
+    private let defaults: any StoreValues
     private let legacyStateKeyPrefix = "AudioStage.pluginState."
     private let perDeviceMigratedKeyPrefix = "AudioStage.perDeviceStateMigrated."
     private let lastPluginKey = "AudioStage.lastSelectedPluginID"
     private let stateDirectoryURL: URL
+    // A save-time probe cannot prove the host restored the original. Require
+    // a new, successful host read of this same destination after an error.
+    private var needsReload: Set<URL> = []
 
     init(defaults: UserDefaults = .standard, stateDirectoryURL: URL? = nil) {
         self.defaults = defaults
@@ -21,6 +25,11 @@ final class AUStateStore {
                 .appendingPathComponent("AudioStage", isDirectory: true)
                 .appendingPathComponent("PluginStates", isDirectory: true)
         }
+    }
+
+    init(values: any StoreValues, stateDirectoryURL: URL) {
+        self.defaults = values
+        self.stateDirectoryURL = stateDirectoryURL
     }
 
     var lastSelectedPluginID: String? {
@@ -38,89 +47,100 @@ final class AUStateStore {
         lastSelectedPluginID == Self.nonePluginSentinel
     }
 
-    func saveState(_ fullState: [String: Any], forPluginID pluginID: String, deviceUID: String? = nil) {
-        guard PropertyListSerialization.propertyList(fullState, isValidFor: .binary) else {
-            return
+    /// nil/empty UID is explicitly global, never a fallback for an unknown device.
+    /// Reading a global original does not migrate, delete or assign it.
+    func readState(forPluginID pluginID: String, deviceUID: String? = nil) -> StoreRead<[String: Any]> {
+        let url = stateURL(pluginID: pluginID, deviceUID: deviceUID)
+        let result = inspect(url, pluginID: pluginID, deviceUID: deviceUID)
+        switch result {
+        case .value, .missing: needsReload.remove(url)
+        case .invalid, .failed, .unresolved: needsReload.insert(url)
         }
-        guard let data = try? PropertyListSerialization.data(
-            fromPropertyList: fullState,
-            format: .binary,
-            options: 0
-        ) else {
-            return
-        }
-
-        if let deviceUID, !deviceUID.isEmpty {
-            let url = deviceStateFileURL(deviceUID: deviceUID, pluginID: pluginID)
-            if writeStateData(data, to: url) {
-                defaults.set(true, forKey: perDeviceMigratedKeyPrefix + pluginID)
-            }
-        } else {
-            let url = legacyStateFileURL(forPluginID: pluginID)
-            writeStateData(data, to: url)
-        }
-        // Clean up any legacy UserDefaults blob once persisted to disk.
-        defaults.removeObject(forKey: legacyStateKeyPrefix + pluginID)
+        return result
     }
 
-    /// Loads saved plugin state scoped to `deviceUID`.
-    /// Plan A (Anti-Contamination):
-    /// - If a per-device plist exists for `(deviceUID, pluginID)`, returns it.
-    /// - On first upgrade only (before `pluginID` has been migrated), migrates the legacy global
-    ///   state into the first active device so existing users do not lose their current EQ.
-    /// - For any brand-new / never-configured device after migration, returns `nil` so the plugin
-    ///   starts cleanly at its factory Flat default instead of inheriting another headphone's EQ.
     func loadState(forPluginID pluginID: String, deviceUID: String? = nil) -> [String: Any]? {
-        if let deviceUID, !deviceUID.isEmpty {
-            let perDeviceURL = deviceStateFileURL(deviceUID: deviceUID, pluginID: pluginID)
-            if let plist = readPlist(at: perDeviceURL) {
-                return plist
-            }
-
-            let migratedKey = perDeviceMigratedKeyPrefix + pluginID
-            if !defaults.bool(forKey: migratedKey) {
-                if let legacy = loadLegacyGlobalState(forPluginID: pluginID) {
-                    saveState(legacy, forPluginID: pluginID, deviceUID: deviceUID)
-                    return legacy
-                }
-                defaults.set(true, forKey: migratedKey)
-            }
-            return nil
-        }
-
-        return loadLegacyGlobalState(forPluginID: pluginID)
-    }
-
-    private func loadLegacyGlobalState(forPluginID pluginID: String) -> [String: Any]? {
-        let fileURL = legacyStateFileURL(forPluginID: pluginID)
-        if let plist = readPlist(at: fileURL) {
-            return plist
-        }
-
-        // One-time seamless migration from legacy UserDefaults storage.
-        let legacyKey = legacyStateKeyPrefix + pluginID
-        guard let legacyData = defaults.data(forKey: legacyKey),
-              let plist = try? PropertyListSerialization.propertyList(from: legacyData, options: [], format: nil) as? [String: Any]
-        else {
-            return nil
-        }
-
-        if writeStateData(legacyData, to: fileURL) {
-            defaults.removeObject(forKey: legacyKey)
-        }
-        return plist
-    }
-
-    private func readPlist(at url: URL) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: url),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
-        else {
-            return nil
-        }
-        return plist
+        readState(forPluginID: pluginID, deviceUID: deviceUID).storedValue
     }
 
     @discardableResult
+    func saveState(_ fullState: [String: Any], forPluginID pluginID: String, deviceUID: String? = nil) -> Bool {
+        let url = stateURL(pluginID: pluginID, deviceUID: deviceUID)
+        guard !needsReload.contains(url),
+              PropertyListSerialization.propertyList(fullState, isValidFor: .binary),
+              let data = try? PropertyListSerialization.data(fromPropertyList: fullState, format: .binary, options: 0)
+        else { return false }
+
+        // Also protect originals on a direct save with no preceding host read.
+        let existing = inspect(url, pluginID: pluginID, deviceUID: deviceUID)
+        switch existing {
+        case .value, .missing: break
+        case .invalid, .failed, .unresolved: return false
+        }
+        guard writeStateData(data, to: url) else { return false }
+
+        if let deviceUID, !deviceUID.isEmpty {
+            // Updating a proven device copy must not resolve a separate
+            // global original. Retry a failed marker write on the next save.
+            let key = perDeviceMigratedKeyPrefix + pluginID
+            if !defaults.bool(forKey: key), case .missing = globalState(pluginID) {
+                defaults.set(true, forKey: key)
+                return defaults.bool(forKey: key)
+            }
+        } else {
+            // A device write or an unrelated global save isn't a backup of
+            // the defaults blob. Retire only the exact, verified global copy.
+            let key = legacyStateKeyPrefix + pluginID
+            if defaults.data(forKey: key) == data {
+                defaults.removeObject(forKey: key)
+                return defaults.object(forKey: key) == nil
+            }
+        }
+        return true
+    }
+
+    private func inspect(_ url: URL, pluginID: String, deviceUID: String?) -> StoreRead<[String: Any]> {
+        guard let deviceUID, !deviceUID.isEmpty else { return globalState(pluginID) }
+        let device = readPlist(at: url)
+        guard case .missing = device else { return device }
+        if let raw = defaults.object(forKey: perDeviceMigratedKeyPrefix + pluginID) {
+            guard let migrated = raw as? Bool else { return .invalid }
+            if migrated { return .missing }
+        }
+        // Neither legacy representation records its owner. A failed first
+        // attempt followed by reopening on a different device looks identical.
+        return globalState(pluginID).flatMap { _ in .unresolved }
+    }
+
+    private func globalState(_ pluginID: String) -> StoreRead<[String: Any]> {
+        let file = readPlist(at: legacyStateFileURL(forPluginID: pluginID))
+        guard case .missing = file else { return file }
+        return defaults.readData(forKey: legacyStateKeyPrefix + pluginID).flatMap(decodePlist)
+    }
+
+    private func decodePlist(_ data: Data) -> StoreRead<[String: Any]> {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return .invalid }
+        return .value(plist)
+    }
+
+    private func readPlist(at url: URL) -> StoreRead<[String: Any]> {
+        // Only ENOENT is absence. Reject links and wrong node types in the
+        // store, including a regular file blocking a device directory.
+        var path = stateDirectoryURL
+        let components = url.pathComponents.dropFirst(path.pathComponents.count)
+        var info = stat()
+        for component in components {
+            guard lstat(path.path, &info) == 0 else { return errno == ENOENT ? .missing : .failed }
+            guard (info.st_mode & S_IFMT) == S_IFDIR else { return .failed }
+            path.appendPathComponent(component, isDirectory: false)
+        }
+        guard lstat(url.path, &info) == 0 else { return errno == ENOENT ? .missing : .failed }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { return .failed }
+        guard let data = try? Data(contentsOf: url) else { return .failed }
+        return decodePlist(data)
+    }
+
     private func writeStateData(_ data: Data, to url: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(
@@ -128,10 +148,15 @@ final class AUStateStore {
                 withIntermediateDirectories: true
             )
             try data.write(to: url, options: .atomic)
-            return true
+            return try Data(contentsOf: url) == data
         } catch {
             return false
         }
+    }
+
+    private func stateURL(pluginID: String, deviceUID: String?) -> URL {
+        guard let deviceUID, !deviceUID.isEmpty else { return legacyStateFileURL(forPluginID: pluginID) }
+        return deviceStateFileURL(deviceUID: deviceUID, pluginID: pluginID)
     }
 
     private func legacyStateFileURL(forPluginID pluginID: String) -> URL {
