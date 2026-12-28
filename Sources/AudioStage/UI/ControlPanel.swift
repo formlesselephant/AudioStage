@@ -5,6 +5,8 @@ import AppKit
 @MainActor
 final class ControlPanel: NSPanel, NSWindowDelegate {
     static let width: CGFloat = 320
+    /// Long names may widen it this far.
+    static let maxWidth: CGFloat = 440
 
     var onClose: () -> Void = {}
     /// The status item toggles the panel itself, so a click there must not close it first.
@@ -40,7 +42,8 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
             content.leadingAnchor.constraint(equalTo: background.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: background.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: background.bottomAnchor),
-            content.widthAnchor.constraint(equalToConstant: Self.width)
+            content.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.width),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth)
         ])
         contentView = background
         NotificationCenter.default.addObserver(self, selector: #selector(applicationLeft),
@@ -87,13 +90,16 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
 
     @objc private func applicationLeft() { dismiss() }
 
-    /// Rows come and go, so keep the top edge where it is.
+    /// Rows come and go and names change length, so keep the top left corner where it is.
     func fit() {
         guard let contentView else { return }
         contentView.layoutSubtreeIfNeeded()
-        let size = NSSize(width: Self.width, height: contentView.fittingSize.height)
-        guard abs(size.height - frame.height) > 0.5 else { return }
-        setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        let fitting = contentView.fittingSize
+        let size = NSSize(width: ceil(fitting.width), height: fitting.height)
+        guard abs(size.height - frame.height) > 0.5 || abs(size.width - frame.width) > 0.5 else { return }
+        var x = frame.minX
+        if isVisible, let visible = screen?.visibleFrame { x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8)) }
+        setFrame(NSRect(x: x, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
         invalidateShadow()
     }
 
@@ -128,7 +134,7 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
     private func place(below anchor: NSRect, on screen: NSScreen?) {
         fit()
         let visible = (screen ?? .main)?.visibleFrame ?? anchor
-        let x = min(max(anchor.minX, visible.minX + 8), visible.maxX - Self.width - 8)
+        let x = min(max(anchor.minX, visible.minX + 8), visible.maxX - frame.width - 8)
         setFrameTopLeftPoint(NSPoint(x: x, y: min(anchor.minY, visible.maxY) - 6))
     }
 }

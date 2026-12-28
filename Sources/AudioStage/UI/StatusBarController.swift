@@ -289,14 +289,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var sourceButton = pullDown(sourceMenu)
     private lazy var presetButton = pullDown(presetMenu)
     private lazy var stageButton = pullDown(stageMenu)
-    /// The title part opens the plugin window, the arrow chooses.
-    private lazy var pluginButton = NSComboButton(title: "None", menu: pluginMenu, target: self,
-                                                  action: #selector(handleOpenPluginWindow))
+    private lazy var pluginButton = pullDown(pluginMenu)
+    private let pluginWindowButton = NSButton()
     private let matchButton = NSButton(title: "Match", target: nil, action: nil)
     private lazy var outputGain = GainSlider(range: PreferencesStore.outputGainRange, label: "Output Gain", accessory: matchButton)
     private let atmosGain = GainSlider(range: PreferencesStore.atmosGainRange, label: "Atmos Gain")
     private let monitorButton = NSButton(title: "Monitor", target: nil, action: nil)
     private var problems: NSStackView?
+    /// Above the window keeping its size, below the panel's own limits.
+    private static let widens = NSLayoutConstraint.Priority(600)
     private lazy var panel = ControlPanel(content: buildPanel())
 
     var isOpen: Bool { panel.isVisible }
@@ -381,33 +382,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         setTitle(Self.stageTitle(newModel), on: stageButton)
 
         rebuildPluginSubmenu(pluginNames: newModel.availablePluginNames, selectedName: newModel.selectedPluginName)
-        let plugin = newModel.selectedPluginName ?? "None"
-        pluginButton.title = Self.fitted(plugin, width: 160)
-        pluginButton.toolTip = newModel.canOpenPluginWindow ? "Open \(newModel.selectedPluginName ?? "Plugin")" : "Choose a Plugin"
-        pluginButton.setAccessibilityLabel("Plugin, \(plugin)")
+        setTitle(newModel.selectedPluginName ?? "None", on: pluginButton)
+        pluginWindowButton.isHidden = !newModel.canOpenPluginWindow
 
         outputGain.show(newModel.outputGainDB)
         atmosGain.show(newModel.atmosGainDB)
         atmosGain.isHidden = newModel.sourceMode != .atmos714
         matchButton.title = newModel.isMatchingDryLevel ? "Matching…" : "Match"
         matchButton.isEnabled = newModel.canMatchDryLevel && !newModel.isMatchingDryLevel
-        for control in [stageButton, pluginButton] as [NSControl] { control.isEnabled = newModel.canEditSound }
+        for control in [stageButton, pluginButton, pluginWindowButton] as [NSControl] { control.isEnabled = newModel.canEditSound }
         outputGain.isEnabled = newModel.canEditSound
         atmosGain.isEnabled = newModel.canEditSound
 
         monitorButton.state = newModel.isSignalMonitorVisible ? .on : .off
         monitorButton.setAccessibilityValue(newModel.isSignalMonitorVisible ? "Open" : "Closed")
         if panel.isVisible { panel.fit() }
-    }
-
-    /// A combo button cuts a long title off against its edge, so shorten it beforehand.
-    private static func fitted(_ text: String, width: CGFloat) -> String {
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]
-        var cut = text
-        while (cut as NSString).size(withAttributes: attributes).width > width, cut.count > 1 {
-            cut = String(cut.dropLast(cut.hasSuffix("…") ? 2 : 1)) + "…"
-        }
-        return cut
     }
 
     static func sourceTitle(_ model: MenuBarViewModel) -> String {
@@ -536,8 +525,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         processingSwitch.target = self
         processingSwitch.action = #selector(handleToggleBypass)
         processingSwitch.setAccessibilityLabel("AudioStage processing")
-        pluginMenu.autoenablesItems = false
-        pluginMenu.delegate = self
+        wire(pluginWindowButton, #selector(handleOpenPluginWindow))
+        pluginWindowButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        pluginWindowButton.imagePosition = .imageOnly
+        pluginWindowButton.bezelStyle = .accessoryBarAction
+        pluginWindowButton.controlSize = .small
+        pluginWindowButton.showsBorderOnlyWhileMouseInside = true
+        pluginWindowButton.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        pluginWindowButton.toolTip = "Open Plugin Window (⌘E)"
+        pluginWindowButton.setAccessibilityLabel("Open Plugin Window")
         outputGain.onChange = { [weak self] in self?.actions.onOutputGain($0, $1) }
         atmosGain.onChange = { [weak self] in self?.actions.onAtmosGain($0, $1) }
 
@@ -559,19 +555,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return line
         }
 
-        // A long value is cut short, it never widens the panel.
-        let choices: [NSControl] = [sourceButton, presetButton, stageButton, pluginButton]
+        // A long value widens the panel up to its limit and is cut short only beyond that.
+        let choices = [sourceButton, presetButton, stageButton, pluginButton]
         for control in choices {
             control.setContentHuggingPriority(.init(1), for: .horizontal)
-            control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            control.setContentCompressionResistancePriority(Self.widens, for: .horizontal)
         }
-        let rows = NSGridView(views: zip([sourceMenu, presetMenu, stageMenu, pluginMenu], choices)
-            .map { [NSTextField(labelWithString: $0.title), $1] })
-        rows.yPlacement = .center // A combo button reports no baseline.
+        var labels: [NSView] = [sourceMenu, presetMenu, stageMenu, pluginMenu].map { NSTextField(labelWithString: $0.title) }
+        let pluginLabel = NSStackView(views: [labels[3], pluginWindowButton])
+        pluginLabel.spacing = 4
+        labels[3] = pluginLabel
+        let rows = NSGridView(views: zip(labels, choices).map { [$0, $1] })
+        rows.yPlacement = .center
         rows.rowSpacing = 8
         rows.columnSpacing = 10
         rows.column(at: 1).xPlacement = .fill
-        pluginButton.alignment = .left
 
         let footer = NSStackView()
         footer.setViews([monitorButton], in: .leading)
@@ -1103,10 +1101,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleOpenPluginWindow() {
-        guard viewModel.canOpenPluginWindow else {
-            pluginMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: pluginButton.bounds.maxY + 4), in: pluginButton)
-            return
-        }
+        guard viewModel.canOpenPluginWindow else { return }
         openBesidePanel(actions.onOpenPluginWindow)
     }
 
