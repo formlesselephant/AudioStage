@@ -105,7 +105,7 @@ open /Applications/AudioStage.app
 - **日常立体声（音乐 / 浏览器 / 全系统）**：点击 `Source ▸ All System Audio`（推荐同时勾选 `Exclude Calls`，通话/会议自动放行）。
 - **原生多声道（Apple Music / Infuse / IINA）**：
   1. 点击 `Source ▸ Atmos 7.1.4`（AudioStage 会自动配置 `BlackHole 16ch` 的 16 声道 7.1.4 布局，无需打开“音频 MIDI 设置”）。
-  2. 在 **Apple Music** 中打开 `音乐 ▸ 设置 ▸ 播放`，将 **杜比全景声** 设为 **始终打开**（或 **自动**）。
+  2. 在 **Apple Music** 中打开 `音乐 ▸ 设置 ▸ 播放`，将 **杜比全景声** 设为 **自动**。设为“始终打开”时，Music 可能先把 Atmos 混成双声道再输出。
   3. 照常使用键盘音量键调节音量，混播普通立体声曲目时会自动无感切回 Stereo 引擎。
 
 ## 2.5 导入 9 套正式 BRIR 预设与快速选型
@@ -284,7 +284,7 @@ open /Applications/AudioStage.app
 ### 4. 常见问题与排障（FAQ）
 - **切到 `Atmos 7.1.4` 后没有声音或仍是立体声？**
   1. 确认已安装 `BlackHole 16ch` 且安装后**重启过 Mac**。
-  2. 确认 Apple Music `设置 ▸ 播放 ▸ 杜比全景声` 设为**始终打开**，并重新点击播放一首带 Atmos 标志的曲目。
+  2. 确认 Apple Music `设置 ▸ 播放 ▸ 杜比全景声` 设为**自动**，重启 Music 后播放一首带 Atmos 标志的曲目。监视器只有 L/R 亮，说明 Music 已先混成双声道。
   3. 确认已在 `系统设置 ▸ 隐私与安全性 ▸ 录屏与系统音频录制` 中允许 AudioStage。
 - **Signal Monitor 频繁出现 `Limit · -3 dB` 以上或触发 `Auto Clip Guard` 回退？**
   说明前级（常见于 AU 插件正增益未配平 `Preamp`，或 `Output Gain` 推得过高）余量不足。将 AU 插件 `Preamp` 下调 `2 dB` 或将 `Output Gain` 重置为 `0.0 dB` 再运行 `Match Dry Level`。

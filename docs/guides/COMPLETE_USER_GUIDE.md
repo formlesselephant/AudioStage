@@ -102,7 +102,7 @@ For **native 12-channel Dolby Atmos 7.1.4** or **Layer 2 headphone calibration**
 - **Everyday Stereo**: Choose `Source ▸ All System Audio` (keep `Exclude Calls` enabled so conferencing apps stay unspatialized).
 - **Native Multichannel (`Atmos 7.1.4`)**:
   1. Select `Source ▸ Atmos 7.1.4` (AudioStage automatically configures `BlackHole 16ch` to 16-channel 7.1.4—no Audio MIDI Setup needed).
-  2. In **Apple Music**, set `Music ▸ Settings ▸ Playback ▸ Dolby Atmos` to **Always On** (or **Automatic**).
+  2. In **Apple Music**, set `Music ▸ Settings ▸ Playback ▸ Dolby Atmos` to **Automatic**. With **Always On**, Music can mix Atmos down to two channels before AudioStage receives it.
   3. Use your Mac keyboard volume keys normally; Stereo tracks in mixed playlists switch automatically.
 
 ## 2.5 Install & Choose Among the 9 Production BRIR Presets
@@ -268,7 +268,7 @@ Resizable (`348×216` to `820×460`) and pinnable; consumes **`0.0%` idle CPU** 
 ### 3. Troubleshooting FAQ
 - **No sound or Stereo-only in `Atmos 7.1.4` mode?**
   1. Confirm `BlackHole 16ch` is installed and you **rebooted your Mac** afterward.
-  2. Set Apple Music `Settings ▸ Playback ▸ Dolby Atmos` to **Always On**, then restart playback of an Atmos track.
+  2. Set Apple Music `Settings ▸ Playback ▸ Dolby Atmos` to **Automatic**, then restart Music and play an Atmos track. If only L and R light up in the monitor, Music is mixing down to two channels.
   3. Confirm **System Audio Recording** permission under `System Settings ▸ Privacy & Security ▸ Screen & System Audio Recording`.
 - **Seeing frequent `Limit · -3 dB` or `Auto Clip Guard` step-downs?**
   Your upstream gain (usually AU plugin `Preamp` or high positive `Output Gain`) lacks headroom. Reduce plugin `Preamp` by `2 dB` or reset `Output Gain` to `0.0 dB` and re-run `Match Dry Level`.

@@ -89,7 +89,7 @@ If you only use **Stereo Capture** without post-EQ, skip this step completely. O
 ./Scripts/install-deps.sh
 ```
 
-In **Apple Music**, open `Music ▸ Settings ▸ Playback` and set **Dolby Atmos** to **Always On** (or **Automatic**). AudioStage automatically configures `BlackHole 16ch` to 16-channel `Atmos 7.1.4`—no Audio MIDI Setup needed.
+In **Apple Music**, open `Music ▸ Settings ▸ Playback` and set **Dolby Atmos** to **Automatic**. With **Always On**, Music can mix Atmos down to two channels for headphones before AudioStage receives it. AudioStage automatically configures `BlackHole 16ch` to 16-channel `Atmos 7.1.4`—no Audio MIDI Setup needed.
 
 ### 3. Install the 9 Production BRIR Presets (Optional)
 
