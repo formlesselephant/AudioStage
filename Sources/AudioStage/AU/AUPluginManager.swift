@@ -231,6 +231,9 @@ final class AUPluginManager {
     }
 
     private var factoryDefaultState: [String: Any]?
+    /// Only for a themed unit, whose editor needs the AudioUnit. Releasing the node disposes
+    /// that unit, so it stays until the unload that follows a detach.
+    private var unitNode: AVAudioUnit?
     private var parameterObserverToken: AUParameterObserverToken?
     private var invalidationObserver: NSObjectProtocol?
     private var debouncedSaveTask: Task<Void, Never>?
@@ -258,6 +261,10 @@ final class AUPluginManager {
         ownership = AUStateOwnership(store: stateStore)
         refreshAvailablePlugins()
         installInvalidationObserver()
+    }
+
+    func node(for unit: AUAudioUnit) -> AVAudioUnit? {
+        unitNode?.auAudioUnit === unit ? unitNode : nil
     }
 
     func refreshAvailablePlugins() {
@@ -365,8 +372,13 @@ final class AUPluginManager {
         let revision = ownership.revision
 
         let instantiated: any AUHostUnit
+        var node: AVAudioUnit?
         if let factory {
             instantiated = try await factory(descriptor)
+        } else if EqualizerTheme.hosts(descriptor.componentDescription) {
+            let themed = try await AVAudioUnit.instantiate(with: descriptor.componentDescription, options: [])
+            node = themed
+            instantiated = themed.auAudioUnit
         } else {
             instantiated = try await AUAudioUnit.instantiate(with: descriptor.componentDescription, options: [])
         }
@@ -379,6 +391,7 @@ final class AUPluginManager {
         try configureFormatAndAllocate(instantiated, sampleRate: sampleRate, restorePluginID: descriptor.id)
 
         audioUnit = instantiated
+        unitNode = node
         selectedDescriptor = descriptor
         currentSampleRate = sampleRate
 
@@ -496,6 +509,7 @@ final class AUPluginManager {
             }
         }
         audioUnit = nil
+        unitNode = nil
         return true
     }
 

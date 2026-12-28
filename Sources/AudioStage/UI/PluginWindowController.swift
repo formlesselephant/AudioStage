@@ -3,6 +3,11 @@ import AudioToolbox
 import AVFAudio
 import CoreAudioKit
 
+/// The factory named by kAudioUnitProperty_CocoaUI. AUCocoaUIBase is not importable.
+@objc private protocol CocoaViewFactory {
+    @objc(uiViewForAudioUnit:withSize:) func view(for unit: AudioUnit, size: NSSize) -> NSView?
+}
+
 @MainActor
 private final class PluginHostWindow: NSWindow {
     var onCommandB: () -> Void = {}
@@ -51,6 +56,17 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     private var cachedContentSize: NSSize?
     private var refitTask: Task<Void, Never>?
 
+    /// Set for a unit whose colours follow the system.
+    var themedNode: (AUAudioUnit) -> AVAudioUnit? = { _ in nil }
+    var theme = EqualizerTheme()
+    private weak var themedUnit: AUAudioUnit?
+    /// The appearance the cached view was built for. Nil for every other plugin.
+    private var themedDark: Bool?
+    /// An editor on its way out may still write the settings file.
+    private weak var retiringView: NSView?
+    private var appearanceObservation: NSKeyValueObservation?
+    private static var nodeKey: UInt8 = 0
+
     private var preferredSizeObservation: NSKeyValueObservation?
     private var frameObservers: [NSObjectProtocol] = []
     private var isSyncingSize = false
@@ -64,6 +80,9 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     init(pin: WindowPin) {
         self.pin = pin
         super.init()
+        appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.appearanceChanged() }
+        }
     }
 
     var isVisible: Bool {
@@ -75,7 +94,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         let targetWindow = ensureWindow(title: title)
         targetWindow.title = title
 
-        if cachedUnitID == unitID, let cachedVC = cachedViewController {
+        if cachedUnitID == unitID, let cachedVC = cachedViewController, themedDark == nil || themedDark == isSystemDark {
             cachedVC.view.isHidden = false
             if targetWindow.contentViewController !== cachedVC {
                 targetWindow.contentViewController = cachedVC
@@ -85,10 +104,10 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             }
             installSizeObservers(for: cachedVC, window: targetWindow)
         } else {
+            discardView()
+            // The same plugin built again keeps its size.
+            if cachedUnitID != unitID { cachedContentSize = nil }
             cachedUnitID = unitID
-            clearSizeObservers()
-            cachedViewController = nil
-            cachedContentSize = nil
             attachViewController(for: audioUnit, to: targetWindow)
         }
 
@@ -113,9 +132,8 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             installSizeObservers(for: cachedVC, window: targetWindow)
             return
         }
+        discardView()
         cachedUnitID = unitID
-        clearSizeObservers()
-        cachedViewController = nil
         cachedContentSize = nil
         targetWindow.title = title
         attachViewController(for: audioUnit, to: targetWindow)
@@ -133,9 +151,8 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     func invalidateLoadedUnit() {
         viewRequestTask?.cancel()
         viewRequestTask = nil
-        clearSizeObservers()
         cachedViewController?.view.isHidden = true
-        cachedViewController = nil
+        discardView()
         cachedUnitID = nil
         cachedContentSize = nil
         window?.contentViewController = nil
@@ -217,6 +234,80 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
         window = newWindow
         return newWindow
+    }
+
+    /// Lets go of the cached view. A themed one also leaves the window, so that its editor is destroyed.
+    private func discardView(showing placeholder: NSView = NSView()) {
+        clearSizeObservers()
+        if themedDark != nil, let window {
+            cachedViewController?.view.isHidden = true
+            retiringView = cachedViewController?.view
+            window.makeFirstResponder(nil)
+            window.contentViewController = nil
+            window.contentView = placeholder
+        }
+        cachedViewController = nil
+        themedDark = nil
+    }
+
+    private var isSystemDark: Bool {
+        NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// A themed editor only reads its colours when it is created, so it is built again.
+    private func appearanceChanged() {
+        // A running request looks at the appearance again when it is done.
+        guard viewRequestTask == nil, let themedDark, themedDark != isSystemDark,
+              let window, let view = cachedViewController?.view else { return }
+        guard window.contentViewController === cachedViewController else {
+            discardView()
+            return
+        }
+        viewRequestTask = Task { @MainActor [weak self, weak window, weak view] in
+            while NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let self, !Task.isCancelled else { return }
+            self.viewRequestTask = nil
+            guard let window, let view, self.themedDark != self.isSystemDark,
+                  let unitID = self.cachedUnitID, let unit = self.themedUnit, ObjectIdentifier(unit) == unitID else { return }
+            let typing = (window.firstResponder as? NSView)?.isDescendant(of: view) == true
+            self.discardView(showing: Self.picture(of: view))
+            self.attachViewController(for: unit, to: window, focus: typing)
+        }
+    }
+
+    /// Stands in while the editor is built again.
+    private static func picture(of view: NSView) -> NSView {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return NSView() }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(bitmap)
+        let picture = NSImageView(image: image)
+        picture.imageAlignment = .alignTopLeft
+        picture.imageScaling = .scaleNone
+        return picture
+    }
+
+    private static func cocoaViewController(for unit: AudioUnit) -> NSViewController? {
+        var size: UInt32 = 0
+        guard AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, &size, nil) == noErr,
+              size >= MemoryLayout<AudioUnitCocoaViewInfo>.size else { return nil }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioUnitCocoaViewInfo>.alignment)
+        defer { raw.deallocate() }
+        guard AudioUnitGetProperty(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, raw, &size) == noErr else { return nil }
+        let info = raw.load(as: AudioUnitCocoaViewInfo.self)
+        let location = info.mCocoaAUViewBundleLocation.takeRetainedValue() as URL
+        let name = info.mCocoaAUViewClass.takeRetainedValue() as String
+        guard let bundle = Bundle(url: location), bundle.load(),
+              let type = bundle.classNamed(name) as? NSObject.Type else { return nil }
+        let factory = type.init()
+        guard factory.responds(to: #selector(CocoaViewFactory.view(for:size:))),
+              let view = unsafeBitCast(factory, to: (any CocoaViewFactory).self)
+                .view(for: unit, size: NSSize(width: 640, height: 420)) else { return nil }
+        let controller = NSViewController()
+        controller.view = view
+        // Assigning it to the window resizes the view, so note the editor's own size first.
+        controller.preferredContentSize = view.frame.size
+        return controller
     }
 
     private func clearSizeObservers() {
@@ -332,11 +423,30 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
                                                   width: contentSize.width, height: contentSize.height)
     }
 
-    private func attachViewController(for audioUnit: AUAudioUnit, to targetWindow: NSWindow) {
+    private func attachViewController(for audioUnit: AUAudioUnit, to targetWindow: NSWindow, focus: Bool = false) {
         viewRequestTask?.cancel()
         let expectedID = ObjectIdentifier(audioUnit)
+        themedUnit = themedNode(audioUnit) == nil ? nil : audioUnit
         viewRequestTask = Task { @MainActor [weak self, weak targetWindow] in
-            let customVC = await audioUnit.requestViewController()
+            let node = self?.themedNode(audioUnit)
+            var dark: Bool?
+            var customVC: NSViewController?
+            if let node {
+                for _ in 0..<50 where self?.retiringView != nil { try? await Task.sleep(for: .milliseconds(20)) }
+                guard let self, !Task.isCancelled, self.cachedUnitID == expectedID else { return }
+                dark = self.isSystemDark
+                let stale = self.retiringView
+                if let stale, objc_getAssociatedObject(stale, &Self.nodeKey) as? AVAudioUnit === node {
+                    // Still held somewhere: show it again, in its old colours.
+                    customVC = NSViewController()
+                    customVC?.view = stale
+                } else {
+                    // Not while another editor is still alive and may write the file.
+                    if stale == nil { self.theme.apply(dark: self.isSystemDark) }
+                    customVC = Self.cocoaViewController(for: node.audioUnit)
+                }
+            }
+            if customVC == nil { customVC = await audioUnit.requestViewController() }
             guard let self, let targetWindow, !Task.isCancelled, self.cachedUnitID == expectedID else {
                 return
             }
@@ -351,11 +461,20 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             }
 
             resolvedVC.view.isHidden = false
+            // The view needs the node's AudioUnit for as long as it exists.
+            if let node { objc_setAssociatedObject(resolvedVC.view, &Self.nodeKey, node, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
             self.cachedViewController = resolvedVC
+            self.themedDark = dark
+            let frame = targetWindow.frame
+            self.isSyncingSize = true
             targetWindow.contentViewController = resolvedVC
 
             var targetSize = resolvedVC.preferredContentSize
-            if targetSize.width < 100 || targetSize.height < 100 {
+            // Set only for a themed editor built again: the new view has the window's size, not the plugin's.
+            let kept = self.cachedContentSize
+            if let kept {
+                targetSize = kept
+            } else if targetSize.width < 100 || targetSize.height < 100 {
                 let fitting = resolvedVC.view.fittingSize
                 if fitting.width >= 100 && fitting.height >= 100 {
                     targetSize = fitting
@@ -365,13 +484,22 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
                     targetSize = NSSize(width: 640, height: 420)
                 }
             }
-            self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: targetSize)
+            if kept != nil {
+                // Keep the window, also one stopped at a screen edge.
+                targetWindow.setFrame(frame, display: false)
+                self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: targetSize, dragging: true)
+            } else {
+                self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: targetSize)
+            }
+            if focus { targetWindow.makeFirstResponder(resolvedVC.view) }
             // The plugin's real size is only known now.
             if self.isAtDefaultPosition {
                 self.isAtDefaultPosition = false
                 targetWindow.moveClearOfControlPanel()
             }
             self.installSizeObservers(for: resolvedVC, window: targetWindow)
+            self.viewRequestTask = nil
+            self.appearanceChanged()
         }
     }
 }

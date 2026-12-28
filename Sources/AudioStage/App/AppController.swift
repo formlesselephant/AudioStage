@@ -249,6 +249,9 @@ final class AppController: AURequestHost {
         pluginWindowController.onShortcutToggleSignalMonitor = { [weak self] in
             self?.toggleSignalMonitor()
         }
+        pluginWindowController.themedNode = { [weak self] in
+            self?.pluginManager.node(for: $0)
+        }
 
         signalMonitorController.stateProvider = { [weak self] in
             self?.buildSignalMonitorState() ?? SignalMonitorState()
