@@ -69,6 +69,8 @@ enum AudioSourceMode: String, Sendable, Equatable {
     case atmos714
 }
 
+/// The steps that versions before 3.10 can store. The slider value is kept next to the
+/// closest step, so an older version still opens the profile.
 enum AtmosGainPreset: String, Sendable, CaseIterable {
     case minus6
     case minus4
@@ -76,28 +78,6 @@ enum AtmosGainPreset: String, Sendable, CaseIterable {
     case zero
     case plus2
     case plus4
-
-    var rawIndex: Int {
-        switch self {
-        case .minus6: return 0
-        case .minus4: return 1
-        case .minus2: return 2
-        case .zero: return 3
-        case .plus2: return 4
-        case .plus4: return 5
-        }
-    }
-
-    init(rawIndex: Int) {
-        switch rawIndex {
-        case 0: self = .minus6
-        case 1: self = .minus4
-        case 2: self = .minus2
-        case 4: self = .plus2
-        case 5: self = .plus4
-        default: self = .zero
-        }
-    }
 
     var decibels: Float {
         switch self {
@@ -110,20 +90,15 @@ enum AtmosGainPreset: String, Sendable, CaseIterable {
         }
     }
 
-    var linearGain: Float {
-        if self == .zero { return 1.0 }
-        return powf(10.0, decibels / 20.0)
+    init(closestTo db: Float) {
+        self = Self.allCases.min { abs($0.decibels - db) < abs($1.decibels - db) } ?? .zero
     }
 
-    var menuTitle: String {
-        switch self {
-        case .minus6: return "-6 dB"
-        case .minus4: return "-4 dB"
-        case .minus2: return "-2 dB"
-        case .zero: return "0 dB"
-        case .plus2: return "+2 dB"
-        case .plus4: return "+4 dB"
-        }
+    /// The exact value counts only while it still belongs to this step. An older version
+    /// changes the step alone.
+    func resolved(_ exact: Float?) -> Float {
+        guard let exact, exact.isFinite, Self(closestTo: exact) == self else { return decibels }
+        return PreferencesStore.clampAtmosGainDB(exact)
     }
 }
 
@@ -139,6 +114,7 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
     var atmosBRIRRoomTailRaw: String
     var atmosGainRaw: String
     var outputGainDB: Float
+    var atmosGainExactDB: Float? = nil
 
     fileprivate var hasSupportedEnumValues: Bool {
         SpatialMode(rawValue: spatialModeRaw) != nil &&
@@ -159,8 +135,8 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
         BRIRRoomTail(rawValue: atmosBRIRRoomTailRaw) ?? .full
     }
 
-    var atmosGain: AtmosGainPreset {
-        AtmosGainPreset(rawValue: atmosGainRaw) ?? .zero
+    var atmosGainDB: Float {
+        (AtmosGainPreset(rawValue: atmosGainRaw) ?? .zero).resolved(atmosGainExactDB)
     }
 }
 
@@ -217,7 +193,7 @@ extension StoreValues {
 @MainActor
 final class PreferencesStore {
     static let outputGainRange: ClosedRange<Float> = -12.0...12.0
-    static let outputGainMenuPresets: [Float] = [6.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -6.0]
+    nonisolated static let atmosGainRange: ClosedRange<Float> = -6.0...10.0
     private let initializationCeiling: Float
     // Volatile only: a persisted UID cannot authorize a new physical attachment.
     private var protectedUID: String?
@@ -249,6 +225,7 @@ final class PreferencesStore {
     private let atmosBRIRRoomTailKey = "AudioStage.atmosBRIRRoomTail"
     private let brirAutoLevelKey = "AudioStage.brirAutoLevelEnabled"
     private let atmosGainKey = "AudioStage.atmosGainV2"
+    private let atmosGainExactKey = "AudioStage.atmosGainExactDB"
     private let outputGainDBKey = "AudioStage.outputGainDBV2"
     private let autoClipGuardKey = "AudioStage.autoClipGuardEnabled"
     private let deviceProfilesKey = "AudioStage.deviceProfilesV2"
@@ -568,17 +545,15 @@ final class PreferencesStore {
         }
     }
 
-    var atmosGain: AtmosGainPreset {
+    var atmosGainDB: Float {
         get {
-            if let raw = defaults.string(forKey: atmosGainKey),
-               let parsed = AtmosGainPreset(rawValue: raw)
-            {
-                return parsed
-            }
-            return .zero
+            let step = defaults.string(forKey: atmosGainKey).flatMap(AtmosGainPreset.init(rawValue:)) ?? .zero
+            return step.resolved(defaults.object(forKey: atmosGainExactKey) == nil ? nil : defaults.float(forKey: atmosGainExactKey))
         }
         set {
-            defaults.set(newValue.rawValue, forKey: atmosGainKey)
+            let clamped = Self.clampAtmosGainDB(newValue)
+            defaults.set(AtmosGainPreset(closestTo: clamped).rawValue, forKey: atmosGainKey)
+            defaults.set(clamped, forKey: atmosGainExactKey)
         }
     }
 
@@ -609,10 +584,13 @@ final class PreferencesStore {
         }
     }
 
-    static func clampOutputGainDB(_ db: Float) -> Float {
+    static func clampOutputGainDB(_ db: Float) -> Float { clamp(db, to: outputGainRange) }
+    nonisolated static func clampAtmosGainDB(_ db: Float) -> Float { clamp(db, to: atmosGainRange) }
+
+    private nonisolated static func clamp(_ db: Float, to range: ClosedRange<Float>) -> Float {
         guard db.isFinite else { return 0.0 }
         let rounded = (db * 10.0).rounded() / 10.0
-        let clamped = min(max(rounded, outputGainRange.lowerBound), outputGainRange.upperBound)
+        let clamped = min(max(rounded, range.lowerBound), range.upperBound)
         return abs(clamped) < 0.05 ? 0.0 : clamped
     }
 
@@ -717,8 +695,9 @@ final class PreferencesStore {
             atmosBRIRFilename: atmosBRIRFilename,
             musicBRIRRoomTailRaw: musicBRIRRoomTail.rawValue,
             atmosBRIRRoomTailRaw: atmosBRIRRoomTail.rawValue,
-            atmosGainRaw: atmosGain.rawValue,
-            outputGainDB: outputGainDB
+            atmosGainRaw: AtmosGainPreset(closestTo: atmosGainDB).rawValue,
+            outputGainDB: outputGainDB,
+            atmosGainExactDB: atmosGainDB
         )
     }
 
@@ -731,7 +710,7 @@ final class PreferencesStore {
         atmosBRIRFilename = profile.atmosBRIRFilename
         musicBRIRRoomTail = profile.musicBRIRRoomTail
         atmosBRIRRoomTail = profile.atmosBRIRRoomTail
-        atmosGain = profile.atmosGain
+        atmosGainDB = profile.atmosGainDB
         outputGainDB = profile.outputGainDB
     }
 

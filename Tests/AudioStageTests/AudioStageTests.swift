@@ -82,23 +82,23 @@ struct AudioStageTests {
     func deviceProfileAndOutputGainPersistence() throws {
         let store = PreferencesStore(values: MemoryTestValues())
         #expect(store.outputGainDB == 0.0)
-        #expect(store.atmosGain == .zero)
-        #expect(store.atmosGain.linearGain == 1.0)
+        #expect(store.atmosGainDB == 0)
         #expect(AtmosGainPreset.allCases.map(\.decibels) == [-6.0, -4.0, -2.0, 0.0, 2.0, 4.0])
         #expect(PreferencesStore.linearGain(fromDB: 0.0) == 1.0)
         #expect(PreferencesStore.clampOutputGainDB(25.0) == 12.0)
         #expect(PreferencesStore.clampOutputGainDB(-25.0) == -12.0)
+        #expect(PreferencesStore.clampAtmosGainDB(25) == 10 && PreferencesStore.clampAtmosGainDB(.nan) == 0)
 
         store.spatialMode = .surround6
         store.musicBRIRFilename = "Studio - Calypso.wav"
-        store.atmosGain = .minus2
+        store.atmosGainDB = 7.5
         store.outputGainDB = -1.5
         let profile = store.currentSettingsProfile(selectedPluginID: "aufx-eqmc-aiai")
         store.saveDeviceProfile(profile, for: "BuiltInHeadphoneUID")
 
         store.spatialMode = .off
         store.musicBRIRFilename = nil
-        store.atmosGain = .zero
+        store.atmosGainDB = 0
         store.outputGainDB = 0.0
 
         let loaded = try #require(store.deviceProfile(for: "BuiltInHeadphoneUID"))
@@ -106,7 +106,10 @@ struct AudioStageTests {
         store.applyDeviceProfileToActivePreferences(loaded)
         #expect(store.spatialMode == .surround6)
         #expect(store.musicBRIRFilename == "Studio - Calypso.wav")
-        #expect(store.atmosGain == .minus2)
+        #expect(store.atmosGainDB == 7.5)
+        #expect(loaded.atmosGainRaw == "plus4", "an older version must still open the profile")
+        store.applyDeviceProfileToActivePreferences({ var old = loaded; old.atmosGainRaw = "minus2"; return old }())
+        #expect(store.atmosGainDB == -2, "a step chosen in an older version wins over the leftover exact value")
         #expect(store.outputGainDB == -1.5)
     }
 

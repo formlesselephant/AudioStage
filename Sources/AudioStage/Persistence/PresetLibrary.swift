@@ -67,7 +67,7 @@ struct PresetLink: Codable, Equatable {
 final class PresetLibrary {
     enum Failure: LocalizedError {
         case emptyName, missing, unreadable, write
-        case pluginStateUnavailable
+        case pluginStateUnavailable, notAnArchive
 
         var errorDescription: String? {
             switch self {
@@ -76,6 +76,7 @@ final class PresetLibrary {
             case .unreadable: "The preset file could not be read."
             case .write: "The preset could not be saved."
             case .pluginStateUnavailable: "The plugin's current settings are not available yet. Open the plugin and try again."
+            case .notAnArchive: "This file was not exported from AudioStage."
             }
         }
     }
@@ -164,7 +165,51 @@ final class PresetLibrary {
 
     private func url(_ id: UUID) -> URL { directory.appending(path: "\(id.uuidString).plist") }
 
-    private func write(_ preset: HeadphonePreset) throws {
+    // MARK: - Moving to Another Mac
+
+    private static let archiveFormat = "AudioStage Headphone Presets"
+
+    /// The whole library in one file. Rooms are referred to by name, never copied.
+    func archive() throws -> Data {
+        let items = try presets.map(Self.item)
+        let archive: [String: Any] = ["format": Self.archiveFormat, "version": 1, "presets": items]
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: archive, format: .binary, options: 0)
+        else { throw Failure.write }
+        return data
+    }
+
+    /// Adds without replacing anything. A preset that is already here unchanged is left alone.
+    func restore(_ data: Data) throws -> (added: [HeadphonePreset], unreadable: Int) {
+        guard let archive = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              archive["format"] as? String == Self.archiveFormat, archive["version"] as? Int == 1,
+              let items = archive["presets"] as? [Any] else { throw Failure.notAnArchive }
+        var added: [HeadphonePreset] = [], unreadable = 0
+        do {
+            for item in items {
+                guard let item = item as? [String: Any], var preset = Self.parse(item) else { unreadable += 1; continue }
+                if presets.contains(where: { $0.revision == preset.revision }) { continue }
+                // A damaged file is hidden from the list but still holds its name on disk.
+                if FileManager.default.fileExists(atPath: url(preset.id).path) {
+                    preset = HeadphonePreset(id: UUID(), name: preset.name, revision: preset.revision,
+                                             settings: preset.settings, pluginState: preset.pluginState)
+                }
+                preset.name = try uniqueName(preset.name, excluding: nil)
+                try write(preset)
+                presets.append(preset)
+                added.append(preset)
+            }
+        } catch {
+            // All or nothing. Only files this call has just created are taken back.
+            for preset in added { try? FileManager.default.removeItem(at: url(preset.id)) }
+            let ids = Set(added.map(\.id))
+            presets.removeAll { ids.contains($0.id) }
+            throw error
+        }
+        sort()
+        return (added, unreadable)
+    }
+
+    private static func item(_ preset: HeadphonePreset) throws -> [String: Any] {
         let header = Header(id: preset.id, name: preset.name, revision: preset.revision, settings: preset.settings)
         guard let encoded = try? PropertyListEncoder().encode(header),
               var item = (try? PropertyListSerialization.propertyList(from: encoded, format: nil)) as? [String: Any]
@@ -173,6 +218,11 @@ final class PresetLibrary {
             guard PropertyListSerialization.propertyList(state, isValidFor: .binary) else { throw Failure.write }
             item["pluginState"] = state
         }
+        return item
+    }
+
+    private func write(_ preset: HeadphonePreset) throws {
+        let item = try Self.item(preset)
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: item, format: .binary, options: 0)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -182,12 +232,20 @@ final class PresetLibrary {
 
     private static func read(_ url: URL) -> HeadphonePreset? {
         guard let data = try? Data(contentsOf: url),
+              let item = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              let preset = parse(item), url.deletingPathExtension().lastPathComponent == preset.id.uuidString
+        else { return nil }
+        return preset
+    }
+
+    private static func parse(_ item: [String: Any]) -> HeadphonePreset? {
+        var plain = item
+        plain["pluginState"] = nil
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: plain, format: .binary, options: 0),
               let header = try? PropertyListDecoder().decode(Header.self, from: data), header.version == 1,
-              url.deletingPathExtension().lastPathComponent == header.id.uuidString,
               SpatialMode(rawValue: header.settings.spatialModeRaw) != nil,
               BRIRRoomTail(rawValue: header.settings.musicBRIRRoomTailRaw) != nil,
-              BRIRRoomTail(rawValue: header.settings.atmosBRIRRoomTailRaw) != nil,
-              let item = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+              BRIRRoomTail(rawValue: header.settings.atmosBRIRRoomTailRaw) != nil
         else { return nil }
         let state = item["pluginState"] as? [String: Any]
         // A plugin without its state would silently load flat. Treat it as damaged instead.

@@ -30,6 +30,34 @@ import Testing
         }
     }
 
+    @Test func anExportedLibraryIsAddedWithoutReplacingAnything() throws {
+        try IsolatedFixture.withDirectory { root in
+            let old = PresetLibrary(directory: root.appendingPathComponent("old"))
+            let tuned = try old.create(name: "Arya", settings: settings("P", room: "room.wav"), pluginState: ["eq": Data([1])])
+            _ = try old.create(name: "HD 800 S", settings: settings(nil), pluginState: nil)
+            let file = try old.archive()
+
+            let fresh = PresetLibrary(directory: root.appendingPathComponent("new"))
+            #expect(try fresh.restore(file).added.count == 2)
+            #expect(fresh.preset(tuned.id)?.pluginState?["eq"] as? Data == Data([1]))
+            #expect(fresh.preset(tuned.id)?.settings == tuned.settings)
+            #expect(try fresh.restore(file).added.isEmpty, "importing twice adds nothing")
+
+            _ = try fresh.update(tuned.id, settings: settings(nil), pluginState: nil)
+            #expect(try fresh.restore(file).added.map(\.name) == ["Arya 2"], "a changed preset is kept next to the imported one")
+            #expect(try fresh.restore(file).added.isEmpty, "the copy counts as already here")
+            #expect(PresetLibrary(directory: fresh.directory).presets.map(\.name) == ["Arya", "Arya 2", "HD 800 S"])
+
+            let damaged = PresetLibrary(directory: root.appendingPathComponent("damaged"))
+            try FileManager.default.createDirectory(at: damaged.directory, withIntermediateDirectories: true)
+            let kept = damaged.directory.appendingPathComponent("\(tuned.id.uuidString).plist")
+            try Data("damaged".utf8).write(to: kept)
+            #expect(try damaged.restore(file).added.count == 2)
+            #expect(try Data(contentsOf: kept) == Data("damaged".utf8), "a damaged file is never written over")
+            #expect(throws: PresetLibrary.Failure.self) { try fresh.restore(Data("other".utf8)) }
+        }
+    }
+
     @Test func damagedFilesAreHiddenButNeverTouched() throws {
         try IsolatedFixture.withDirectory { root in
             let bad = root.appendingPathComponent("\(UUID()).plist"), bytes = Data("damaged".utf8)

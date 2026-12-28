@@ -157,16 +157,21 @@ final class AppController: AURequestHost {
     let pipeline = AudioPipelineCoordinator()
     private let virtualReceiver = VirtualReceiverManager()
     private let brirLibrary = BRIRLibrary()
+    private lazy var pluginPin = WindowPin(isOn: preferences.isPluginWindowPinned)
+    private lazy var monitorPin = WindowPin(isOn: preferences.isSignalMonitorPinned)
     private lazy var pluginWindowController = PluginWindowController(
-        initialPinned: preferences.isPluginWindowPinned
+        pin: pluginPin
     )
     private lazy var signalMonitorController = SignalMonitorWindowController(
-        initialPinned: preferences.isSignalMonitorPinned
+        pin: monitorPin
     )
     private let streamObserver = AppleMusicStreamObserver()
     private let sampleRateController = SampleRateController()
 
     private var statusBarController: StatusBarController?
+    private var settingsController: SettingsWindowController?
+    /// The output a drag began on. A device that appears halfway must not inherit the gain.
+    private var gainDragUID: String?
     private var systemMonitor: AudioSystemMonitor?
     private var availableBRIRPresets: [BRIRPreset] = []
     var pluginLoadError: String?
@@ -233,7 +238,7 @@ final class AppController: AURequestHost {
         pluginWindowController.onDidHide = { [weak self] in
             self?.syncPluginLifecycleForCurrentState()
         }
-        pluginWindowController.onPinStateChanged = { [weak self] pinned in
+        pluginPin.onChange = { [weak self] pinned in
             self?.preferences.isPluginWindowPinned = pinned
         }
         pluginWindowController.onShortcutToggleBypass = { [weak self] in
@@ -250,7 +255,7 @@ final class AppController: AURequestHost {
             self?.pipeline.isTelemetryEnabled = visible
             self?.refreshUI()
         }
-        signalMonitorController.onPinStateChanged = { [weak self] pinned in
+        monitorPin.onChange = { [weak self] pinned in
             self?.preferences.isSignalMonitorPinned = pinned
         }
         signalMonitorController.onResetClipCount = { [weak self] in
@@ -263,7 +268,7 @@ final class AppController: AURequestHost {
             self?.openPluginWindow()
         }
 
-        pluginManager.onStateError = { [weak self] _ in self?.refreshUI(rebuildSubmenus: false) }
+        pluginManager.onStateError = { [weak self] _ in self?.refreshUI() }
         pluginManager.onEdited = { [weak self] uid in
             guard let self, var link = self.preferences.presetLink(for: uid) else { return }
             link.pluginEdited = true
@@ -299,9 +304,18 @@ final class AppController: AURequestHost {
             self?.handleDetectedTrackFormat(format)
         }
 
+        settingsController = SettingsWindowController(actions: .init(
+            onToggleDevice: { [weak self] in self?.toggleDeviceTakeover() },
+            onToggleAutoSampleRate: { [weak self] in self?.toggleAutoSampleRate() },
+            onToggleAutoStandby: { [weak self] in self?.toggleAutoStandby() },
+            onToggleAutoClipGuard: { [weak self] in self?.toggleAutoClipGuard() },
+            onSelectAtmosMode: { [weak self] in self?.selectAtmosMode($0) },
+            onToggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() },
+            onReconnect: { [weak self] in self?.handleManualReconnect() }
+        ))
         statusBarController = StatusBarController(
             actions: .init(
-                onMenuWillOpen: { [weak self] in
+                onWillOpen: { [weak self] in
                     self?.handleMenuWillOpen()
                 },
                 onResetClipCount: { [weak self] in
@@ -353,41 +367,29 @@ final class AppController: AURequestHost {
                     self?.toggleSelectedApp(bundleID)
                 },
                 onPlayOnOutput: { [weak self] shown in self?.playOnCurrentOutput(shown) },
-                onMenuDidClose: { [weak self] in self?.volumeNotice = nil },
+                onDidClose: { [weak self] in self?.volumeNotice = nil },
                 onSelectPreset: { [weak self] id in self?.selectPreset(id) },
                 onSavePreset: { [weak self] in self?.savePreset() },
                 onSavePresetAs: { [weak self] in self?.savePresetAs() },
                 onRenamePreset: { [weak self] in self?.renamePreset() },
                 onDeletePreset: { [weak self] in self?.deletePreset() },
+                onExportPresets: { [weak self] in self?.exportPresets() },
+                onImportPresets: { [weak self] in self?.importPresets() },
+                onOpenSettings: { [weak self] in self?.settingsController?.show(); self?.refreshUI() },
                 onToggleDeviceTakeover: { [weak self] in
                     self?.toggleDeviceTakeover()
                 },
-                onToggleAutoSampleRate: { [weak self] in
-                    self?.toggleAutoSampleRate()
+                onAtmosGain: { [weak self] db, finished in
+                    self?.moveAtmosGain(db, finished: finished)
                 },
-                onSelectAtmosMode: { [weak self] mode in
-                    self?.selectAtmosMode(mode)
-                },
-                onSelectAtmosGain: { [weak self] preset in
-                    self?.selectAtmosGain(preset)
-                },
-                onSelectOutputGainDB: { [weak self] db in
-                    self?.selectOutputGainDB(db)
+                onOutputGain: { [weak self] db, finished in
+                    self?.moveOutputGain(db, finished: finished)
                 },
                 onMatchDryLevel: { [weak self] in
                     self?.matchDryLevel()
                 },
-                onToggleAutoClipGuard: { [weak self] in
-                    self?.toggleAutoClipGuard()
-                },
                 onToggleSignalMonitor: { [weak self] in
                     self?.toggleSignalMonitor()
-                },
-                onToggleLaunchAtLogin: { [weak self] in
-                    self?.toggleLaunchAtLogin()
-                },
-                onToggleAutoStandby: { [weak self] in
-                    self?.toggleAutoStandby()
                 },
                 onOpenPluginWindow: { [weak self] in
                     self?.openPluginWindow()
@@ -481,7 +483,7 @@ final class AppController: AURequestHost {
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
-        pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
+        pipeline.setAtmosGainLinear(PreferencesStore.linearGain(fromDB: preferences.atmosGainDB))
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
         pipeline.isAutoClipGuardEnabled = preferences.isAutoClipGuardEnabled
 
@@ -632,9 +634,31 @@ final class AppController: AURequestHost {
         return pipeline.gainTarget(profileUID: uid, session: preferences.volumeSession, gainDB: preferences.outputGainDB)
     }
 
-    private func selectOutputGainDB(_ db: Float) {
-        guard editableProfileUID != nil else { return }
+    /// Heard while dragging, stored once at the end.
+    private func ownsGainDrag(finished: Bool) -> Bool {
+        let uid = editableProfileUID
+        let start = gainDragUID ?? uid
+        gainDragUID = finished ? nil : start
+        guard uid != nil, start == uid else {
+            if finished { refreshUI() }
+            return false
+        }
+        return true
+    }
+
+    private func moveOutputGain(_ db: Float, finished: Bool) {
+        guard ownsGainDrag(finished: finished) else { return }
+        guard finished else { pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: db)); return }
         commitOutputGainDB(db)
+    }
+
+    private func moveAtmosGain(_ db: Float, finished: Bool) {
+        guard ownsGainDrag(finished: finished) else { return }
+        pipeline.setAtmosGainLinear(PreferencesStore.linearGain(fromDB: db))
+        guard finished else { return }
+        preferences.atmosGainDB = db
+        persistCurrentDeviceProfile()
+        refreshUI()
     }
 
     private func commitOutputGainDB(_ db: Float) {
@@ -839,7 +863,7 @@ final class AppController: AURequestHost {
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
-        pipeline.setAtmosGainLinear(preferences.atmosGain.linearGain)
+        pipeline.setAtmosGainLinear(PreferencesStore.linearGain(fromDB: preferences.atmosGainDB))
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
     }
 
@@ -962,6 +986,34 @@ extension AppController {
         link.settingsEdited = true
         preferences.setPresetLink(link, for: uid)
         refreshUI()
+    }
+
+    private func exportPresets() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "AudioStage Presets"
+        panel.allowedContentTypes = [.propertyList]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try presets.archive().write(to: url, options: .atomic) }
+        catch { PresetPrompts.show(error, title: "Presets Not Exported") }
+    }
+
+    private func importPresets() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.propertyList]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let result = try presets.restore(Data(contentsOf: url))
+            let rooms = Set(availableBRIRPresets.map(\.filename))
+            let plugins = Set(pluginManager.availablePlugins.map(\.id))
+            let missing = result.added.flatMap { preset in
+                [preset.settings.musicBRIRFilename, preset.settings.atmosBRIRFilename].compactMap { $0 }.filter { !rooms.contains($0) }
+                    + (preset.settings.pluginID.map { plugins.contains($0) ? [] : ["the plugin for \(preset.name)"] } ?? [])
+            }
+            refreshUI()
+            PresetPrompts.imported(result.added.count, unreadable: result.unreadable, missing: Set(missing).sorted())
+        } catch { PresetPrompts.show(error, title: "Presets Not Imported") }
     }
 
     // MARK: - Lost Output
@@ -1425,14 +1477,6 @@ extension AppController {
         preferences.atmosMode = mode
         updateStreamObserverState()
         applyAtmosPolicy(allowSmoothReconnect: true)
-        refreshUI()
-    }
-
-    private func selectAtmosGain(_ preset: AtmosGainPreset) {
-        guard editableProfileUID != nil, preferences.atmosGain != preset else { return }
-        preferences.atmosGain = preset
-        pipeline.setAtmosGainLinear(preset.linearGain)
-        persistCurrentDeviceProfile()
         refreshUI()
     }
 
@@ -2645,8 +2689,8 @@ extension AppController {
                 summary = "Passthrough"
             case .waitingForAudio:
                 summary = "Waiting for Audio"
-            case .error(_, let msg):
-                summary = msg
+            case .error:
+                summary = "Audio did not start"
             default:
                 summary = "Idle"
             }
@@ -2694,7 +2738,7 @@ extension AppController {
     // MARK: - Menu Bar ViewModel
 
     private func refreshUI(rebuildSubmenus: Bool? = nil) {
-        let shouldRebuild = rebuildSubmenus ?? (statusBarController?.isMenuOpen ?? false)
+        let shouldRebuild = rebuildSubmenus ?? (statusBarController?.isOpen == true || settingsController?.isVisible == true)
 
         var model = MenuBarViewModel()
         let activeDevice = pipeline.currentOutputDevice ?? virtualReceiver.resolveRealPhysicalOutputDevice(
@@ -2735,19 +2779,21 @@ extension AppController {
             if let pluginLoadError {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-                model.statusSummary = "Plugin Error · \(pluginLoadError)"
+                model.statusDetail = pluginLoadError
+                model.statusSummary = Self.plainProblem(pluginLoadError, otherwise: "Plugin did not load · Reconnect or choose another")
             } else if pipeline.hasAUOutputFault && !pipeline.isBypassed {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-                model.statusSummary = "Plugin Output Muted · Reconnect"
+                model.statusSummary = "Plugin stopped working, so the sound is muted · Reconnect or use Bypass"
             } else if let brirLoadError {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-                model.statusSummary = "BRIR Error · \(brirLoadError)"
+                model.statusDetail = brirLoadError
+                model.statusSummary = "Room did not load · Choose another in Stage"
             } else if pipeline.isUsingAtmosFold && pipeline.isLiveMultichannelActive && !pipeline.isBypassed {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-                model.statusSummary = "Spatial Renderer Unavailable · Stereo Downmix"
+                model.statusSummary = "Room is not ready, playing plain stereo · Reconnect"
             } else if pipeline.isBypassed {
                 model.visualState = .bypassed
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
@@ -2772,10 +2818,12 @@ extension AppController {
                 model.outputDeviceSummary = "Output Unavailable"
             }
             if message.contains("AudioHardwareCreateProcessTap") {
-                model.statusSummary = "Audio Capture Permission Required"
+                model.statusSummary = "Audio capture is not allowed · Open Privacy Settings"
                 model.showPrivacySettingsAction = true
             } else {
-                model.statusSummary = message
+                model.statusDetail = message
+                model.statusSummary = message.hasPrefix("BRIR Error")
+                    ? "Room did not load · Choose another in Stage" : "Audio did not start · Reconnect"
             }
         }
 
@@ -2788,7 +2836,7 @@ extension AppController {
 
         if failedClock != nil && preferences.sourceMode == .atmos714 {
             model.visualState = .error
-            model.statusSummary = "Atmos Sample Rate Unavailable · Reconnect"
+            model.statusSummary = "Could not switch to 96 or 48 kHz for Atmos · Reconnect or change Source"
         }
 
         if shouldRebuild {
@@ -2819,6 +2867,7 @@ extension AppController {
                 processes: processes
             )
             model.isEnabledForDevice = isEnabledForDevice
+            model.activeDeviceName = activeDevice?.name
             model.presets = presets.presets.map { .init(id: $0.id, name: $0.name) }
             if let uid = editableProfileUID {
                 let link = preferences.presetLink(for: uid)
@@ -2827,7 +2876,7 @@ extension AppController {
             }
             model.isAutoSampleRateEnabled = preferences.isAutoSampleRateEnabled
             model.atmosMode = preferences.atmosMode
-            model.atmosGain = preferences.atmosGain
+            model.atmosGainDB = preferences.atmosGainDB
             model.outputGainDB = preferences.outputGainDB
             model.isAutoClipGuardEnabled = preferences.isAutoClipGuardEnabled
             model.isMatchingDryLevel = pipeline.matchWindow != nil
@@ -2852,13 +2901,20 @@ extension AppController {
                 model.statusSummary = "Muted · \(held.name) Disconnected"
             } else {
                 model.statusSummary = virtualReceiver.recoveryOutcome == .pending
-                    ? "Waiting for Output Change" : "Select a Physical Output · Reconnect"
+                    ? "Waiting for Output Change" : "Choose an output in macOS · Reconnect"
             }
             model.canToggleDeviceTakeover = false
         }
         model.canToggleBypass = canBypass
         model.canEditSound = editableProfileUID != nil && !hold.isActive
         statusBarController?.apply(model, rebuildSubmenus: shouldRebuild)
+        if shouldRebuild { settingsController?.apply(model) }
+    }
+
+    /// Texts written for the user already say what to do. System errors do not.
+    private static func plainProblem(_ text: String, otherwise fallback: String) -> String {
+        let isOurs = ["Reconnect", "Select it again", "Select again"].contains { text.contains($0) }
+        return isOurs ? text : fallback
     }
 
     private func activeStatusSummary() -> String {

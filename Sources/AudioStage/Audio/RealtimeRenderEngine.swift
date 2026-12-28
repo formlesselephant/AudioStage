@@ -97,7 +97,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let atmosTrackHintFlag = Atomic<Bool>(false)
     private let liveMultichannelFlag = Atomic<Bool>(false)
     /// Lock-free user-adjustable Atmos 7.1.4 Pre-EQ balance (-6..+4 dB, default 0 dB), smoothed over 25 ms.
-    private let atmosGainBits = Atomic<UInt32>(AtmosGainPreset.zero.linearGain.bitPattern)
+    private let atmosGainBits = Atomic<UInt32>(Float(1).bitPattern)
     /// Lock-free static Output Gain on Wet chain (`1.0` = `0.0 dB` bit-perfect bypass).
     private let outputGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
     /// Lock-free Auto Clip Guard enable flag (trims positive Output Gain toward 0 dB on sustained limiting).
@@ -336,7 +336,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var nearfieldProgress: Float = 0.0
     private var multichannelProgress: Float = 0.0
     private var multichannelHoldRemaining: Int = 0
-    private var currentAtmosGain: Float = AtmosGainPreset.zero.linearGain
+    private var currentAtmosGain: Float = 1
     private var atmosGainSmoothCoeff: Float = 0.00083
     private var currentOutputGain: Float = 1.0
     private var outputGainStart: Float = 1.0

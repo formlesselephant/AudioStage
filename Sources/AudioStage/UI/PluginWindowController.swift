@@ -38,8 +38,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStagePluginWindow")
 
     private var window: PluginHostWindow?
-    private var pinButton: NSButton?
-    private var isPinned: Bool
+    private let pin: WindowPin
     private var viewRequestTask: Task<Void, Never>?
 
     /// Cache the requested NSViewController per live AUAudioUnit instance.
@@ -56,12 +55,11 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
     var onWillHideOrResign: () -> Void = {}
     var onDidHide: () -> Void = {}
-    var onPinStateChanged: (Bool) -> Void = { _ in }
     var onShortcutToggleBypass: () -> Void = {}
     var onShortcutToggleSignalMonitor: () -> Void = {}
 
-    init(initialPinned: Bool = true) {
-        self.isPinned = initialPinned
+    init(pin: WindowPin) {
+        self.pin = pin
         super.init()
     }
 
@@ -169,18 +167,17 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
         // AUv2/JUCE plugins drive their own size (often with a locked aspect ratio) via their
         // internal corner resizer or UI scale menu and ignore external NSWindow border drags.
-        // Keeping the host window non-resizable while tracking the plugin's view frame prevents
-        // empty gray borders and matches Logic Pro's AU hosting behavior.
+        // The size is locked to the plugin's own, which prevents empty gray borders. The window is
+        // still marked resizable like Signal Monitor, whose drags do pause at other windows' edges.
         let newWindow = PluginHostWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         newWindow.title = title
         newWindow.isReleasedWhenClosed = false
         newWindow.delegate = self
-        newWindow.level = isPinned ? .floating : .normal
         newWindow.collectionBehavior = [.moveToActiveSpace]
         newWindow.onCommandB = { [weak self] in
             self?.onShortcutToggleBypass()
@@ -193,50 +190,14 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             newWindow.center()
         }
         newWindow.setFrameAutosaveName(Self.frameAutosaveName)
+        newWindow.standardWindowButton(.zoomButton)?.isEnabled = false
+        newWindow.contentMinSize = newWindow.contentLayoutRect.size
+        newWindow.contentMaxSize = newWindow.contentLayoutRect.size
 
-        installPinAccessory(on: newWindow)
+        pin.install(on: newWindow)
 
         window = newWindow
         return newWindow
-    }
-
-    private func installPinAccessory(on targetWindow: NSWindow) {
-        let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .right
-
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 32, height: 24))
-        let button = NSButton(frame: NSRect(x: 2, y: 1, width: 24, height: 22))
-        button.bezelStyle = .accessoryBarAction
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.target = self
-        button.action = #selector(togglePin)
-        container.addSubview(button)
-
-        accessory.view = container
-        targetWindow.addTitlebarAccessoryViewController(accessory)
-
-        pinButton = button
-        updatePinButtonAppearance()
-    }
-
-    @objc private func togglePin() {
-        isPinned.toggle()
-        window?.level = isPinned ? .floating : .normal
-        updatePinButtonAppearance()
-        onPinStateChanged(isPinned)
-    }
-
-    private func updatePinButtonAppearance() {
-        guard let button = pinButton else { return }
-        let symbolName = isPinned ? "pin.fill" : "pin"
-        let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Pin Window")?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = true
-        button.image = image
-        button.contentTintColor = isPinned ? .controlAccentColor : .secondaryLabelColor
-        button.toolTip = isPinned ? "Always on Top: On" : "Always on Top: Off"
     }
 
     private func clearSizeObservers() {
@@ -334,6 +295,8 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         }
 
         cachedContentSize = clamped
+        targetWindow.contentMinSize = clamped
+        targetWindow.contentMaxSize = clamped
         targetWindow.setFrame(newFrame, display: true, animate: false)
         if let vc = cachedViewController {
             vc.view.setFrameSize(clamped)

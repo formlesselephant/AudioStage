@@ -47,10 +47,26 @@ enum PresetPrompts {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    static func show(_ error: any Error) {
+    static func imported(_ count: Int, unreadable: Int, missing: [String]) {
+        let alert = NSAlert()
+        alert.messageText = switch count {
+        case 0: "No New Presets"
+        case 1: "Imported 1 Preset"
+        default: "Imported \(count) Presets"
+        }
+        var lines: [String] = []
+        if count == 0 && unreadable == 0 { lines.append("Everything in this file is already here.") }
+        if unreadable > 0 { lines.append("\(unreadable) could not be read.") }
+        if !missing.isEmpty { lines.append("Not on this Mac · \(missing.joined(separator: ", ")). Add them before using these presets.") }
+        alert.informativeText = lines.joined(separator: "\n")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    static func show(_ error: any Error, title: String = "Preset Not Saved") {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Preset Not Saved"
+        alert.messageText = title
         alert.informativeText = error.localizedDescription
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()

@@ -74,6 +74,9 @@ struct MenuBarViewModel {
     var visualState: MenuBarVisualState = .waitingForAudio
     var outputDeviceSummary: String = "Not Connected"
     var statusSummary: String = "Idle"
+    /// The technical text behind a problem, shown on hover.
+    var statusDetail: String? = nil
+    var activeDeviceName: String? = nil
     var clipCount: UInt64 = 0
     var isBypassed: Bool = false
     var spatialMode: SpatialMode = .off
@@ -98,7 +101,7 @@ struct MenuBarViewModel {
     var isEnabledForDevice: Bool = false
     var isAutoSampleRateEnabled: Bool = false
     var atmosMode: AtmosMode = .eqOnly
-    var atmosGain: AtmosGainPreset = .zero
+    var atmosGainDB: Float = 0.0
     var outputGainDB: Float = 0.0
     var isAutoClipGuardEnabled: Bool = true
     var isMatchingDryLevel: Bool = false
@@ -160,7 +163,10 @@ private final class MenuStatusHeaderView: NSView {
 
         subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
         subtitleLabel.textColor = .secondaryLabelColor
-        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.lineBreakMode = .byWordWrapping
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.cell?.truncatesLastVisibleLine = true
+        subtitleLabel.preferredMaxLayoutWidth = ControlPanel.width - 48
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(titleLabel)
@@ -170,22 +176,22 @@ private final class MenuStatusHeaderView: NSView {
 
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: clipBadgeButton.leadingAnchor, constant: -8),
 
             clipBadgeButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            clipBadgeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            clipBadgeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             clipBadgeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
             clipBadgeButton.heightAnchor.constraint(equalToConstant: 16),
 
-            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            dotView.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
+            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            dotView.topAnchor.constraint(equalTo: subtitleLabel.topAnchor, constant: 4),
             dotView.widthAnchor.constraint(equalToConstant: 7),
             dotView.heightAnchor.constraint(equalToConstant: 7),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             subtitleLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 6),
-            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
             subtitleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
         ])
     }
@@ -195,9 +201,11 @@ private final class MenuStatusHeaderView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(title: String, subtitle: String, dotColor: NSColor, hasClip: Bool) {
+    func update(title: String, subtitle: String, detail: String?, dotColor: NSColor, hasClip: Bool) {
         titleLabel.stringValue = title
+        titleLabel.toolTip = title
         subtitleLabel.stringValue = subtitle
+        subtitleLabel.toolTip = detail ?? subtitle
         dotView.layer?.backgroundColor = dotColor.cgColor
         clipBadgeButton.isHidden = !hasClip
     }
@@ -210,8 +218,10 @@ private final class MenuStatusHeaderView: NSView {
 
 @MainActor
 final class StatusBarController: NSObject, NSMenuDelegate {
+    static let labelWidth: CGFloat = 86, controlWidth: CGFloat = ControlPanel.width - labelWidth - 42
+
     struct Actions {
-        var onMenuWillOpen: () -> Void = {}
+        var onWillOpen: () -> Void = {}
         var onResetClipCount: () -> Void = {}
         var onToggleBypass: () -> Void = {}
         var onSelectSpatialMode: (SpatialMode) -> Void = { _ in }
@@ -229,22 +239,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onSelectAtmos714: () -> Void = {}
         var onToggleAppBundleID: (String) -> Void = { _ in }
         var onPlayOnOutput: (OutputDeviceInfo) -> Void = { _ in }
-        var onMenuDidClose: () -> Void = {}
+        var onDidClose: () -> Void = {}
         var onSelectPreset: (UUID) -> Void = { _ in }
         var onSavePreset: () -> Void = {}
         var onSavePresetAs: () -> Void = {}
         var onRenamePreset: () -> Void = {}
         var onDeletePreset: () -> Void = {}
+        var onExportPresets: () -> Void = {}
+        var onImportPresets: () -> Void = {}
+        var onOpenSettings: () -> Void = {}
         var onToggleDeviceTakeover: () -> Void = {}
-        var onToggleAutoSampleRate: () -> Void = {}
-        var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
-        var onSelectAtmosGain: (AtmosGainPreset) -> Void = { _ in }
-        var onSelectOutputGainDB: (Float) -> Void = { _ in }
+        var onAtmosGain: (_ db: Float, _ finished: Bool) -> Void = { _, _ in }
+        var onOutputGain: (_ db: Float, _ finished: Bool) -> Void = { _, _ in }
         var onMatchDryLevel: () -> Void = {}
-        var onToggleAutoClipGuard: () -> Void = {}
         var onToggleSignalMonitor: () -> Void = {}
-        var onToggleLaunchAtLogin: () -> Void = {}
-        var onToggleAutoStandby: () -> Void = {}
         var onOpenPluginWindow: () -> Void = {}
         var onSelectNonePlugin: () -> Void = {}
         var onSelectPluginIndex: (Int) -> Void = { _ in }
@@ -254,50 +262,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private let statusItem: NSStatusItem
-    private let menu = NSMenu()
     private var actions: Actions
     private var viewModel = MenuBarViewModel()
-    private var presentedOutputChoice: OutputDeviceInfo?
-    private(set) var isMenuOpen: Bool = false
+    /// Rebuilding a list under the pointer would move what the user is about to choose.
+    private var openMenus = 0
+    private var hasPendingRows = false
 
-    private let headerItem = NSMenuItem()
-    private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 268, height: 46))
+    private let headerView = MenuStatusHeaderView(frame: .zero)
+    private let playOnButton = NSButton(title: "", target: nil, action: nil)
+    private let enableButton = NSButton(title: "Enable on This Device", target: nil, action: nil)
+    private let privacyButton = NSButton(title: "Open Privacy Settings", target: nil, action: nil)
+    private let reconnectButton = NSButton(title: "Reconnect", target: nil, action: nil)
+    private let bypassSwitch = NSSwitch()
+    private let sourceMenu = NSMenu(title: "Source"), presetMenu = NSMenu(title: "Headphones")
+    private let stageMenu = NSMenu(title: "Stage"), pluginMenu = NSMenu(title: "Plugin")
+    private lazy var sourceButton = pullDown(sourceMenu)
+    private lazy var presetButton = pullDown(presetMenu)
+    private lazy var stageButton = pullDown(stageMenu)
+    private let pluginButton = NSComboButton()
+    private let outputGain = GainSlider(range: PreferencesStore.outputGainRange, label: "Output Gain")
+    private let atmosGain = GainSlider(range: PreferencesStore.atmosGainRange, label: "Atmos Gain")
+    private let matchButton = NSButton(title: "Match Bypass Loudness", target: nil, action: nil)
+    private let monitorButton = NSButton(title: "Signal Monitor", target: nil, action: nil)
+    private var atmosGainRow: NSGridRow?
+    private var problems: NSStackView?
+    private lazy var panel = ControlPanel(content: buildPanel())
 
-    private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
-    private let playOnItem = NSMenuItem(title: "", action: #selector(handlePlayOnOutput), keyEquivalent: "")
-    private let deviceTakeoverItem = NSMenuItem(title: "Enable on This Device", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
-    private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
-
-    private let presetParentItem = NSMenuItem(title: "Headphones", action: nil, keyEquivalent: "")
-    private let presetSubmenu = NSMenu(title: "Headphones")
-
-    private let sourceSubmenuParentItem = NSMenuItem(title: "Source", action: nil, keyEquivalent: "")
-    private let sourceSubmenu = NSMenu(title: "Source")
-
-    private let stageSubmenuParentItem = NSMenuItem(title: "Stage", action: nil, keyEquivalent: "")
-    private let stageSubmenu = NSMenu(title: "Stage")
-
-    private let openPluginItem = NSMenuItem(title: "Open Plugin", action: #selector(handleOpenPluginWindow), keyEquivalent: "e")
-    private let pluginSubmenuParentItem = NSMenuItem(title: "Plugin", action: nil, keyEquivalent: "")
-    private let pluginSubmenu = NSMenu(title: "Plugin")
-
-    private let settingsSubmenuParentItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
-    private let settingsSubmenu = NSMenu(title: "Settings")
-    private let signalMonitorItem = NSMenuItem(title: "Signal Monitor", action: #selector(handleToggleSignalMonitor), keyEquivalent: "m")
-    private let outputGainParentItem = NSMenuItem(title: "Output Gain · 0.0 dB", action: nil, keyEquivalent: "")
-    private let outputGainSubmenu = NSMenu(title: "Output Gain")
-    private let autoRateItem = NSMenuItem(title: "Auto Sample Rate", action: #selector(handleToggleAutoSampleRate), keyEquivalent: "")
-    private let autoStandbyItem = NSMenuItem(title: "Auto Standby", action: #selector(handleToggleAutoStandby), keyEquivalent: "")
-    private let stereoAtmosParentItem = NSMenuItem(title: "Atmos in Stereo Mode", action: nil, keyEquivalent: "")
-    private let stereoAtmosSubmenu = NSMenu(title: "Atmos in Stereo Mode")
-    private var stereoAtmosItems: [(AtmosMode, NSMenuItem)] = []
-    private let atmosGainParentItem = NSMenuItem(title: "Atmos Gain · 0 dB", action: nil, keyEquivalent: "")
-    private let atmosGainSubmenu = NSMenu(title: "Atmos Gain")
-    private var atmosGainItems: [(AtmosGainPreset, NSMenuItem)] = []
-    private let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(handleToggleLaunchAtLogin), keyEquivalent: "")
-    private let reconnectItem = NSMenuItem(title: "Reconnect", action: #selector(handleReconnect), keyEquivalent: "r")
-
-    private let quitItem = NSMenuItem(title: "Quit AudioStage", action: #selector(handleQuit), keyEquivalent: "q")
+    var isOpen: Bool { panel.isVisible }
 
     init(actions: Actions) {
         self.actions = actions
@@ -307,7 +298,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             self?.actions.onResetClipCount()
         }
         configureStatusButton()
-        configureMenu()
+        panel.onClose = { [weak self] in self?.panelDidClose() }
+        panel.onCommandKey = { [weak self] key in
+            guard let self else { return false }
+            switch key {
+            case "b" where self.viewModel.canToggleBypass: self.actions.onToggleBypass()
+            case "e" where self.viewModel.canOpenPluginWindow && self.viewModel.canEditSound: self.handleOpenPluginWindow()
+            case "r" where self.canReconnect: self.actions.onReconnect()
+            default: return false
+            }
+            return true
+        }
+        panel.ignoresClick = { [weak self] in self?.anchor?.insetBy(dx: 0, dy: -1).contains($0) == true }
         apply(viewModel, rebuildSubmenus: true)
     }
 
@@ -323,30 +325,28 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.image?.accessibilityDescription = newModel.visualState.accessibilityDescription
         }
 
-        // The output can change while the menu is open.
-        updatePlayOnItem()
-        // Skip menu header/submenu rebuilds while menu is closed to eliminate idle main-thread work.
+        // Nothing below is visible while the panel is closed.
         guard rebuildSubmenus else { return }
+        guard openMenus == 0 else { hasPendingRows = true; return }
+        hasPendingRows = false
 
         headerView.update(
             title: newModel.outputDeviceSummary,
             subtitle: newModel.statusSummary,
+            detail: newModel.statusDetail,
             dotColor: newModel.visualState.dotColor,
             hasClip: newModel.clipCount > 0
         )
 
-        privacySettingsItem.isHidden = !newModel.showPrivacySettingsAction
+        playOnButton.title = newModel.outputChoice.map { "Play on \($0.name)" } ?? ""
+        playOnButton.isHidden = newModel.outputChoice == nil
+        enableButton.isHidden = newModel.isEnabledForDevice || !newModel.canToggleDeviceTakeover
+        privacyButton.isHidden = !newModel.showPrivacySettingsAction
+        reconnectButton.isHidden = newModel.visualState != .error || !canReconnect || newModel.showPrivacySettingsAction
 
-        deviceTakeoverItem.isEnabled = newModel.canToggleDeviceTakeover
-        deviceTakeoverItem.state = newModel.isEnabledForDevice ? .on : .off
-
-        bypassItem.isEnabled = newModel.canToggleBypass
-        bypassItem.state = (newModel.canToggleBypass && newModel.isBypassed) ? .on : .off
-
-        rebuildPresetSubmenu(newModel)
-        for item in [presetParentItem, stageSubmenuParentItem, pluginSubmenuParentItem, outputGainParentItem] {
-            item.isEnabled = newModel.canEditSound
-        }
+        problems?.isHidden = problems?.arrangedSubviews.allSatisfy(\.isHidden) ?? true
+        bypassSwitch.isEnabled = newModel.canToggleBypass
+        bypassSwitch.state = (newModel.canToggleBypass && newModel.isBypassed) ? .on : .off
 
         rebuildSourceSubmenu(
             sourceMode: newModel.sourceMode,
@@ -354,56 +354,72 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             isAtmos714Available: newModel.isAtmos714Available,
             apps: newModel.selectableApps
         )
-
+        rebuildPresetSubmenu(newModel)
         rebuildStageSubmenu(model: newModel)
+        setTitle(Self.sourceTitle(newModel), on: sourceButton)
+        setTitle(Self.presetTitle(newModel), on: presetButton)
+        setTitle(Self.stageTitle(newModel), on: stageButton)
 
-        if let pluginName = newModel.selectedPluginName, !pluginName.isEmpty {
-            openPluginItem.title = "Open \(pluginName)"
-        } else {
-            openPluginItem.title = "Open Plugin"
+        rebuildPluginSubmenu(pluginNames: newModel.availablePluginNames, selectedName: newModel.selectedPluginName)
+        pluginButton.title = newModel.selectedPluginName ?? "None"
+        pluginButton.toolTip = newModel.canOpenPluginWindow ? "Open \(newModel.selectedPluginName ?? "Plugin")" : "Choose a Plugin"
+
+        outputGain.show(newModel.outputGainDB)
+        atmosGain.show(newModel.atmosGainDB)
+        atmosGainRow?.isHidden = newModel.sourceMode != .atmos714
+        matchButton.title = newModel.isMatchingDryLevel ? "Matching…" : "Match Bypass Loudness"
+        matchButton.isEnabled = newModel.canMatchDryLevel && !newModel.isMatchingDryLevel
+        for control in [stageButton, pluginButton] as [NSControl] { control.isEnabled = newModel.canEditSound }
+        outputGain.isEnabled = newModel.canEditSound
+        atmosGain.isEnabled = newModel.canEditSound
+
+        monitorButton.state = newModel.isSignalMonitorVisible ? .on : .off
+        if panel.isVisible { panel.fit() }
+    }
+
+    static func sourceTitle(_ model: MenuBarViewModel) -> String {
+        switch model.sourceMode {
+        case .allSystemAudio: return "All System Audio"
+        case .atmos714: return "Atmos 7.1.4"
+        case .selectedApps:
+            let names = model.selectableApps.filter(\.isSelected).map(\.displayName)
+            return names.count > 1 ? "\(names.count) Apps" : names.first ?? "Selected Apps"
         }
-        openPluginItem.isEnabled = newModel.canOpenPluginWindow
+    }
 
-        rebuildPluginSubmenu(
-            pluginNames: newModel.availablePluginNames,
-            selectedName: newModel.selectedPluginName
-        )
+    static func presetTitle(_ model: MenuBarViewModel) -> String {
+        let name = model.presets.first { $0.id == model.selectedPresetID }?.name ?? "No Preset"
+        return model.isPresetEdited ? "\(name) · Edited" : name
+    }
 
-        signalMonitorItem.state = newModel.isSignalMonitorVisible ? .on : .off
-        rebuildOutputGainSubmenu(
-            currentDB: newModel.outputGainDB,
-            isAutoClipGuardEnabled: newModel.isAutoClipGuardEnabled,
-            isMatching: newModel.isMatchingDryLevel,
-            canMatch: newModel.canMatchDryLevel
-        )
-
-        autoRateItem.isEnabled = newModel.canToggleSampleRate
-        autoRateItem.state = newModel.isAutoSampleRateEnabled ? .on : .off
-
-        autoStandbyItem.isEnabled = true
-        autoStandbyItem.state = newModel.isAutoStandbyEnabled ? .on : .off
-
-        stereoAtmosParentItem.isEnabled = !newModel.isAtmos714Active
-        for (mode, item) in stereoAtmosItems {
-            item.isEnabled = !newModel.isAtmos714Active
-            item.state = (mode == newModel.atmosMode) ? .on : .off
-        }
-
-        atmosGainParentItem.title = "Atmos Gain · \(newModel.atmosGain.menuTitle)"
-        atmosGainParentItem.isEnabled = newModel.canEditSound
-        for (preset, item) in atmosGainItems {
-            item.state = (preset == newModel.atmosGain) ? .on : .off
-        }
-
-        launchAtLoginItem.state = newModel.isLaunchAtLoginEnabled ? .on : .off
+    /// In Atmos mode two rooms exist. Name the one being heard.
+    static func stageTitle(_ model: MenuBarViewModel) -> String {
+        let atmos = model.isAtmos714Active && model.isLiveMultichannelActive
+        let room = atmos ? model.atmosBRIRDisplayName ?? "Built-in"
+            : model.spatialMode == .off ? "Off" : model.musicBRIRDisplayName ?? "Built-in"
+        guard model.isAtmos714Active else { return room }
+        return "\(atmos ? "Atmos" : "Stereo") · \(room)"
     }
 
     // MARK: - NSMenuDelegate
 
+    func menuWillOpen(_ menu: NSMenu) { openMenus += 1 }
+
     func menuDidClose(_ menu: NSMenu) {
-        isMenuOpen = false
-        statusItem.menu = nil
-        actions.onMenuDidClose()
+        openMenus = max(0, openMenus - 1)
+        // The chosen item still has to deliver its action, so keep it alive until then.
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.openMenus == 0, self.hasPendingRows, self.panel.isVisible else { return }
+                self.apply(self.viewModel)
+            }
+        }
+    }
+
+    private func panelDidClose() {
+        openMenus = 0
+        statusItem.button?.highlight(false)
+        actions.onDidClose()
     }
 
     // MARK: - Private Setup
@@ -444,209 +460,151 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return image
     }
 
-    private func configureMenu() {
+    private func pullDown(_ menu: NSMenu) -> NSPopUpButton {
         menu.autoenablesItems = false
         menu.delegate = self
-        presetSubmenu.autoenablesItems = false
-        sourceSubmenu.autoenablesItems = false
-        stageSubmenu.autoenablesItems = false
-        pluginSubmenu.autoenablesItems = false
-        settingsSubmenu.autoenablesItems = false
-        outputGainSubmenu.autoenablesItems = false
-        stereoAtmosSubmenu.autoenablesItems = false
-        atmosGainSubmenu.autoenablesItems = false
-        headerItem.view = headerView
-
-        for item in [
-            privacySettingsItem,
-            playOnItem, deviceTakeoverItem,
-            bypassItem,
-            openPluginItem,
-            signalMonitorItem,
-            autoRateItem,
-            autoStandbyItem,
-            launchAtLoginItem,
-            reconnectItem,
-            quitItem
-        ] {
-            item.target = self
-        }
-
-        privacySettingsItem.isHidden = true
-
-        presetParentItem.submenu = presetSubmenu
-        sourceSubmenuParentItem.submenu = sourceSubmenu
-        stageSubmenuParentItem.submenu = stageSubmenu
-        pluginSubmenuParentItem.submenu = pluginSubmenu
-        outputGainParentItem.submenu = outputGainSubmenu
-
-        stereoAtmosItems = AtmosMode.allCases.map { mode in
-            let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleSelectAtmosMode(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = mode.rawIndex
-            stereoAtmosSubmenu.addItem(item)
-            return (mode, item)
-        }
-        stereoAtmosParentItem.submenu = stereoAtmosSubmenu
-
-        atmosGainItems = AtmosGainPreset.allCases.map { preset in
-            let item = NSMenuItem(title: preset.menuTitle, action: #selector(handleSelectAtmosGain(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = preset.rawIndex
-            atmosGainSubmenu.addItem(item)
-            return (preset, item)
-        }
-        atmosGainParentItem.submenu = atmosGainSubmenu
-
-        settingsSubmenu.addItem(outputGainParentItem)
-        settingsSubmenu.addItem(.separator())
-        settingsSubmenu.addItem(autoRateItem)
-        settingsSubmenu.addItem(autoStandbyItem)
-        settingsSubmenu.addItem(stereoAtmosParentItem)
-        settingsSubmenu.addItem(atmosGainParentItem)
-        settingsSubmenu.addItem(.separator())
-        settingsSubmenu.addItem(launchAtLoginItem)
-        settingsSubmenu.addItem(reconnectItem)
-        settingsSubmenuParentItem.submenu = settingsSubmenu
-
-        menu.addItem(headerItem)
-        menu.addItem(privacySettingsItem)
-        menu.addItem(.separator())
-        playOnItem.isHidden = true
-        playOnItem.isEnabled = false
-        menu.addItem(playOnItem)
-        menu.addItem(deviceTakeoverItem)
-        menu.addItem(bypassItem)
-        menu.addItem(.separator())
-        menu.addItem(presetParentItem)
-        menu.addItem(sourceSubmenuParentItem)
-        menu.addItem(stageSubmenuParentItem)
-        menu.addItem(.separator())
-        menu.addItem(openPluginItem)
-        menu.addItem(pluginSubmenuParentItem)
-        menu.addItem(signalMonitorItem)
-        menu.addItem(.separator())
-        menu.addItem(settingsSubmenuParentItem)
-        menu.addItem(quitItem)
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.menu = menu
+        (button.cell as? NSPopUpButtonCell)?.altersStateOfSelectedItem = false
+        button.cell?.lineBreakMode = .byTruncatingTail
+        return button
     }
 
-    private func preparePlayOnItem() {
-        let choice = viewModel.outputChoice
-        presentedOutputChoice = choice
-        if let choice {
-            playOnItem.title = "Play on \(choice.name)"
-        }
-        playOnItem.isHidden = choice == nil
-        playOnItem.isEnabled = choice != nil
-        updatePlayOnItem()
+    /// A pull-down button shows its first item as the title and leaves it out of the list.
+    private func setTitle(_ title: String, on button: NSPopUpButton) {
+        button.menu?.insertItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""), at: 0)
+        button.synchronizeTitleAndSelectedItem()
+        button.toolTip = title
     }
 
-    private var canReconnectNow: Bool {
-        viewModel.canReconnect && viewModel.outputChoice == nil && playOnItem.isHidden
+    private func buildPanel() -> NSView {
+        func wire(_ button: NSButton, _ action: Selector, key: String = "") {
+            button.target = self
+            button.action = action
+            button.bezelStyle = .push
+            button.keyEquivalent = key
+            if !key.isEmpty { button.keyEquivalentModifierMask = .command }
+        }
+        wire(playOnButton, #selector(handlePlayOnOutput))
+        wire(enableButton, #selector(handleToggleDeviceTakeover))
+        wire(privacyButton, #selector(handleOpenPrivacySettings))
+        wire(reconnectButton, #selector(handleReconnect))
+        wire(matchButton, #selector(handleMatchDryLevel))
+        matchButton.controlSize = .small
+        matchButton.toolTip = "Adjusts Output Gain while music plays, so Bypass sounds equally loud"
+        monitorButton.setButtonType(.pushOnPushOff)
+        wire(monitorButton, #selector(handleToggleSignalMonitor), key: "m")
+        let settings = NSButton(title: "Settings…", target: nil, action: nil)
+        wire(settings, #selector(handleOpenSettings), key: ",")
+        let quit = NSButton(title: "Quit", target: nil, action: nil)
+        wire(quit, #selector(handleQuit), key: "q")
+
+        bypassSwitch.controlSize = .small
+        bypassSwitch.target = self
+        bypassSwitch.action = #selector(handleToggleBypass)
+        bypassSwitch.setAccessibilityLabel("Bypass")
+        pluginMenu.autoenablesItems = false
+        pluginMenu.delegate = self
+        pluginButton.style = .split
+        pluginButton.menu = pluginMenu
+        pluginButton.target = self
+        pluginButton.action = #selector(handleOpenPluginWindow)
+        pluginButton.cell?.lineBreakMode = .byTruncatingTail
+        outputGain.onChange = { [weak self] in self?.actions.onOutputGain($0, $1) }
+        atmosGain.onChange = { [weak self] in self?.actions.onAtmosGain($0, $1) }
+
+        func label(_ text: String) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.textColor = .secondaryLabelColor
+            return label
+        }
+        let empty = NSGridCell.emptyContentView
+        let grid = NSGridView(views: [
+            [label("Bypass"), bypassSwitch],
+            [label("Source"), sourceButton],
+            [label("Headphones"), presetButton],
+            [label("Stage"), stageButton],
+            [label("Plugin"), pluginButton],
+            [label("Output Gain"), outputGain],
+            [empty, matchButton],
+            [label("Atmos Gain"), atmosGain]
+        ])
+        grid.rowSpacing = 8
+        grid.columnSpacing = 10
+        grid.rowAlignment = .none
+        grid.yPlacement = .center
+        grid.column(at: 0).width = Self.labelWidth
+        grid.column(at: 1).width = Self.controlWidth
+        for control in [sourceButton, presetButton, stageButton, pluginButton, outputGain, atmosGain] as [NSView] {
+            control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            grid.cell(for: control)?.xPlacement = .fill
+        }
+        atmosGainRow = grid.cell(for: atmosGain)?.row
+
+        let problems = NSStackView(views: [playOnButton, enableButton, privacyButton, reconnectButton])
+        let footer = NSStackView(views: [monitorButton, NSView(), settings, quit])
+        footer.distribution = .fill
+        func line() -> NSBox { let box = NSBox(); box.boxType = .separator; return box }
+        problems.orientation = .vertical
+        problems.spacing = 6
+        problems.detachesHiddenViews = true
+        let root = NSStackView(views: [headerView, problems, line(), grid, line(), footer])
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 10
+        root.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 14, right: 0)
+        root.detachesHiddenViews = true
+        for view in root.arrangedSubviews {
+            let inset: CGFloat = view === headerView ? 0 : 16
+            view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset).isActive = true
+            view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -inset).isActive = true
+        }
+        for button in problems.arrangedSubviews {
+            button.widthAnchor.constraint(equalTo: problems.widthAnchor).isActive = true
+        }
+        self.problems = problems
+        return root
     }
 
-    private func updatePlayOnItem() {
-        // Only a new presentation can bind or re-enable the item, even if the old choice returns.
-        if viewModel.outputChoice == nil {
-            playOnItem.isHidden = true
-        }
-        if presentedOutputChoice != viewModel.outputChoice {
-            playOnItem.isEnabled = false
-        }
-        reconnectItem.isEnabled = canReconnectNow
+    private var anchor: NSRect? {
+        guard let button = statusItem.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
     }
 
-    private func rebuildOutputGainSubmenu(currentDB: Float, isAutoClipGuardEnabled: Bool, isMatching: Bool, canMatch: Bool) {
-        let clamped = PreferencesStore.clampOutputGainDB(currentDB)
-        outputGainParentItem.title = "Output Gain · \(PreferencesStore.formattedOutputGainDB(clamped))"
-        outputGainSubmenu.removeAllItems()
-
-        let matchTitle = isMatching ? "Matching Dry Level..." : "Match Dry Level"
-        let matchItem = NSMenuItem(
-            title: matchTitle,
-            action: #selector(handleMatchDryLevel),
-            keyEquivalent: ""
-        )
-        matchItem.target = self
-        matchItem.isEnabled = canMatch && !isMatching
-        outputGainSubmenu.addItem(matchItem)
-
-        let resetItem = NSMenuItem(
-            title: "Reset · 0.0 dB",
-            action: #selector(handleResetOutputGain),
-            keyEquivalent: ""
-        )
-        resetItem.target = self
-        resetItem.isEnabled = abs(clamped) >= 0.05
-        outputGainSubmenu.addItem(resetItem)
-
-        let clipGuardItem = NSMenuItem(
-            title: "Auto Clip Guard",
-            action: #selector(handleToggleAutoClipGuard),
-            keyEquivalent: ""
-        )
-        clipGuardItem.target = self
-        clipGuardItem.state = isAutoClipGuardEnabled ? .on : .off
-        outputGainSubmenu.addItem(clipGuardItem)
-
-        outputGainSubmenu.addItem(.separator())
-
-        var matchedPreset = false
-        for presetDB in PreferencesStore.outputGainMenuPresets {
-            let item = NSMenuItem(
-                title: PreferencesStore.formattedOutputGainDB(presetDB),
-                action: #selector(handleSelectOutputGainPreset(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = NSNumber(value: presetDB)
-            let isSelected = abs(clamped - presetDB) < 0.05
-            if isSelected { matchedPreset = true }
-            item.state = isSelected ? .on : .off
-            outputGainSubmenu.addItem(item)
-        }
-
-        if !matchedPreset {
-            outputGainSubmenu.addItem(.separator())
-            let customItem = NSMenuItem(
-                title: "Matched · \(PreferencesStore.formattedOutputGainDB(clamped))",
-                action: nil,
-                keyEquivalent: ""
-            )
-            customItem.state = .on
-            customItem.isEnabled = false
-            outputGainSubmenu.addItem(customItem)
-        }
-    }
+    private var canReconnect: Bool { viewModel.canReconnect && viewModel.outputChoice == nil }
 
     private func rebuildPresetSubmenu(_ model: MenuBarViewModel) {
-        presetSubmenu.removeAllItems()
+        presetMenu.removeAllItems()
         let selected = model.presets.first { $0.id == model.selectedPresetID }
-        presetParentItem.title = "Headphones · \(selected?.name ?? "No Preset")\(model.isPresetEdited ? " · Edited" : "")"
 
         for preset in model.presets {
             let item = NSMenuItem(title: preset.name, action: #selector(handleSelectPreset(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = preset.id
             item.state = preset.id == selected?.id ? .on : .off
-            presetSubmenu.addItem(item)
+            item.isEnabled = model.canEditSound
+            presetMenu.addItem(item)
         }
-        if !model.presets.isEmpty { presetSubmenu.addItem(.separator()) }
+        if !model.presets.isEmpty { presetMenu.addItem(.separator()) }
 
         func add(_ title: String, _ action: Selector, enabled: Bool) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.isEnabled = enabled
-            presetSubmenu.addItem(item)
+            presetMenu.addItem(item)
         }
         if selected != nil {
-            add("Save Changes", #selector(handleSavePreset), enabled: model.isPresetEdited)
+            add("Save Changes", #selector(handleSavePreset), enabled: model.canEditSound && model.isPresetEdited)
         }
-        add("Save as New Preset…", #selector(handleSavePresetAs), enabled: true)
+        add("Save as New Preset…", #selector(handleSavePresetAs), enabled: model.canEditSound)
         if selected != nil {
-            add("Rename…", #selector(handleRenamePreset), enabled: true)
-            add("Delete…", #selector(handleDeletePreset), enabled: true)
+            add("Rename…", #selector(handleRenamePreset), enabled: model.canEditSound)
+            add("Delete…", #selector(handleDeletePreset), enabled: model.canEditSound)
         }
+        presetMenu.addItem(.separator())
+        // The library belongs to no device, so a new Mac can import before anything is enabled.
+        add("Export Presets…", #selector(handleExportPresets), enabled: !model.presets.isEmpty)
+        add("Import Presets…", #selector(handleImportPresets), enabled: true)
     }
 
     private func rebuildSourceSubmenu(
@@ -655,9 +613,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         isAtmos714Available: Bool,
         apps: [SelectableAppInfo]
     ) {
-        sourceSubmenu.removeAllItems()
+        sourceMenu.removeAllItems()
 
-        sourceSubmenu.addItem(NSMenuItem.sectionHeader(title: "Stereo Capture"))
+        sourceMenu.addItem(NSMenuItem.sectionHeader(title: "Stereo Capture"))
 
         let allItem = NSMenuItem(
             title: "All System Audio",
@@ -666,7 +624,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         )
         allItem.target = self
         allItem.state = (sourceMode == .allSystemAudio) ? .on : .off
-        sourceSubmenu.addItem(allItem)
+        sourceMenu.addItem(allItem)
 
         let excludeCallsItem = NSMenuItem(
             title: "Exclude Calls",
@@ -677,13 +635,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let isAllSystem = (sourceMode == .allSystemAudio)
         excludeCallsItem.isEnabled = isAllSystem
         excludeCallsItem.state = (isAllSystem && isExcludeCallsEnabled) ? .on : .off
-        sourceSubmenu.addItem(excludeCallsItem)
-        sourceSubmenu.addItem(.separator())
+        sourceMenu.addItem(excludeCallsItem)
+        sourceMenu.addItem(.separator())
 
         if apps.isEmpty {
             let emptyItem = NSMenuItem(title: "No Active Audio Apps", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
-            sourceSubmenu.addItem(emptyItem)
+            sourceMenu.addItem(emptyItem)
         } else {
             for app in apps {
                 let title = app.isPlayingAudio ? "\(app.displayName) · Playing" : app.displayName
@@ -695,13 +653,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 item.target = self
                 item.representedObject = app.bundleID
                 item.state = (sourceMode == .selectedApps && app.isSelected) ? .on : .off
-                sourceSubmenu.addItem(item)
+                sourceMenu.addItem(item)
             }
         }
 
         if isAtmos714Available {
-            sourceSubmenu.addItem(.separator())
-            sourceSubmenu.addItem(NSMenuItem.sectionHeader(title: "Multichannel"))
+            sourceMenu.addItem(.separator())
+            sourceMenu.addItem(NSMenuItem.sectionHeader(title: "Multichannel"))
 
             let atmosItem = NSMenuItem(
                 title: "Atmos 7.1.4",
@@ -710,12 +668,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             )
             atmosItem.target = self
             atmosItem.state = (sourceMode == .atmos714) ? .on : .off
-            sourceSubmenu.addItem(atmosItem)
+            sourceMenu.addItem(atmosItem)
         }
     }
 
     private func rebuildStageSubmenu(model: MenuBarViewModel) {
-        stageSubmenu.removeAllItems()
+        stageMenu.removeAllItems()
 
         let layoutSubmenu = NSMenu(title: "Layout")
         layoutSubmenu.autoenablesItems = false
@@ -804,16 +762,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         if model.isAtmos714Active {
             let stereoHeader = model.isLiveMultichannelActive ? "Stereo" : "Stereo · Active"
-            stageSubmenu.addItem(NSMenuItem.sectionHeader(title: stereoHeader))
-            stageSubmenu.addItem(layoutParent)
-            stageSubmenu.addItem(musicEngineParent)
-            stageSubmenu.addItem(musicTailParent)
-            stageSubmenu.addItem(centerFocusItem)
+            stageMenu.addItem(NSMenuItem.sectionHeader(title: stereoHeader))
+            stageMenu.addItem(layoutParent)
+            stageMenu.addItem(musicEngineParent)
+            stageMenu.addItem(musicTailParent)
+            stageMenu.addItem(centerFocusItem)
 
-            stageSubmenu.addItem(.separator())
+            stageMenu.addItem(.separator())
 
             let atmosHeader = model.isLiveMultichannelActive ? "Atmos 7.1.4 · Active" : "Atmos 7.1.4"
-            stageSubmenu.addItem(NSMenuItem.sectionHeader(title: atmosHeader))
+            stageMenu.addItem(NSMenuItem.sectionHeader(title: atmosHeader))
 
             let atmosEngineSubmenu = NSMenu(title: "Engine")
             atmosEngineSubmenu.autoenablesItems = false
@@ -830,7 +788,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 keyEquivalent: ""
             )
             atmosEngineParent.submenu = atmosEngineSubmenu
-            stageSubmenu.addItem(atmosEngineParent)
+            stageMenu.addItem(atmosEngineParent)
 
             let atmosTailSubmenu = NSMenu(title: "Room Tail")
             atmosTailSubmenu.autoenablesItems = false
@@ -854,15 +812,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             )
             atmosTailParent.isEnabled = atmosTailEnabled
             atmosTailParent.submenu = atmosTailSubmenu
-            stageSubmenu.addItem(atmosTailParent)
+            stageMenu.addItem(atmosTailParent)
         } else {
-            stageSubmenu.addItem(layoutParent)
-            stageSubmenu.addItem(musicEngineParent)
-            stageSubmenu.addItem(musicTailParent)
-            stageSubmenu.addItem(centerFocusItem)
+            stageMenu.addItem(layoutParent)
+            stageMenu.addItem(musicEngineParent)
+            stageMenu.addItem(musicTailParent)
+            stageMenu.addItem(centerFocusItem)
         }
 
-        stageSubmenu.addItem(.separator())
+        stageMenu.addItem(.separator())
 
         let brirAutoLevelItem = NSMenuItem(
             title: "BRIR Auto Level",
@@ -872,9 +830,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         brirAutoLevelItem.target = self
         brirAutoLevelItem.isEnabled = true
         brirAutoLevelItem.state = model.isBRIRAutoLevelEnabled ? .on : .off
-        stageSubmenu.addItem(brirAutoLevelItem)
+        stageMenu.addItem(brirAutoLevelItem)
 
-        stageSubmenu.addItem(.separator())
+        stageMenu.addItem(.separator())
 
         let importItem = NSMenuItem(
             title: "Import BRIR...",
@@ -882,7 +840,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: ""
         )
         importItem.target = self
-        stageSubmenu.addItem(importItem)
+        stageMenu.addItem(importItem)
 
         let openFolderItem = NSMenuItem(
             title: "Open BRIR Folder",
@@ -890,7 +848,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: ""
         )
         openFolderItem.target = self
-        stageSubmenu.addItem(openFolderItem)
+        stageMenu.addItem(openFolderItem)
     }
 
     private func populateBRIREngineMenu(
@@ -954,7 +912,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func rebuildPluginSubmenu(pluginNames: [String], selectedName: String?) {
-        pluginSubmenu.removeAllItems()
+        pluginMenu.removeAllItems()
 
         let noneItem = NSMenuItem(
             title: "None",
@@ -963,17 +921,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         )
         noneItem.target = self
         noneItem.state = (selectedName == nil) ? .on : .off
-        pluginSubmenu.addItem(noneItem)
+        pluginMenu.addItem(noneItem)
 
         guard !pluginNames.isEmpty else { return }
-        pluginSubmenu.addItem(.separator())
+        pluginMenu.addItem(.separator())
 
         for (index, name) in pluginNames.enumerated() {
             let item = NSMenuItem(title: name, action: #selector(handleSelectPlugin(_:)), keyEquivalent: "")
             item.target = self
             item.tag = index
             item.state = (name == selectedName) ? .on : .off
-            pluginSubmenu.addItem(item)
+            pluginMenu.addItem(item)
         }
     }
 
@@ -993,13 +951,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         }
 
-        isMenuOpen = true
-        actions.onMenuWillOpen()
-        preparePlayOnItem()
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-        statusItem.menu = nil
-        isMenuOpen = false
+        guard !panel.isVisible else { panel.dismiss(); return }
+        guard let anchor else { return }
+        actions.onWillOpen()
+        panel.open(below: anchor, on: statusItem.button?.window?.screen)
+        // The button clears its own highlight when the click ends.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.statusItem.button?.highlight(true)
+        }
     }
 
     @objc private func handleSelectPreset(_ sender: NSMenuItem) {
@@ -1011,6 +971,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleSavePresetAs() { actions.onSavePresetAs() }
     @objc private func handleRenamePreset() { actions.onRenamePreset() }
     @objc private func handleDeletePreset() { actions.onDeletePreset() }
+    @objc private func handleExportPresets() { panel.dismiss(); actions.onExportPresets() }
+    @objc private func handleImportPresets() { panel.dismiss(); actions.onImportPresets() }
+    @objc private func handleOpenSettings() { panel.dismiss(); actions.onOpenSettings() }
 
     @objc private func handleToggleBypass() {
         actions.onToggleBypass()
@@ -1066,10 +1029,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleImportBRIR() {
+        panel.dismiss()
         actions.onImportBRIR()
     }
 
     @objc private func handleOpenBRIRFolder() {
+        panel.dismiss()
         actions.onOpenBRIRFolder()
     }
 
@@ -1091,9 +1056,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handlePlayOnOutput() {
-        guard playOnItem.isEnabled,
-              let choice = presentedOutputChoice,
-              choice == viewModel.outputChoice else { return }
+        guard let choice = viewModel.outputChoice else { return }
         actions.onPlayOnOutput(choice)
     }
 
@@ -1101,48 +1064,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         actions.onToggleDeviceTakeover()
     }
 
-    @objc private func handleToggleAutoSampleRate() {
-        actions.onToggleAutoSampleRate()
-    }
-
-    @objc private func handleSelectAtmosMode(_ sender: NSMenuItem) {
-        actions.onSelectAtmosMode(AtmosMode(rawIndex: sender.tag))
-    }
-
-    @objc private func handleSelectAtmosGain(_ sender: NSMenuItem) {
-        actions.onSelectAtmosGain(AtmosGainPreset(rawIndex: sender.tag))
-    }
-
-    @objc private func handleSelectOutputGainPreset(_ sender: NSMenuItem) {
-        guard let number = sender.representedObject as? NSNumber else { return }
-        actions.onSelectOutputGainDB(number.floatValue)
-    }
-
     @objc private func handleMatchDryLevel() {
         actions.onMatchDryLevel()
-    }
-
-    @objc private func handleResetOutputGain() {
-        actions.onSelectOutputGainDB(0.0)
-    }
-
-    @objc private func handleToggleAutoClipGuard() {
-        actions.onToggleAutoClipGuard()
     }
 
     @objc private func handleToggleSignalMonitor() {
         actions.onToggleSignalMonitor()
     }
 
-    @objc private func handleToggleLaunchAtLogin() {
-        actions.onToggleLaunchAtLogin()
-    }
-
-    @objc private func handleToggleAutoStandby() {
-        actions.onToggleAutoStandby()
-    }
-
     @objc private func handleOpenPluginWindow() {
+        guard viewModel.canOpenPluginWindow else {
+            pluginMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: pluginButton.bounds.maxY + 4), in: pluginButton)
+            return
+        }
+        panel.dismiss()
         actions.onOpenPluginWindow()
     }
 
@@ -1159,7 +1094,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleReconnect() {
-        guard canReconnectNow else { return }
+        guard canReconnect else { return }
         actions.onReconnect()
     }
 

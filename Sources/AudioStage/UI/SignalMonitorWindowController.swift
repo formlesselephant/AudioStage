@@ -95,6 +95,7 @@ private final class SpatialStageMonitorView: NSView {
     private var isMultichannel: Bool = false
     private var isStereoSpatialized: Bool = false
     private var stereoSpeakerMask: UInt8 = 0b0000_0011
+    private var drawnShape: (Bool, Bool, UInt8)?
     /// Smoothed normalized display levels `[0, 1]` with VU-style ballistics (85 ms attack / 280 ms release at 30 Hz).
     private var displayedNorm: [CGFloat] = Array(repeating: 0.0, count: 12)
 
@@ -125,6 +126,12 @@ private final class SpatialStageMonitorView: NSView {
         self.isMultichannel = isMultichannel
         self.isStereoSpatialized = isStereoSpatialized
         self.stereoSpeakerMask = stereoSpeakerMask
+        let shape = (isMultichannel, isStereoSpatialized, stereoSpeakerMask), before = displayedNorm
+        // Silence draws the same picture 30 times a second. Once it has settled, stop.
+        defer {
+            if before != displayedNorm || drawnShape.map({ $0 != shape }) ?? true { needsDisplay = true }
+            drawnShape = shape
+        }
         let attackAlpha = 1.0 - exp(-dt / 0.085)
         let releaseAlpha = 1.0 - exp(-dt / 0.280)
 
@@ -145,7 +152,6 @@ private final class SpatialStageMonitorView: NSView {
             }
             displayedNorm[i] = next
         }
-        needsDisplay = true
     }
 
     func reset() {
@@ -153,6 +159,7 @@ private final class SpatialStageMonitorView: NSView {
         isStereoSpatialized = false
         stereoSpeakerMask = 0b0000_0011
         displayedNorm = Array(repeating: 0.0, count: 12)
+        drawnShape = nil
         needsDisplay = true
     }
 
@@ -542,6 +549,9 @@ private final class StereoPeakMeterView: NSView {
     }
 
     func update(peakL: Float, peakR: Float) {
+        let before = (self.peakL, self.peakR, holdL, holdR)
+        // The hold timers keep counting while the picture stays the same.
+        defer { if before != (self.peakL, self.peakR, holdL, holdR) { needsDisplay = true } }
         self.peakL = peakL
         self.peakR = peakR
 
@@ -564,15 +574,14 @@ private final class StereoPeakMeterView: NSView {
             holdR *= 0.92
             if holdR < 1e-4 { holdR = 0.0 }
         }
-
-        needsDisplay = true
     }
 
+    /// Called on every tick while nothing runs, so an empty meter is not drawn again.
     func reset() {
+        if (peakL, peakR, holdL, holdR) != (0, 0, 0, 0) { needsDisplay = true }
         peakL = 0; peakR = 0
         holdL = 0; holdR = 0
         holdTimerL = 0; holdTimerR = 0
-        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -655,28 +664,25 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     private static let maxHeight: CGFloat = 460.0
 
     private var panel: SignalMonitorPanel?
-    private var pinButton: NSButton?
-    private var isPinned: Bool
+    private let pin: WindowPin
     private var refreshTimer: Timer?
 
-    private let chainLabel = NSTextField(labelWithString: "Standby")
-    private let rateLatencyLabel = NSTextField(labelWithString: "--")
+    /// Names and readings stay out of the way until the pointer is over the window.
+    private let chainLabel = NSTextField(labelWithString: "")
+    private let readingsLabel = NSTextField(labelWithString: "")
+    private var isHovering = false
     private let stageView = SpatialStageMonitorView()
     private let meterView = StereoPeakMeterView()
-    private let peakDBLabel = NSTextField(labelWithString: "-∞")
-    private let clipButton = NSButton(title: "Clean", target: nil, action: nil)
-    private let gainDeltaLabel = NSTextField(labelWithString: "Gain Delta · --")
-    private let dspLoadLabel = NSTextField(labelWithString: "DSP Load · --")
+    private let badge = NSButton(title: "", target: nil, action: nil)
 
     var stateProvider: () -> SignalMonitorState = { SignalMonitorState() }
     var onVisibilityChanged: (Bool) -> Void = { _ in }
-    var onPinStateChanged: (Bool) -> Void = { _ in }
     var onResetClipCount: () -> Void = {}
     var onShortcutToggleBypass: () -> Void = {}
     var onShortcutOpenPluginWindow: () -> Void = {}
 
-    init(initialPinned: Bool = true) {
-        self.isPinned = initialPinned
+    init(pin: WindowPin) {
+        self.pin = pin
         super.init()
     }
 
@@ -694,7 +700,6 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         let targetPanel = ensurePanel()
-        targetPanel.level = isPinned ? .floating : .normal
         NSApp.activate(ignoringOtherApps: true)
         targetPanel.makeKeyAndOrderFront(nil)
         onVisibilityChanged(true)
@@ -706,6 +711,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         stopTimer()
         stageView.reset()
         meterView.reset()
+        isHovering = false // No exit event arrives for a window that goes away.
         panel?.orderOut(nil)
         onVisibilityChanged(false)
     }
@@ -717,14 +723,28 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
+    /// Nothing to draw or measure while the window is fully covered or on another Space.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let panel, panel.isVisible else { return }
+        let seen = panel.occlusionState.contains(.visible)
+        guard seen != (refreshTimer != nil) else { return }
+        if seen {
+            onVisibilityChanged(true)
+            startTimer()
+        } else {
+            stopTimer()
+            stageView.reset()
+            meterView.reset()
+            onVisibilityChanged(false)
+        }
+    }
+
     // MARK: - Private
 
     private func startTimer() {
         stopTimer()
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.pollAndRender()
-            }
+            MainActor.assumeIsolated { self?.pollAndRender() }
         }
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
@@ -739,22 +759,13 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         let state = stateProvider()
         let t = state.telemetry
 
-        chainLabel.stringValue = state.chainSummary
-
-        if state.isRunning {
-            let srKHz = t.sampleRate / 1000.0
-            let srText: String
-            if abs(srKHz.rounded() - srKHz) < 0.05 {
-                srText = "\(Int(srKHz.rounded())) kHz"
-            } else {
-                srText = String(format: "%.1f kHz", srKHz)
-            }
-            let processedDelay = t.schedulingDelayFrames + t.limiterLookaheadFrames
-            let totalFrames = t.bufferFrames + (t.isBypassed && !t.isDiscreteAtmos ? 0 : processedDelay)
-            let latencyMs = (Double(totalFrames) / max(8_000.0, t.sampleRate)) * 1000.0
-            rateLatencyLabel.stringValue = String(format: "%@ · %.1f ms", srText, latencyMs)
-        } else {
-            rateLatencyLabel.stringValue = "--"
+        // Without a running chain the reason belongs on screen: empty meters are not silence.
+        let showsText = isHovering || !state.isRunning
+        chainLabel.isHidden = !showsText
+        readingsLabel.isHidden = !showsText
+        if showsText {
+            chainLabel.stringValue = state.chainSummary
+            readingsLabel.stringValue = state.isRunning ? Self.readings(t) : ""
         }
 
         let showMultichannel = state.isRunning && t.isDiscreteAtmos && t.isLiveMultichannel
@@ -768,63 +779,45 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
         if state.isRunning {
             meterView.update(peakL: t.outPeakL, peakR: t.outPeakR)
-            let maxPeak = max(t.outPeakL, t.outPeakR)
-            if maxPeak > 1e-5 {
-                let db = 20.0 * log10f(maxPeak)
-                peakDBLabel.stringValue = String(format: "%.1f dBFS", db)
-            } else {
-                peakDBLabel.stringValue = "-∞ dBFS"
-            }
         } else {
             meterView.reset()
-            peakDBLabel.stringValue = "-∞ dBFS"
         }
 
         if t.clipCount > 0 {
-            clipButton.title = "Clip · \(t.clipCount)"
-            clipButton.contentTintColor = .systemOrange
-            clipButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.16).cgColor
-            clipButton.isEnabled = true
-            clipButton.toolTip = "Click to clear clip counter"
+            showBadge("Clip · \(t.clipCount)", .systemOrange, "Click to clear")
+        } else if state.isRunning && t.dspLoadPercent >= 80 {
+            showBadge("High Load", .systemRed, "Processing is close to its time limit")
         } else if state.isRunning && (!t.isBypassed || t.isDiscreteAtmos) && t.limiterGRdB <= -0.1 {
-            clipButton.title = String(format: "Limit · %.1f dB", t.limiterGRdB)
-            clipButton.contentTintColor = .systemYellow
-            clipButton.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.16).cgColor
-            clipButton.isEnabled = false
-            clipButton.toolTip = "Lookahead peak limiter active (-1.0 dBFS ceiling)"
+            showBadge("Limiting", .systemYellow, String(format: "Peaks reduced by %.1f dB", -t.limiterGRdB))
         } else {
-            clipButton.title = "Clean"
-            clipButton.contentTintColor = .tertiaryLabelColor
-            clipButton.layer?.backgroundColor = NSColor.clear.cgColor
-            clipButton.isEnabled = false
-            clipButton.toolTip = "No output clipping detected"
+            badge.isHidden = true
         }
+        badge.isEnabled = t.clipCount > 0
+    }
 
-        if state.isRunning, let delta = t.gainDeltaDB {
-            let rounded = (delta * 10.0).rounded() / 10.0
-            if abs(rounded) < 0.05 {
-                gainDeltaLabel.stringValue = "Gain Delta · 0.0 dB"
-            } else {
-                gainDeltaLabel.stringValue = String(format: "Gain Delta · %+.1f dB", rounded)
-            }
-        } else {
-            gainDeltaLabel.stringValue = "Gain Delta · --"
-        }
+    private func showBadge(_ title: String, _ color: NSColor, _ help: String) {
+        badge.isHidden = false
+        badge.title = title
+        badge.toolTip = help
+        badge.contentTintColor = color
+        badge.layer?.backgroundColor = color.withAlphaComponent(0.16).cgColor
+    }
 
-        if state.isRunning {
-            let load = max(0.0, min(99.9, t.dspLoadPercent))
-            dspLoadLabel.stringValue = String(format: "DSP Load · %.1f%%", load)
-            if load >= 80.0 {
-                dspLoadLabel.textColor = .systemRed
-            } else if load >= 50.0 {
-                dspLoadLabel.textColor = .systemOrange
-            } else {
-                dspLoadLabel.textColor = .secondaryLabelColor
-            }
-        } else {
-            dspLoadLabel.stringValue = "DSP Load · --"
-            dspLoadLabel.textColor = .secondaryLabelColor
+    static func readings(_ t: RenderTelemetrySnapshot) -> String {
+        let kHz = t.sampleRate / 1000
+        let rate = abs(kHz.rounded() - kHz) < 0.05 ? "\(Int(kHz.rounded())) kHz" : String(format: "%.1f kHz", kHz)
+        let processed = t.schedulingDelayFrames + t.limiterLookaheadFrames
+        let frames = t.bufferFrames + (t.isBypassed && !t.isDiscreteAtmos ? 0 : processed)
+        let delay = Double(frames) / max(8_000, t.sampleRate) * 1000
+        let peak = max(t.outPeakL, t.outPeakR)
+        var parts = [rate, String(format: "%.1f ms", delay),
+                     String(format: "Load %.0f%%", max(0, min(99.9, t.dspLoadPercent))),
+                     peak > 1e-5 ? String(format: "Peak %.1f dB", 20 * log10f(peak)) : "Peak -∞"]
+        if let delta = t.gainDeltaDB {
+            let rounded = (delta * 10).rounded() / 10
+            parts.append(abs(rounded) < 0.05 ? "Delta 0.0 dB" : String(format: "Delta %+.1f dB", rounded))
         }
+        return parts.joined(separator: " · ")
     }
 
     private func ensurePanel() -> SignalMonitorPanel {
@@ -844,7 +837,6 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         newPanel.hidesOnDeactivate = false
         newPanel.isReleasedWhenClosed = false
         newPanel.delegate = self
-        newPanel.level = isPinned ? .floating : .normal
         newPanel.collectionBehavior = [.moveToActiveSpace]
         newPanel.contentMinSize = NSSize(width: Self.minWidth, height: Self.minHeight)
         newPanel.contentMaxSize = NSSize(width: Self.maxWidth, height: Self.maxHeight)
@@ -876,141 +868,68 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         }
         newPanel.setFrameAutosaveName(Self.frameAutosaveName)
 
-        installPinAccessory(on: newPanel)
+        pin.install(on: newPanel)
         panel = newPanel
         return newPanel
     }
 
+    private final class HoverView: NSView {
+        var onHover: (Bool) -> Void = { _ in }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func mouseEntered(with event: NSEvent) { onHover(true) }
+        override func mouseExited(with event: NSEvent) { onHover(false) }
+    }
+
     private func buildContentView() -> NSView {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: Self.defaultWidth, height: Self.defaultHeight))
+        let root = HoverView(frame: NSRect(x: 0, y: 0, width: Self.defaultWidth, height: Self.defaultHeight))
+        root.onHover = { [weak self] in self?.isHovering = $0 }
 
-        chainLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        chainLabel.textColor = .labelColor
-        chainLabel.lineBreakMode = .byTruncatingTail
-        chainLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        chainLabel.translatesAutoresizingMaskIntoConstraints = false
+        for label in [chainLabel, readingsLabel] {
+            label.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+            label.textColor = .secondaryLabelColor
+            label.alignment = .center
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        badge.target = self
+        badge.action = #selector(handleResetClipCount)
+        badge.isBordered = false
+        badge.isHidden = true
+        badge.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 4
 
-        rateLatencyLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        rateLatencyLabel.textColor = .secondaryLabelColor
-        rateLatencyLabel.alignment = .right
-        rateLatencyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        rateLatencyLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        stageView.translatesAutoresizingMaskIntoConstraints = false
-        meterView.translatesAutoresizingMaskIntoConstraints = false
-
-        peakDBLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        peakDBLabel.textColor = .secondaryLabelColor
-        peakDBLabel.alignment = .right
-        peakDBLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        peakDBLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        clipButton.target = self
-        clipButton.action = #selector(handleResetClipCount)
-        clipButton.isBordered = false
-        clipButton.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-        clipButton.wantsLayer = true
-        clipButton.layer?.cornerRadius = 4
-        clipButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        clipButton.translatesAutoresizingMaskIntoConstraints = false
-
-        gainDeltaLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        gainDeltaLabel.textColor = .secondaryLabelColor
-        gainDeltaLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        dspLoadLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        dspLoadLabel.textColor = .secondaryLabelColor
-        dspLoadLabel.alignment = .right
-        dspLoadLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        for view in [chainLabel, rateLatencyLabel, stageView, meterView, peakDBLabel, clipButton, gainDeltaLabel, dspLoadLabel] {
+        for view in [stageView, meterView, chainLabel, readingsLabel, badge] {
+            view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
-
+        for view in [stageView, meterView, chainLabel, readingsLabel] {
+            view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12).isActive = true
+            view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12).isActive = true
+        }
         NSLayoutConstraint.activate([
-            // Row 1: Pipeline chain + Sample Rate / Latency
-            chainLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
-            chainLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            chainLabel.trailingAnchor.constraint(lessThanOrEqualTo: rateLatencyLabel.leadingAnchor, constant: -8),
-
-            rateLatencyLabel.centerYAnchor.constraint(equalTo: chainLabel.centerYAnchor),
-            rateLatencyLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-
-            // Row 2: Spatial Stage Monitor (expands cleanly with panel resize)
-            stageView.topAnchor.constraint(equalTo: chainLabel.bottomAnchor, constant: 8),
-            stageView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            stageView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            stageView.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
             stageView.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
-
-            // Row 3: Stereo Output Peak Bars + fixed-width Peak dBFS (prevents horizontal bar jitter)
+            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            badge.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            badge.heightAnchor.constraint(equalToConstant: 16),
             meterView.topAnchor.constraint(equalTo: stageView.bottomAnchor, constant: 8),
-            meterView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            meterView.trailingAnchor.constraint(equalTo: peakDBLabel.leadingAnchor, constant: -8),
             meterView.heightAnchor.constraint(equalToConstant: 20),
-
-            peakDBLabel.centerYAnchor.constraint(equalTo: meterView.centerYAnchor),
-            peakDBLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            peakDBLabel.widthAnchor.constraint(equalToConstant: 62),
-
-            // Row 4: Gain Delta (left) + Clean/Limit/Clip badge (center) + DSP Load (right)
-            gainDeltaLabel.topAnchor.constraint(equalTo: meterView.bottomAnchor, constant: 8),
-            gainDeltaLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            gainDeltaLabel.trailingAnchor.constraint(lessThanOrEqualTo: clipButton.leadingAnchor, constant: -8),
-            gainDeltaLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
-
-            clipButton.centerYAnchor.constraint(equalTo: gainDeltaLabel.centerYAnchor),
-            clipButton.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            clipButton.heightAnchor.constraint(equalToConstant: 16),
-
-            dspLoadLabel.centerYAnchor.constraint(equalTo: gainDeltaLabel.centerYAnchor),
-            dspLoadLabel.leadingAnchor.constraint(greaterThanOrEqualTo: clipButton.trailingAnchor, constant: 8),
-            dspLoadLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12)
+            chainLabel.topAnchor.constraint(equalTo: meterView.bottomAnchor, constant: 6),
+            chainLabel.heightAnchor.constraint(equalToConstant: 14),
+            readingsLabel.topAnchor.constraint(equalTo: chainLabel.bottomAnchor, constant: 1),
+            readingsLabel.heightAnchor.constraint(equalToConstant: 14),
+            readingsLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8)
         ])
-
         return root
-    }
-
-    private func installPinAccessory(on targetWindow: NSWindow) {
-        let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .right
-
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 32, height: 24))
-        let button = NSButton(frame: NSRect(x: 2, y: 1, width: 24, height: 22))
-        button.bezelStyle = .accessoryBarAction
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.target = self
-        button.action = #selector(togglePin)
-        container.addSubview(button)
-
-        accessory.view = container
-        targetWindow.addTitlebarAccessoryViewController(accessory)
-
-        pinButton = button
-        updatePinButtonAppearance()
-    }
-
-    @objc private func togglePin() {
-        isPinned.toggle()
-        panel?.level = isPinned ? .floating : .normal
-        updatePinButtonAppearance()
-        onPinStateChanged(isPinned)
     }
 
     @objc private func handleResetClipCount() {
         onResetClipCount()
         pollAndRender()
-    }
-
-    private func updatePinButtonAppearance() {
-        guard let button = pinButton else { return }
-        let symbolName = isPinned ? "pin.fill" : "pin"
-        let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Pin Window")?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = true
-        button.image = image
-        button.contentTintColor = isPinned ? .controlAccentColor : .secondaryLabelColor
-        button.toolTip = isPinned ? "Always on Top: On" : "Always on Top: Off"
     }
 }
