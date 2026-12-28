@@ -1,7 +1,7 @@
 import AppKit
 
 /// Stays open while the user changes one thing after another. A system menu closes on every
-/// choice, and a popover always draws an arrow, so this is a plain panel.
+/// choice, and a popover always draws an arrow, so this is a plain panel with system controls.
 @MainActor
 final class ControlPanel: NSPanel, NSWindowDelegate {
     static let width: CGFloat = 320
@@ -27,7 +27,12 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
         title = "AudioStage"
         delegate = self
 
-        let background = PanelGroundView()
+        // The mask shapes the window itself, so the system shadow follows the corners.
+        let background = NSVisualEffectView()
+        background.material = .menu
+        background.blendingMode = .behindWindow
+        background.state = .active
+        background.maskImage = Self.mask(radius: 12)
         content.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(content)
         NSLayoutConstraint.activate([
@@ -43,6 +48,18 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
     }
 
     override var canBecomeKey: Bool { true }
+
+    private static func mask(radius: CGFloat) -> NSImage {
+        let side = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }
 
     func open(below anchor: NSRect, on screen: NSScreen?) {
         place(below: anchor, on: screen)
@@ -130,10 +147,6 @@ extension NSWindow {
 @MainActor
 final class GainSlider: NSView {
     private final class Slider: NSSlider {
-        override class var cellClass: AnyClass? {
-            get { GainSliderCell.self }
-            set {}
-        }
         var isTracking = false
         var onRelease: () -> Void = {}
         override func mouseDown(with event: NSEvent) {
@@ -158,7 +171,7 @@ final class GainSlider: NSView {
         nameLabel = NSTextField(labelWithString: label)
         super.init(frame: .zero)
         nameLabel.font = .systemFont(ofSize: 13)
-        nameLabel.textColor = SoundFieldPalette.text
+        nameLabel.textColor = .labelColor
         slider.minValue = Double(range.lowerBound)
         slider.maxValue = Double(range.upperBound)
         slider.neutralValue = 0
@@ -168,13 +181,15 @@ final class GainSlider: NSView {
         slider.setAccessibilityLabel(label)
         slider.onRelease = { [weak self] in self?.send(finished: true) }
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        valueLabel.textColor = SoundFieldPalette.title
+        valueLabel.textColor = .secondaryLabelColor
         valueLabel.alignment = .right
         resetButton.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: "Reset to 0 dB")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         resetButton.imagePosition = .imageOnly
-        resetButton.isBordered = false
-        resetButton.contentTintColor = SoundFieldPalette.text
+        resetButton.bezelStyle = .accessoryBarAction
+        resetButton.showsBorderOnlyWhileMouseInside = true
+        resetButton.controlSize = .small
+        resetButton.contentTintColor = .secondaryLabelColor
         resetButton.toolTip = "Reset to 0 dB"
         resetButton.setAccessibilityLabel("Reset \(label) to 0 dB")
         resetButton.target = self
@@ -197,7 +212,6 @@ final class GainSlider: NSView {
             slider.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
             slider.leadingAnchor.constraint(equalTo: leadingAnchor),
             slider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            slider.heightAnchor.constraint(equalToConstant: 20),
             slider.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
         if let accessory {

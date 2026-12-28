@@ -3,12 +3,7 @@ import AppKit
 /// Flat colours of the sound field, one set for each appearance.
 @MainActor
 enum SoundFieldPalette {
-    static let background = color(dark: 0x1B2426, light: 0xF5F8F7)
-    static let trough = color(dark: 0x35454A, light: 0xD6E1DF)
-    static let accent = color(dark: 0x8AC4BA, light: 0x2E7D72)
-    /// Secondary text; `title` is the stronger one.
     static let text = color(dark: 0xB9CCC9, light: 0x4A605D)
-    static let title = color(dark: 0xEDF5F3, light: 0x1A2A28)
 
     private static func color(dark: Int, light: Int) -> NSColor {
         NSColor(name: nil) { appearance in

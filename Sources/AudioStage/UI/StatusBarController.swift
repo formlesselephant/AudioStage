@@ -129,7 +129,7 @@ struct MenuBarViewModel {
 private final class MenuStatusHeaderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let clipBadgeButton = NSButton(title: "Clip", target: nil, action: nil)
-    private let dotView = NSView()
+    private let dotView = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)!)
     private let subtitleLabel = NSTextField(labelWithString: "")
 
     var onClearClipBadge: () -> Void = {}
@@ -138,30 +138,25 @@ private final class MenuStatusHeaderView: NSView {
         super.init(frame: .zero)
 
         titleLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        titleLabel.textColor = SoundFieldPalette.title
+        titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         clipBadgeButton.target = self
         clipBadgeButton.action = #selector(handleClearClip)
-        clipBadgeButton.isBordered = false
-        clipBadgeButton.font = .systemFont(ofSize: 9.5, weight: .semibold)
-        clipBadgeButton.contentTintColor = .systemOrange
-        clipBadgeButton.wantsLayer = true
-        clipBadgeButton.layer?.cornerRadius = 4
-        clipBadgeButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.18).cgColor
+        clipBadgeButton.controlSize = .small
+        clipBadgeButton.bezelColor = .systemOrange
         clipBadgeButton.toolTip = "Click to clear clip indicator"
         clipBadgeButton.isHidden = true
         clipBadgeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         clipBadgeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        dotView.wantsLayer = true
-        dotView.layer?.cornerRadius = 3.5
+        dotView.imageScaling = .scaleProportionallyUpOrDown
         dotView.translatesAutoresizingMaskIntoConstraints = false
 
         subtitleLabel.font = .systemFont(ofSize: 12)
-        subtitleLabel.textColor = SoundFieldPalette.text
+        subtitleLabel.textColor = .secondaryLabelColor
         subtitleLabel.lineBreakMode = .byWordWrapping
         subtitleLabel.maximumNumberOfLines = 2
         subtitleLabel.cell?.truncatesLastVisibleLine = true
@@ -185,9 +180,6 @@ private final class MenuStatusHeaderView: NSView {
 
             clipBadgeButton.centerYAnchor.constraint(equalTo: toggle.centerYAnchor),
             clipBadgeButton.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -8),
-            clipBadgeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
-            clipBadgeButton.heightAnchor.constraint(equalToConstant: 16),
-
             dotView.leadingAnchor.constraint(equalTo: leadingAnchor),
             dotView.topAnchor.constraint(equalTo: subtitleLabel.topAnchor, constant: 4),
             dotView.widthAnchor.constraint(equalToConstant: 7),
@@ -227,7 +219,7 @@ private final class MenuStatusHeaderView: NSView {
         titleLabel.toolTip = title
         subtitleLabel.stringValue = subtitle
         subtitleLabel.toolTip = detail ?? subtitle
-        dotView.layer?.backgroundColor = dotColor.cgColor
+        dotView.contentTintColor = dotColor
         clipBadgeButton.isHidden = !hasClip
     }
 
@@ -288,20 +280,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var hasPendingRows = false
 
     private lazy var headerView = MenuStatusHeaderView(toggle: processingSwitch)
-    private let playOnButton = PanelButton(), enableButton = PanelButton("Enable on This Device")
-    private let privacyButton = PanelButton("Open Privacy Settings"), reconnectButton = PanelButton("Reconnect")
-    private let processingSwitch = PanelSwitch()
+    private let playOnButton = NSButton(), enableButton = NSButton(title: "Enable on This Device", target: nil, action: nil)
+    private let privacyButton = NSButton(title: "Open Privacy Settings", target: nil, action: nil)
+    private let reconnectButton = NSButton(title: "Reconnect", target: nil, action: nil)
+    private let processingSwitch = NSSwitch()
     private let sourceMenu = NSMenu(title: "Source"), presetMenu = NSMenu(title: "Headphones")
     private let stageMenu = NSMenu(title: "Stage"), pluginMenu = NSMenu(title: "Plugin")
     private lazy var sourceButton = pullDown(sourceMenu)
     private lazy var presetButton = pullDown(presetMenu)
     private lazy var stageButton = pullDown(stageMenu)
-    private let pluginButton = PanelButton("None", style: .row(name: "Plugin"), height: 32)
-    private let pluginArrow = PanelButton(style: .chevron, height: 32)
-    private let matchButton = PanelButton("Match", height: 20)
+    /// The title part opens the plugin window, the arrow chooses.
+    private lazy var pluginButton = NSComboButton(title: "None", menu: pluginMenu, target: self,
+                                                  action: #selector(handleOpenPluginWindow))
+    private let matchButton = NSButton(title: "Match", target: nil, action: nil)
     private lazy var outputGain = GainSlider(range: PreferencesStore.outputGainRange, label: "Output Gain", accessory: matchButton)
     private let atmosGain = GainSlider(range: PreferencesStore.atmosGainRange, label: "Atmos Gain")
-    private let monitorButton = PanelButton("Monitor", style: .text(.left))
+    private let monitorButton = NSButton(title: "Monitor", target: nil, action: nil)
     private var problems: NSStackView?
     private lazy var panel = ControlPanel(content: buildPanel())
 
@@ -387,22 +381,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         setTitle(Self.stageTitle(newModel), on: stageButton)
 
         rebuildPluginSubmenu(pluginNames: newModel.availablePluginNames, selectedName: newModel.selectedPluginName)
-        pluginButton.title = newModel.selectedPluginName ?? "None"
+        let plugin = newModel.selectedPluginName ?? "None"
+        pluginButton.title = Self.fitted(plugin, width: 160)
         pluginButton.toolTip = newModel.canOpenPluginWindow ? "Open \(newModel.selectedPluginName ?? "Plugin")" : "Choose a Plugin"
-        pluginButton.setAccessibilityLabel("Plugin, \(pluginButton.title)")
+        pluginButton.setAccessibilityLabel("Plugin, \(plugin)")
 
         outputGain.show(newModel.outputGainDB)
         atmosGain.show(newModel.atmosGainDB)
         atmosGain.isHidden = newModel.sourceMode != .atmos714
         matchButton.title = newModel.isMatchingDryLevel ? "Matching…" : "Match"
         matchButton.isEnabled = newModel.canMatchDryLevel && !newModel.isMatchingDryLevel
-        for control in [stageButton, pluginButton, pluginArrow] as [NSControl] { control.isEnabled = newModel.canEditSound }
+        for control in [stageButton, pluginButton] as [NSControl] { control.isEnabled = newModel.canEditSound }
         outputGain.isEnabled = newModel.canEditSound
         atmosGain.isEnabled = newModel.canEditSound
 
-        monitorButton.color = newModel.isSignalMonitorVisible ? SoundFieldPalette.accent : SoundFieldPalette.text
+        monitorButton.state = newModel.isSignalMonitorVisible ? .on : .off
         monitorButton.setAccessibilityValue(newModel.isSignalMonitorVisible ? "Open" : "Closed")
         if panel.isVisible { panel.fit() }
+    }
+
+    /// A combo button cuts a long title off against its edge, so shorten it beforehand.
+    private static func fitted(_ text: String, width: CGFloat) -> String {
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]
+        var cut = text
+        while (cut as NSString).size(withAttributes: attributes).width > width, cut.count > 1 {
+            cut = String(cut.dropLast(cut.hasSuffix("…") ? 2 : 1)) + "…"
+        }
+        return cut
     }
 
     static func sourceTitle(_ model: MenuBarViewModel) -> String {
@@ -435,7 +440,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         openMenus = max(0, openMenus - 1)
-        clearHover() // The menu kept the pointer's leaving to itself.
         // The chosen item still has to deliver its action, so keep it alive until then.
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
             MainActor.assumeIsolated {
@@ -447,17 +451,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func panelDidClose() {
         openMenus = 0
-        clearHover()
         statusItem.button?.highlight(false)
         actions.onDidClose()
-    }
-
-    private func clearHover() {
-        func clear(_ view: NSView) {
-            (view as? PanelHovering)?.isHovering = false
-            view.subviews.forEach(clear)
-        }
-        if let content = panel.contentView { clear(content) }
     }
 
     // MARK: - Private Setup
@@ -501,8 +496,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func pullDown(_ menu: NSMenu) -> NSPopUpButton {
         menu.autoenablesItems = false
         menu.delegate = self
-        let button = PanelPopUp(name: menu.title)
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.setAccessibilityLabel(menu.title)
         button.menu = menu
+        (button.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
         (button.cell as? NSPopUpButtonCell)?.altersStateOfSelectedItem = false
         return button
     }
@@ -512,7 +509,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         button.menu?.insertItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""), at: 0)
         button.synchronizeTitleAndSelectedItem()
         button.toolTip = title
-        button.needsDisplay = true
     }
 
     private func buildPanel() -> NSView {
@@ -527,25 +523,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         wire(privacyButton, #selector(handleOpenPrivacySettings))
         wire(reconnectButton, #selector(handleReconnect))
         wire(matchButton, #selector(handleMatchDryLevel))
+        matchButton.controlSize = .small
         matchButton.toolTip = "Match Bypass Loudness"
         matchButton.setAccessibilityLabel("Match Bypass Loudness")
-        matchButton.color = SoundFieldPalette.title
-        matchButton.isFilled = true
         wire(monitorButton, #selector(handleToggleSignalMonitor), key: "m")
-        let settings = PanelButton("Settings")
+        monitorButton.setButtonType(.pushOnPushOff)
+        let settings = NSButton(title: "Settings", target: nil, action: nil)
         wire(settings, #selector(handleOpenSettings), key: ",")
-        let quit = PanelButton("Quit", style: .text(.right))
+        let quit = NSButton(title: "Quit", target: nil, action: nil)
         wire(quit, #selector(handleQuit), key: "q")
 
-        wire(processingSwitch, #selector(handleToggleBypass))
+        processingSwitch.target = self
+        processingSwitch.action = #selector(handleToggleBypass)
         processingSwitch.setAccessibilityLabel("AudioStage processing")
         pluginMenu.autoenablesItems = false
         pluginMenu.delegate = self
-        wire(pluginButton, #selector(handleOpenPluginWindow))
-        wire(pluginArrow, #selector(handleChoosePlugin))
-        pluginArrow.toolTip = "Choose a Plugin"
-        pluginArrow.setAccessibilityLabel("Choose a Plugin")
-        pluginArrow.color = SoundFieldPalette.text
         outputGain.onChange = { [weak self] in self?.actions.onOutputGain($0, $1) }
         atmosGain.onChange = { [weak self] in self?.actions.onAtmosGain($0, $1) }
 
@@ -561,58 +553,41 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
             return stack
         }
-        // The plugin row is two buttons: the text opens the window, the chevron chooses.
-        let pluginRow = NSView()
-        for view in [pluginButton, pluginArrow] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            pluginRow.addSubview(view)
-            view.topAnchor.constraint(equalTo: pluginRow.topAnchor).isActive = true
-            view.bottomAnchor.constraint(equalTo: pluginRow.bottomAnchor).isActive = true
+        func line() -> NSBox {
+            let line = NSBox()
+            line.boxType = .separator
+            return line
         }
-        let footer = NSView()
-        for view in [monitorButton, settings, quit] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            footer.addSubview(view)
-            view.topAnchor.constraint(equalTo: footer.topAnchor).isActive = true
-            view.bottomAnchor.constraint(equalTo: footer.bottomAnchor).isActive = true
-        }
-        NSLayoutConstraint.activate([
-            pluginButton.leadingAnchor.constraint(equalTo: pluginRow.leadingAnchor),
-            pluginButton.trailingAnchor.constraint(equalTo: pluginArrow.leadingAnchor),
-            pluginArrow.trailingAnchor.constraint(equalTo: pluginRow.trailingAnchor),
-            pluginArrow.widthAnchor.constraint(equalToConstant: 22),
-            monitorButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
-            settings.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
-            quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor)
-        ])
 
-        let problems = stack([playOnButton, enableButton, privacyButton, reconnectButton], spacing: 4)
-        for button in [playOnButton, enableButton, privacyButton, reconnectButton] {
-            button.isFilled = true
-            button.color = SoundFieldPalette.title
+        // A long value is cut short, it never widens the panel.
+        let choices: [NSControl] = [sourceButton, presetButton, stageButton, pluginButton]
+        for control in choices {
+            control.setContentHuggingPriority(.init(1), for: .horizontal)
+            control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        let rows = stack([sourceButton, presetButton, stageButton, pluginRow], spacing: 0)
+        let rows = NSGridView(views: zip([sourceMenu, presetMenu, stageMenu, pluginMenu], choices)
+            .map { [NSTextField(labelWithString: $0.title), $1] })
+        rows.yPlacement = .center // A combo button reports no baseline.
+        rows.rowSpacing = 8
+        rows.columnSpacing = 10
+        rows.column(at: 1).xPlacement = .fill
+        pluginButton.alignment = .left
+
+        let footer = NSStackView()
+        footer.setViews([monitorButton], in: .leading)
+        footer.setViews([settings], in: .center)
+        footer.setViews([quit], in: .trailing)
+
+        let problems = stack([playOnButton, enableButton, privacyButton, reconnectButton], spacing: 6)
         let gains = stack([outputGain, atmosGain], spacing: 8)
-        let lines = [PanelLineView(), PanelLineView(), PanelLineView()]
-        let root = stack([headerView, problems, lines[0], rows, lines[1], gains, lines[2], footer], spacing: 8)
-        // Text stands 16 pt in. Rows and buttons reach 8 pt further, for their hover ground.
-        for constraint in root.constraints where constraint.firstAttribute == .leading || constraint.firstAttribute == .trailing {
-            guard let view = constraint.firstItem as? NSView, view.superview === root else { continue }
-            let inset: CGFloat = view === rows || view === footer || view === problems ? 8 : 16
-            constraint.constant = constraint.firstAttribute == .leading ? inset : -inset
+        let root = stack([headerView, problems, line(), rows, line(), gains, line(), footer], spacing: 12)
+        root.edgeInsets = NSEdgeInsets(top: 16, left: 0, bottom: 12, right: 0)
+        for constraint in root.constraints where (constraint.firstItem as? NSView)?.superview === root {
+            if constraint.firstAttribute == .leading { constraint.constant = 16 }
+            if constraint.firstAttribute == .trailing { constraint.constant = -16 }
         }
-        root.edgeInsets = NSEdgeInsets(top: 16, left: 0, bottom: 10, right: 0)
-        root.setCustomSpacing(12, after: headerView)
-        root.setCustomSpacing(12, after: problems)
-        root.setCustomSpacing(12, after: lines[1])
-        root.setCustomSpacing(12, after: gains)
         self.problems = problems
         return root
-    }
-
-    @objc private func handleChoosePlugin() {
-        pluginMenu.popUp(positioning: nil, at: NSPoint(x: pluginArrow.bounds.maxX - pluginMenu.size.width,
-                                                       y: pluginArrow.bounds.maxY + 4), in: pluginArrow)
     }
 
     private var anchor: NSRect? {
