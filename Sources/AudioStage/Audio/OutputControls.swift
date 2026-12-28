@@ -82,6 +82,8 @@ struct OutputControls {
     /// False for a fixed-level DAC, whose loudness is set on the hardware.
     var hasVolume: Bool { elements(.volume).contains { io.writable(id, .volume, $0) } }
 
+    var hasMute: Bool { [UInt32(0), 1, 2].contains { io.has(id, .mute, $0) } }
+
     /// Never use an average to authorize playback; one channel can still be at full volume.
     func levels() -> [UInt32: Float]? {
         guard valid else { return nil }

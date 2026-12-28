@@ -1950,7 +1950,7 @@ extension AppController {
                     self.updateStreamObserverState()
                     return
                 }
-                // Unknown ownership needs the user. A DAC without mute waits for them to unmute.
+                // Unknown ownership needs the user.
                 if attempt >= 10, self.virtualReceiver.recoveryOutcome == .needsAttention { return }
             }
         }

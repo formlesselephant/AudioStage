@@ -311,6 +311,24 @@ import Testing
         }
     }
 
+    /// Muting on a DAC without a mute control used to leave the Mac on the receiver for good.
+    @Test(arguments: [false, true]) func aMutedDACWithoutMuteIsHandedBack(_ fixed: Bool) throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            rig.io.dacMute = false
+            try rig.engage(manager)
+            if fixed { rig.io.fixedLevel = 11 }
+            rig.io.virtual.mute = 1
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .resolved && rig.current == 11)
+            #expect(rig.io.physical.volume == (fixed ? 0.6 : 0))
+            guard !fixed else { return }
+            rig.io.physical.volume = 0.3
+            try rig.engage(manager)
+            #expect(rig.io.virtual == State(volume: 0.3), "the old mute must not block the next session")
+        }
+    }
+
     @Test func volumeUpWorksAfterAnUnverifiedStart() throws {
         let rig = Rig(), manager = rig.make()
         rig.io.physical.volume = 0.3

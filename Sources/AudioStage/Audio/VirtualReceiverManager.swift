@@ -53,7 +53,7 @@ extension ReceiverRecovery {
             if !claiming {
                 let target = OutputControls(id: dac, uid: physical, io: devices.controls)
                 let slider = OutputControls(id: receiver, uid: virtual, io: devices.controls)
-                guard VirtualReceiverManager.applyReductions(target, slider, reference: referenceLevel, current: {
+                guard VirtualReceiverManager.applyReductions(target, slider, reference: referenceLevel, leaving: true, current: {
                     (try? self.devices.defaultID()) == receiver && self.devices.isReceiver(receiver, virtual)
                 }) else { throw CoreAudioError.invalidPropertyData("Output reduction not confirmed") }
             }
@@ -345,10 +345,17 @@ final class VirtualReceiverManager {
     }
 
     fileprivate static func applyReductions(_ physical: OutputControls, _ slider: OutputControls,
-                                            reference: Float?, current: () -> Bool) -> Bool {
+                                            reference: Float?, leaving: Bool = false, current: () -> Bool) -> Bool {
         guard let mute = slider.value(.mute), let level = slider.value(.volume) else { return false }
         if mute == 1 {
-            guard current(), physical.apply(.mute, 1, reductionsOnly: true) else { return false }
+            guard current() else { return false }
+            if leaving && !physical.hasMute {
+                // Such a DAC can never be muted, and waiting for it would strand the Mac on the
+                // receiver. Zero volume is equally silent. With neither, it plays as macOS would.
+                guard !physical.hasVolume || physical.apply(.volume, 0) else { return false }
+            } else {
+                guard physical.apply(.mute, 1, reductionsOnly: true) else { return false }
+            }
         }
         if let reference, level < reference {
             guard current(), physical.protect(ceiling: min(level, 0.66), previous: [:]) != nil else { return false }
@@ -357,8 +364,10 @@ final class VirtualReceiverManager {
     }
 
     private func seed(_ physical: OutputControls, _ slider: OutputControls) -> Bool {
-        let hasMute = [UInt32(0), 1, 2].contains { physical.io.has(physical.id, .mute, $0) }
+        let hasMute = physical.hasMute
         let mute = physical.value(.mute)
+        // A mute left over from an earlier session has nothing to follow on this DAC.
+        if !hasMute, slider.value(.mute) == 1 { _ = slider.apply(.mute, 0) }
         guard !hasMute || mute != nil, let level = physical.levels()?.values.min(),
               mirror.seed(from: physical, to: slider),
               let actual = slider.value(.volume), abs(actual - level) <= 0.02 else { return false }
