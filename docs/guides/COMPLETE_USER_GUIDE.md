@@ -219,12 +219,14 @@ Active whenever a BRIR (non-`Built-in`) is selected. Five pure time-scale tiers 
 
 ## 3.6 `Signal Monitor (⌘M)` (Complete Readout Reference)
 
-Resizable (`348×216` to `820×460`) and pinnable; consumes **`0.0%` idle CPU** when closed.
+Freely resizable (from `340×284`) and pinnable. It stops drawing in silence and does nothing while closed or covered.
 
-- **Header**: Live DSP chain summary (e.g., `7.1.4 Receiver → Cinema - ASH Focus → ZL Equalizer 2 → +2.0 dB → DAC`), sample rate, and total latency (including `2.0 ms` lookahead limiter latency when not bypassed).
-- **Spatial Stage View**:
-  - **Atmos 7.1.4 Active**: 7 outer Bed micro-bars (`C / L / R / Ls / Rs / Lb / Rb`), 4 inner Height orbs (`Tfl / Tfr / Trl / Trr`), and an independent `120 Hz` 2nd-order Butterworth post-LPF `LFE` bar.
-  - **Stereo Active**: Dynamically matches live DSP topology (`L/R` when `Off`/Bypassed; `L/R` or `L/C/R` in `Nearfield`; 4–7 virtual speaker polar ring in `Surround 4.0 / 6.0`).
+- **Two views**: the cube or circle button in the title bar switches between the room and the view from above. The choice is remembered.
+  - **Room**: seen from behind the listening point. Pins grow out of the walls and ceiling where the sound comes from, and longer means louder. Bass (`LFE`) raises waves on the floor. The circle on each speaker grows with its level.
+  - **Top view**: one shape that leans toward the sound. Overhead sound is a firmer tone inside it, and bass is the firmest tone, growing from the centre.
+- **Speakers**: `7.1.4` shows all 11 speakers. Stereo shows the speakers of the chosen room. With `Stage` off or in Bypass, stereo shows only left and right.
+- **Eye button**: hides the sound field and keeps the speakers.
+- **Pointer over the window**: shows channel names, the full DSP chain, sample rate, latency, `DSP Load`, peak and `Gain Delta`.
 - **Output & Safety Footer**:
   - Stereo `L / R` peak bars with `1.5 s` peak-hold markers and numeric `dBFS`.
   - **3-State Safety Badge (`v3.8.0`)**:

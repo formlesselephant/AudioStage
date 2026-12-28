@@ -164,7 +164,8 @@ final class AppController: AURequestHost {
     )
     private lazy var signalMonitorController = SignalMonitorWindowController(
         pin: monitorPin,
-        showsSoundField: preferences.showsSoundField
+        showsSoundField: preferences.showsSoundField,
+        showsTopView: preferences.showsMonitorTopView
     )
     private let streamObserver = AppleMusicStreamObserver()
     private let sampleRateController = SampleRateController()
@@ -258,6 +259,9 @@ final class AppController: AURequestHost {
         }
         signalMonitorController.onSoundFieldChanged = { [weak self] shown in
             self?.preferences.showsSoundField = shown
+        }
+        signalMonitorController.onTopViewChanged = { [weak self] shown in
+            self?.preferences.showsMonitorTopView = shown
         }
         monitorPin.onChange = { [weak self] pinned in
             self?.preferences.isSignalMonitorPinned = pinned
@@ -2677,6 +2681,8 @@ extension AppController {
 
     private func buildSignalMonitorState() -> SignalMonitorState {
         let telemetry = pipeline.readTelemetrySnapshot()
+        // The monitor keeps the room's speakers through silence; only Stage Off and Bypass remove them.
+        let roomMask = pipeline.isBypassed ? nil : SignalMonitorWindowController.roomMask(for: pipeline.effectiveSpatialMode)
         guard case .running = pipeline.state else {
             let reason: String
             switch pipeline.state {
@@ -2691,7 +2697,8 @@ extension AppController {
             default:
                 reason = "Idle"
             }
-            return SignalMonitorState(isRunning: false, title: reason, chainSummary: reason, telemetry: telemetry)
+            return SignalMonitorState(isRunning: false, title: reason, chainSummary: reason,
+                                      roomMask: roomMask, telemetry: telemetry)
         }
 
         // Only what the sound really passes through is named.
@@ -2735,8 +2742,8 @@ extension AppController {
 
         let title = pipeline.isBypassed ? "Bypassed"
             : [atmos ? "7.1.4" : "Stereo", room].compactMap { $0 }.joined(separator: " · ")
-        return SignalMonitorState(isRunning: true, title: title,
-                                  chainSummary: nodes.joined(separator: " → "), telemetry: telemetry)
+        return SignalMonitorState(isRunning: true, title: title, chainSummary: nodes.joined(separator: " → "),
+                                  roomMask: roomMask, telemetry: telemetry)
     }
 
     // MARK: - Menu Bar ViewModel

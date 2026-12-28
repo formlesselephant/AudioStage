@@ -31,7 +31,7 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
   - Run `None` (zero overhead) or any installed macOS `aufx` Audio Unit (recommended: **ZL Audio: ZL Equalizer 2** for minimum-phase B&K 5128 headphone calibration) with per-device `fullState` persistence, crash-invalidation auto-bypass, and a pinnable floating UI (`⌘E`).
 - **Gain Staging, Per-Device Profiles & Live `Signal Monitor` (`Settings ▸`)**:
   - **Pre-EQ `Atmos Gain`** (`-6 dB` to `+4 dB`, default `0 dB`) and **Post-EQ `Output Gain`** (`-6.0 dB` to `+6.0 dB`, `0.0 dB` bit-perfect bypass) with hardened **`Match Dry Level`** (`3.5 s` window, `-3.5 dBFS` peak safety ceiling).
-  - **Live `Signal Monitor` (`⌘M`)**: resizable floating panel (`348×216` to `820×460`, `0.0%` idle overhead when closed) showing active DSP chain, sample rate & total latency (including `2.0 ms` limiter lookahead), 30 Hz VU-smoothed spatial stage (**Atmos 7.1.4** + dynamic **Stereo** virtual speakers), stereo peak meter with `1.5 s` peak hold, `Gain Delta`, `DSP Load`, and 3-state **`Clean` / `Limit · -X.X dB` / `Clip · N`** badge.
+  - **Live `Signal Monitor` (`⌘M`)**: freely resizable floating panel with a room view and a top view of the sound around you (**Atmos 7.1.4** and **Stereo**), the active DSP chain, sample rate and latency on hover, stereo peak meter with `1.5 s` peak hold, `Gain Delta`, `DSP Load`, and 3-state **`Clean` / `Limit · -X.X dB` / `Clip · N`** badge.
   - **Per-Device Profiles & `Launch at Login`**: remembers AU plugin state, Stereo/Atmos Stage settings, `Atmos Gain`, and `Output Gain` independently per output device, plus native `SMAppService` login-item support, `Auto Sample Rate`, and `Auto Standby` (`0.0% CPU` after 30 s of silence).
 
 ## Signal Chain

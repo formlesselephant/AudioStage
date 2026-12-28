@@ -1,10 +1,10 @@
 import AppKit
 
 /// Stays open while the user changes one thing after another. A system menu closes on every
-/// choice, and a popover always draws an arrow, so this is a plain panel with system controls.
+/// choice, and a popover always draws an arrow, so this is a plain panel.
 @MainActor
 final class ControlPanel: NSPanel, NSWindowDelegate {
-    static let width: CGFloat = 346
+    static let width: CGFloat = 320
 
     var onClose: () -> Void = {}
     /// The status item toggles the panel itself, so a click there must not close it first.
@@ -27,12 +27,7 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
         title = "AudioStage"
         delegate = self
 
-        // The mask shapes the window itself, so the system shadow follows the corners.
-        let background = NSVisualEffectView()
-        background.material = .menu
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.mask(radius: 12)
+        let background = PanelGroundView()
         content.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(content)
         NSLayoutConstraint.activate([
@@ -119,18 +114,6 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
         let x = min(max(anchor.minX, visible.minX + 8), visible.maxX - Self.width - 8)
         setFrameTopLeftPoint(NSPoint(x: x, y: min(anchor.minY, visible.maxY) - 6))
     }
-
-    private static func mask(radius: CGFloat) -> NSImage {
-        let side = radius * 2 + 1
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
-    }
 }
 
 extension NSWindow {
@@ -147,6 +130,10 @@ extension NSWindow {
 @MainActor
 final class GainSlider: NSView {
     private final class Slider: NSSlider {
+        override class var cellClass: AnyClass? {
+            get { GainSliderCell.self }
+            set {}
+        }
         var isTracking = false
         var onRelease: () -> Void = {}
         override func mouseDown(with event: NSEvent) {
@@ -159,53 +146,66 @@ final class GainSlider: NSView {
     }
 
     private let slider = Slider()
+    private let nameLabel: NSTextField
     private let valueLabel = NSTextField(labelWithString: "")
     let resetButton = NSButton()
     private var lastSent: Float?
     private var shown: Float?
     var onChange: (_ db: Float, _ finished: Bool) -> Void = { _, _ in }
 
-    init(range: ClosedRange<Float>, label: String) {
+    /// `accessory` sits on the name's line, before the reset icon.
+    init(range: ClosedRange<Float>, label: String, accessory: NSView? = nil) {
+        nameLabel = NSTextField(labelWithString: label)
         super.init(frame: .zero)
+        nameLabel.font = .systemFont(ofSize: 13)
+        nameLabel.textColor = SoundFieldPalette.text
         slider.minValue = Double(range.lowerBound)
         slider.maxValue = Double(range.upperBound)
         slider.neutralValue = 0
-        slider.controlSize = .small
         slider.isContinuous = true
         slider.target = self
         slider.action = #selector(changed)
         slider.setAccessibilityLabel(label)
         slider.onRelease = { [weak self] in self?.send(finished: true) }
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        valueLabel.textColor = .secondaryLabelColor
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        valueLabel.textColor = SoundFieldPalette.title
         valueLabel.alignment = .right
         resetButton.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: "Reset to 0 dB")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         resetButton.imagePosition = .imageOnly
         resetButton.isBordered = false
-        resetButton.contentTintColor = .secondaryLabelColor
+        resetButton.contentTintColor = SoundFieldPalette.text
         resetButton.toolTip = "Reset to 0 dB"
         resetButton.setAccessibilityLabel("Reset \(label) to 0 dB")
         resetButton.target = self
         resetButton.action = #selector(reset)
         resetButton.isHidden = true
-        for view in [slider, valueLabel, resetButton] {
+        for view in [nameLabel, slider, valueLabel, resetButton] + [accessory].compactMap({ $0 }) {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            slider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            slider.centerYAnchor.constraint(equalTo: centerYAnchor),
-            slider.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
-            valueLabel.leadingAnchor.constraint(equalTo: slider.trailingAnchor, constant: 6),
-            resetButton.leadingAnchor.constraint(equalTo: valueLabel.trailingAnchor, constant: 4),
-            resetButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            resetButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            nameLabel.topAnchor.constraint(equalTo: topAnchor),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            valueLabel.firstBaselineAnchor.constraint(equalTo: nameLabel.firstBaselineAnchor),
+            valueLabel.widthAnchor.constraint(equalToConstant: 66),
+            resetButton.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
+            resetButton.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
             resetButton.widthAnchor.constraint(equalToConstant: 16),
-            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            valueLabel.widthAnchor.constraint(equalToConstant: 54),
-            heightAnchor.constraint(equalToConstant: 22)
+            resetButton.heightAnchor.constraint(equalToConstant: 16),
+            slider.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
+            slider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            slider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            slider.heightAnchor.constraint(equalToConstant: 20),
+            slider.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+        if let accessory {
+            NSLayoutConstraint.activate([
+                accessory.trailingAnchor.constraint(equalTo: resetButton.leadingAnchor, constant: -4),
+                accessory.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor)
+            ])
+        }
     }
 
     @available(*, unavailable)

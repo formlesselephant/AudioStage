@@ -3,12 +3,12 @@ import AppKit
 /// Flat colours of the sound field, one set for each appearance.
 @MainActor
 enum SoundFieldPalette {
-    static let background = color(dark: 0x1E282A, light: 0xF3F7F6)
+    static let background = color(dark: 0x1B2426, light: 0xF5F8F7)
     static let trough = color(dark: 0x35454A, light: 0xD6E1DF)
-    static let accent = color(dark: 0x8ABFB6, light: 0x4F9C90)
-    static let field = color(dark: 0x3C5F5C, light: 0xBCDDD7)
-    static let sky = color(dark: 0xDDF1ED, light: 0x23645B)
+    static let accent = color(dark: 0x8AC4BA, light: 0x2E7D72)
+    /// Secondary text; `title` is the stronger one.
     static let text = color(dark: 0xB9CCC9, light: 0x4A605D)
+    static let title = color(dark: 0xEDF5F3, light: 0x1A2A28)
 
     private static func color(dark: Int, light: Int) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -19,65 +19,131 @@ enum SoundFieldPalette {
     }
 }
 
-/// The room seen from above, with the listener in the middle. Speakers are dots that grow with
-/// their level, and one soft shape leans toward wherever the sound comes from. Everything is laid
-/// out on a 340 × 284 canvas that is scaled to the window and centred.
+/// The sound around the listener, either as a room seen from behind the listening point or flat
+/// from above. The picture fills the window; text keeps its size in points.
 @MainActor
 final class SoundFieldView: NSView {
-    private struct Speaker {
+    struct Speaker {
         let channel: Int
         let label: String
-        /// Degrees clockwise from the front.
-        let azimuth: CGFloat
-        let stereoBit: UInt8
+        /// Degrees clockwise from the front, as the top view places it.
+        let azimuth: Double
+        /// Where its cabinet hangs in the room view.
+        let position: Vector
+        var stereoBit: UInt8 = 0
+        var isOverhead: Bool { position.y >= RoomGeometry.height }
     }
 
+    /// How levels become the 0…1 the picture draws. To be tuned by ear with real music: `floor`
+    /// and `ceiling` are block RMS in dBFS, so quiet music near -40 dB is plainly visible and loud
+    /// music near -12 dB stays short of the limit. The engine already attacks at once and releases
+    /// within about 120 ms; the view only softens the rise and limits how fast a level may fall.
+    enum Loudness {
+        static let floor = -60.0
+        static let ceiling = -3.0
+        static let riseSeconds = 0.05
+        /// Of the whole range, per second.
+        static let fallPerSecond = 1.1
+
+        static func level(rms: Float) -> Double {
+            guard rms > 1e-6 else { return 0 }
+            return max(0, min(1, (20 * log10(Double(rms)) - floor) / (ceiling - floor)))
+        }
+
+        static func follow(_ level: Double, toward target: Double, dt: Double) -> Double {
+            let next = target > level ? level + (target - level) * (1 - exp(-dt / riseSeconds))
+                : max(target, level - fallPerSecond * dt)
+            // Close enough is there, so that a still picture stops being drawn.
+            return abs(target - next) < 0.002 ? target : next
+        }
+    }
+
+    private static let ear = RoomGeometry.ear
     private static let bed = [
-        Speaker(channel: 2, label: "C", azimuth: 0, stereoBit: 1 << 2),
-        Speaker(channel: 0, label: "L", azimuth: -38, stereoBit: 1 << 0),
-        Speaker(channel: 1, label: "R", azimuth: 38, stereoBit: 1 << 1),
-        Speaker(channel: 4, label: "Ls", azimuth: -95, stereoBit: 1 << 3),
-        Speaker(channel: 5, label: "Rs", azimuth: 95, stereoBit: 1 << 4),
-        Speaker(channel: 6, label: "Lb", azimuth: -142, stereoBit: 1 << 5),
-        Speaker(channel: 7, label: "Rb", azimuth: 142, stereoBit: 1 << 6)
+        Speaker(channel: 2, label: "C", azimuth: 0, position: Vector(0, ear, 1), stereoBit: 1 << 2),
+        Speaker(channel: 0, label: "L", azimuth: -38, position: Vector(-0.76, ear, 1), stereoBit: 1 << 0),
+        Speaker(channel: 1, label: "R", azimuth: 38, position: Vector(0.76, ear, 1), stereoBit: 1 << 1),
+        Speaker(channel: 4, label: "Ls", azimuth: -95, position: Vector(-1, ear, -0.02), stereoBit: 1 << 3),
+        Speaker(channel: 5, label: "Rs", azimuth: 95, position: Vector(1, ear, -0.02), stereoBit: 1 << 4),
+        Speaker(channel: 6, label: "Lb", azimuth: -142, position: Vector(-1, ear, -0.74), stereoBit: 1 << 5),
+        Speaker(channel: 7, label: "Rb", azimuth: 142, position: Vector(1, ear, -0.74), stereoBit: 1 << 6)
     ]
-    private static let sky: [(channel: Int, label: String, x: CGFloat, y: CGFloat)] = [
-        (8, "Tfl", -48, -30), (9, "Tfr", 48, -30), (10, "Trl", -48, 30), (11, "Trr", 48, 30)
+    private static let overhead = [
+        Speaker(channel: 8, label: "Tfl", azimuth: -42, position: Vector(-0.56, RoomGeometry.height, 0.55)),
+        Speaker(channel: 9, label: "Tfr", azimuth: 42, position: Vector(0.56, RoomGeometry.height, 0.55)),
+        Speaker(channel: 10, label: "Trl", azimuth: -138, position: Vector(-0.56, RoomGeometry.height, -0.5)),
+        Speaker(channel: 11, label: "Trr", azimuth: 138, position: Vector(0.56, RoomGeometry.height, -0.5))
     ]
-    private static let canvas = NSSize(width: 340, height: 284)
-    private static let center = NSPoint(x: 170, y: 118)
-    private static let radii = NSSize(width: 132, height: 76)
+    /// Without a room, stereo is two earphones: straight left and straight right.
+    private static let direct = [
+        Speaker(channel: 0, label: "L", azimuth: -90, position: Vector(-1, ear, 0), stereoBit: 1 << 0),
+        Speaker(channel: 1, label: "R", azimuth: 90, position: Vector(1, ear, 0), stereoBit: 1 << 1)
+    ]
+
+    /// `roomMask` is nil while Stage is off.
+    static func speakers(isMultichannel: Bool, roomMask: UInt8?) -> [Speaker] {
+        if isMultichannel { return bed + overhead }
+        guard let roomMask else { return direct }
+        return bed.filter { roomMask & $0.stereoBit != 0 }
+    }
 
     private struct Picture: Equatable {
         var isRunning = false
         var isMultichannel = false
-        /// Stereo speakers with something to show, as in `RenderTelemetrySnapshot.stereoSpeakerMask`.
-        var stereoMask: UInt8 = 0b11
-        var levels = [CGFloat](repeating: 0, count: 12)
-        var peaks: [Float] = [0, 0]
-        var holds: [Float] = [0, 0]
+        /// The room's stereo speakers, in the bits of `RenderTelemetrySnapshot.stereoSpeakerMask`.
+        var roomMask: UInt8?
+        var levels = SIMD16<Double>()
+        var peaks = SIMD2<Float>()
+        var holds = SIMD2<Float>()
         var reducesMotion = false
     }
 
+    /// Room kept at the bottom for the meters, and above them for the chain and readings, so that
+    /// hovering moves nothing.
+    private static let footerHeight: CGFloat = 72
+    private static let topMargin: CGFloat = 26
+    private static let margin: CGFloat = 16
+
     private var picture = Picture()
-    private var holdTicks = [0, 0]
+    private var holdSeconds = SIMD2<Double>()
+    /// Past levels, so that pins and floor waves can lag behind their speakers.
+    private var history = [(time: Double, levels: SIMD16<Double>)](repeating: (-.infinity, SIMD16()), count: 64)
+    private var newest = 0
+    private var clock = 0.0
+    private var past = [SIMD16<Double>](repeating: SIMD16(), count: 12)
+    /// Silent, and everything has come to rest.
+    private(set) var isSettled = true
+    private let room = RoomScene()
     private let names = NamesView()
-    /// Placed under the speakers, wherever the canvas lands.
-    var footer: NSView? {
-        didSet {
-            if let footer { addSubview(footer) }
-            needsLayout = true
-        }
-    }
+    private let footer = FooterView()
+
     var showsField = true {
         didSet { if showsField != oldValue { needsDisplay = true } }
+    }
+    var showsTopView = false {
+        didSet {
+            guard showsTopView != oldValue else { return }
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.25
+                layer?.add(fade, forKey: "view")
+            }
+            needsDisplay = true
+            names.needsDisplay = true
+        }
     }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
         names.owner = self
         names.alphaValue = 0
         addSubview(names)
+        footer.alphaValue = 0
+        footer.setAccessibilityElement(true)
+        footer.setAccessibilityRole(.staticText)
+        addSubview(footer)
     }
 
     @available(*, unavailable)
@@ -92,182 +158,206 @@ final class SoundFieldView: NSView {
         }
     }
 
-    /// Called 30 times a second. Levels rise in 85 ms and fall in 280 ms.
-    func update(isRunning: Bool, isMultichannel: Bool, stereoMask: UInt8, channelRMS: [Float],
-                peakL: Float, peakR: Float, dt: CGFloat = 1.0 / 30.0) {
+    var showsFooter: Bool = false {
+        didSet {
+            guard showsFooter != oldValue else { return }
+            footer.animator().alphaValue = showsFooter ? 1 : 0
+        }
+    }
+
+    /// The width of the chain and the readings, the same as the level bars.
+    var footerWidth: CGFloat { max(0, bounds.width - 2 * Self.margin) }
+    static var footerFont: NSFont { .monospacedDigitSystemFont(ofSize: 10, weight: .regular) }
+
+    /// The part of the window the room or the flat view is drawn in.
+    static func stage(in size: CGSize) -> CGRect {
+        CGRect(x: 0, y: topMargin, width: size.width, height: max(1, size.height - topMargin - footerHeight))
+    }
+
+    /// `chain` is already broken into at most two lines.
+    func showText(chain: [String], readings: [String], fullChain: String) {
+        guard chain != footer.chain || readings != footer.readings else { return }
+        footer.chain = chain
+        footer.readings = readings
+        footer.toolTip = fullChain
+        footer.setAccessibilityLabel(([fullChain] + readings).joined(separator: ", "))
+        footer.needsDisplay = true
+    }
+
+    func update(isRunning: Bool, isMultichannel: Bool, roomMask: UInt8?, channelRMS: [Float],
+                peakL: Float, peakR: Float, dt: Double = 1.0 / 30.0,
+                reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
         var next = picture
         next.isRunning = isRunning
         next.isMultichannel = isMultichannel
-        next.stereoMask = stereoMask
-        next.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        next.roomMask = roomMask
+        next.reducesMotion = reducesMotion
         for i in 0..<12 {
-            let rms = isRunning && i < channelRMS.count ? channelRMS[i] : 0
-            let target = rms > 1e-5 ? max(0, min(1, (CGFloat(20 * log10f(rms)) + 54) / 48)) : 0
-            let previous = next.levels[i]
-            let level = previous + (target - previous) * (1 - exp(-dt / (target >= previous ? 0.085 : 0.280)))
-            // Close enough is there, so that a still picture stops being drawn.
-            next.levels[i] = abs(target - level) < 0.002 ? target : level
+            let target = isRunning && i < channelRMS.count ? Loudness.level(rms: channelRMS[i]) : 0
+            next.levels[i] = Loudness.follow(next.levels[i], toward: target, dt: dt)
         }
-        next.peaks = isRunning ? [peakL, peakR] : [0, 0]
         for i in 0..<2 {
+            // Below the bars' -48 dB nothing shows.
+            let peak = i == 0 ? peakL : peakR
+            next.peaks[i] = isRunning && peak > 0.004 ? peak : 0
             if !isRunning {
                 next.holds[i] = 0
-                holdTicks[i] = 0
+                holdSeconds[i] = 0
             } else if next.peaks[i] >= next.holds[i] {
                 next.holds[i] = next.peaks[i]
-                holdTicks[i] = 45 // 1.5 s
-            } else if holdTicks[i] > 0 {
-                holdTicks[i] -= 1
+                holdSeconds[i] = 1.5
+            } else if holdSeconds[i] > 0 {
+                holdSeconds[i] -= dt
             } else {
-                next.holds[i] *= 0.92
-                if next.holds[i] < 1e-4 { next.holds[i] = 0 }
+                next.holds[i] *= Float(pow(0.92, dt * 30))
+                if next.holds[i] < 0.004 { next.holds[i] = 0 }
             }
         }
-        guard next != picture else { return }
-        if (next.isMultichannel, next.stereoMask) != (picture.isMultichannel, picture.stereoMask) {
+
+        clock += dt
+        newest = (newest + 1) % history.count
+        history[newest] = (clock, next.levels)
+        var changed = next != picture
+        for i in 0..<past.count {
+            // The newest entry that is at least this old.
+            var back = 0
+            while back < history.count - 1,
+                  clock - history[(newest - back + history.count) % history.count].time < Double(i) * 0.03 - 0.001 {
+                back += 1
+            }
+            var levels = history[(newest - back + history.count) % history.count].levels
+            if reducesMotion || history[(newest - back + history.count) % history.count].time < 0 { levels = next.levels }
+            if levels != past[i] {
+                past[i] = levels
+                changed = true
+            }
+        }
+        // The floor waves keep travelling while there is bass, in the room view only.
+        if !reducesMotion && showsField && !showsTopView && isMultichannel && past.contains(where: { $0[3] >= 0.02 }) {
+            changed = true
+        }
+        isSettled = next.levels == SIMD16() && next.peaks == SIMD2() && next.holds == SIMD2()
+            && past.allSatisfy { $0 == SIMD16() }
+
+        if (next.isMultichannel, next.roomMask) != (picture.isMultichannel, picture.roomMask) {
             names.needsDisplay = true
         }
         picture = next
-        needsDisplay = true
+        if changed { needsDisplay = true }
     }
 
     func reset() {
         picture = Picture()
-        holdTicks = [0, 0]
+        holdSeconds = SIMD2()
+        history = history.map { _ in (-.infinity, SIMD16()) }
+        past = past.map { _ in SIMD16() }
+        isSettled = true
         needsDisplay = true
         names.needsDisplay = true
     }
 
-    /// The edge of the sound field as shares of the speaker ellipse, `x` to the right and `y` to
-    /// the front. Each speaker pulls 44° around itself; a little rounding turns the result into a
-    /// pebble that keeps the character of what plays.
-    nonisolated static func fieldOutline(sources: [(azimuth: CGFloat, level: CGFloat)], lfe: CGFloat) -> [CGPoint] {
-        let pull = (0..<96).map { step in
-            min(1, sources.reduce(CGFloat(0)) { total, source in
-                let delta = (CGFloat(step) * 3.75 - source.azimuth).remainder(dividingBy: 360) / 44
-                let part = source.level * exp(-delta * delta)
-                return total + part * part
-            }.squareRoot())
-        }
-        let loudness = min(1, sources.reduce(0) { $0 + $1.level * $1.level }.squareRoot())
-        let base = 0.20 + 0.06 * lfe + 0.10 * loudness
-        return (0..<96).map { step in
-            let rounded = (0..<96).reduce(CGFloat(0)) { $0 + weights[$1] * pull[(step + $1) % 96] }
-            let reach = base + (0.86 - base) * rounded
-            let angle = CGFloat(step) * 2 * .pi / 96
-            return CGPoint(x: reach * sin(angle), y: reach * cos(angle))
-        }
-    }
-
-    /// Gaussian weights 8° wide, around the ring of 96 directions.
-    nonisolated private static let weights: [CGFloat] = {
-        let raw = (0..<96).map { step -> CGFloat in
-            let degrees = CGFloat(min(step, 96 - step)) * 3.75
-            return exp(-degrees * degrees / (2 * 8 * 8))
-        }
-        let total = raw.reduce(0, +)
-        return raw.map { $0 / total }
-    }()
-
-    private var scale: CGFloat { min(bounds.width / Self.canvas.width, bounds.height / Self.canvas.height) }
-    private var origin: NSPoint {
-        NSPoint(x: (bounds.width - Self.canvas.width * scale) / 2, y: (bounds.height - Self.canvas.height * scale) / 2)
-    }
+    /// The smoothed level of a channel, as drawn.
+    func level(of channel: Int) -> Double { picture.levels[channel] }
 
     override func layout() {
         super.layout()
         names.frame = bounds
         names.needsDisplay = true
-        footer?.frame = NSRect(x: 9, y: (origin.y + 203 * scale).rounded(), width: max(0, bounds.width - 14), height: 45)
+        footer.frame = bounds
+        footer.needsDisplay = true
     }
 
-    private func transformToCanvas() {
-        let transform = NSAffineTransform()
-        transform.translateX(by: origin.x, yBy: origin.y)
-        transform.scale(by: scale)
-        transform.concat()
-    }
-
-    private static func point(azimuth: CGFloat) -> NSPoint {
-        let radians = azimuth * .pi / 180
-        return NSPoint(x: center.x + radii.width * sin(radians), y: center.y - radii.height * cos(radians))
-    }
-
-    private var visibleBed: [Speaker] {
-        picture.isMultichannel ? Self.bed : Self.bed.filter { picture.stereoMask & $0.stereoBit != 0 }
-    }
-
-    private func dot(_ center: NSPoint, _ radius: CGFloat, _ color: NSColor) {
-        guard radius > 0.3 else { return }
-        color.setFill()
-        NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
-                                    width: radius * 2, height: radius * 2)).fill()
+    private var visibleSpeakers: [Speaker] {
+        Self.speakers(isMultichannel: picture.isMultichannel, roomMask: picture.roomMask)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        SoundFieldPalette.background.setFill()
-        bounds.fill()
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        transformToCanvas()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let colors = SoundFieldColors.named(effectiveAppearance)
+        context.saveGState()
+        defer { context.restoreGState() }
+        var brush = Brush(context)
+        brush.fill(colors.background)
+        context.fill(bounds)
 
-        let levels = picture.levels
-        let lfe = picture.isMultichannel ? levels[3] : 0
-
-        if showsField && picture.isRunning {
-            let still = picture.reducesMotion
-            let sources = still ? [] : visibleBed.map { (azimuth: $0.azimuth, level: levels[$0.channel]) }
-            let path = NSBezierPath()
-            let outline = Self.fieldOutline(sources: sources, lfe: still ? 0 : lfe)
-            for (step, edge) in outline.enumerated() {
-                let point = NSPoint(x: Self.center.x + Self.radii.width * edge.x,
-                                    y: Self.center.y - Self.radii.height * edge.y)
-                if step == 0 { path.move(to: point) } else { path.line(to: point) }
-            }
-            path.close()
-            SoundFieldPalette.field.setFill()
-            path.fill()
-        }
-
-        for speaker in visibleBed {
-            let point = Self.point(azimuth: speaker.azimuth)
-            dot(point, 7, SoundFieldPalette.trough)
-            dot(point, 7 * levels[speaker.channel].squareRoot(), SoundFieldPalette.accent)
-        }
-        if picture.isMultichannel {
-            for speaker in Self.sky {
-                let point = NSPoint(x: Self.center.x + speaker.x, y: Self.center.y + speaker.y)
-                dot(point, 8, SoundFieldPalette.trough)
-                dot(point, 8 * levels[speaker.channel].squareRoot(), SoundFieldPalette.sky)
-            }
-            dot(Self.center, 8 + 8 * lfe, SoundFieldPalette.accent)
-            dot(Self.center, 3.5, SoundFieldPalette.background)
+        let stage = Self.stage(in: bounds.size)
+        let showsField = showsField && picture.isRunning
+        context.saveGState()
+        // The picture never runs into the badge or the text.
+        context.clip(to: CGRect(x: 0, y: stage.minY - 2, width: bounds.width, height: stage.height + 6))
+        if showsTopView {
+            TopScene.draw(&brush, geometry: TopGeometry(stage: stage), colors: colors, speakers: visibleSpeakers,
+                          levels: picture.levels, bass: picture.isMultichannel ? picture.levels[3] : 0,
+                          showsField: showsField)
         } else {
-            dot(Self.center, 3.5, SoundFieldPalette.text)
+            room.draw(&brush, geometry: RoomGeometry(stage: stage), colors: colors, speakers: visibleSpeakers,
+                      levels: picture.levels, past: past, bass: picture.isMultichannel,
+                      phase: picture.reducesMotion ? 0 : clock, showsField: showsField)
         }
+        context.restoreGState()
 
         for i in 0..<2 {
-            drawBar(y: 259 + CGFloat(i) * 11, peak: picture.peaks[i], hold: picture.holds[i])
+            drawBar(&brush, colors, y: bounds.height - 24 + CGFloat(i) * 11,
+                    peak: picture.peaks[i], hold: picture.holds[i])
         }
     }
 
     /// Left and right output, -48 to 0 dBFS, with the held peak as a dot.
-    private func drawBar(y: CGFloat, peak: Float, hold: Float) {
+    private func drawBar(_ brush: inout Brush, _ colors: SoundFieldColors, y: CGFloat, peak: Float, hold: Float) {
         func position(_ linear: Float) -> CGFloat {
             linear > 1e-5 ? max(0, min(1, (CGFloat(20 * log10f(linear)) + 48) / 48)) : 0
         }
-        let track = NSRect(x: 16, y: y, width: Self.canvas.width - 32, height: 5)
-        SoundFieldPalette.trough.setFill()
-        NSBezierPath(roundedRect: track, xRadius: 2.5, yRadius: 2.5).fill()
+        func capsule(_ brush: Brush, width: CGFloat) {
+            let rect = CGRect(x: Self.margin, y: y, width: width, height: 4)
+            brush.context.addPath(CGPath(roundedRect: rect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            brush.context.fillPath()
+        }
+        let width = footerWidth
+        brush.fill(colors.bar)
+        capsule(brush, width: width)
+        let red = Vector(1, 0.27, 0.23), orange = Vector(1, 0.62, 0.04)
         if position(peak) > 0.005 {
             // Red above -0.5 dBFS, orange above -6 dBFS.
-            (peak >= 0.94 ? NSColor.systemRed : peak >= 0.50 ? .systemOrange : SoundFieldPalette.accent).setFill()
-            let fill = NSRect(x: track.minX, y: y, width: max(5, track.width * position(peak)), height: 5)
-            NSBezierPath(roundedRect: fill, xRadius: 2.5, yRadius: 2.5).fill()
+            brush.fill(peak >= 0.94 ? red : peak >= 0.50 ? orange : colors.bed)
+            capsule(brush, width: max(4, width * position(peak)))
         }
         if position(hold) > 0.01 {
-            let x = track.minX + min(track.width - 2.5, max(2.5, track.width * position(hold)))
-            dot(NSPoint(x: x, y: track.midY), 2.5, hold >= 0.94 ? .systemRed : SoundFieldPalette.text)
+            let x = Self.margin + min(width - 2, max(2, width * position(hold)))
+            brush.fill(hold >= 0.94 ? red : colors.text)
+            brush.circle(CGPoint(x: x, y: y + 2), 2)
+        }
+    }
+
+    /// The chain and the readings, just above the level bars.
+    private final class FooterView: NSView {
+        var chain: [String] = []
+        var readings: [String] = []
+        /// Each holds the longest value it is likely to show, so a changing number never moves the others.
+        private static let widths = ["176.4 kHz", "88.8 ms", "Load 88%", "Peak -88.8 dB", "Delta -88.8 dB"].map {
+            ($0 as NSString).size(withAttributes: [.font: SoundFieldView.footerFont]).width.rounded(.up)
+        }
+        override var isFlipped: Bool { true }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: SoundFieldView.footerFont, .foregroundColor: SoundFieldPalette.text
+            ]
+            let margin = SoundFieldView.margin
+            let line = bounds.height - 42
+            for (index, text) in chain.enumerated() {
+                (text as NSString).draw(at: NSPoint(x: margin, y: line - CGFloat(chain.count - index) * 13),
+                                        withAttributes: attributes)
+            }
+            let width = bounds.width - 2 * margin
+            let gap = (width - Self.widths.reduce(0, +)) / CGFloat(Self.widths.count - 1)
+            var left = margin
+            for (index, (text, column)) in zip(readings, Self.widths).enumerated() {
+                let used = (text as NSString).size(withAttributes: attributes).width
+                // The first column keeps the left edge, the last one the right edge.
+                let x = index == 0 ? left : index == Self.widths.count - 1 ? left + column - used : left + (column - used) / 2
+                (text as NSString).draw(at: NSPoint(x: x, y: line), withAttributes: attributes)
+                left += column + gap
+            }
         }
     }
 
@@ -278,26 +368,40 @@ final class SoundFieldView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard let owner else { return }
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            owner.transformToCanvas()
+            guard let owner, let context = NSGraphicsContext.current?.cgContext else { return }
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 9, weight: .medium), .foregroundColor: SoundFieldPalette.text
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: SoundFieldPalette.text
             ]
-            func name(_ text: String, x: CGFloat, top: CGFloat) {
+            let colors = SoundFieldColors.named(effectiveAppearance)
+            /// Centred on `x` with its baseline at `y`, on a backing that keeps it apart from the pins.
+            func name(_ text: String, _ x: CGFloat, _ y: CGFloat) {
                 let size = (text as NSString).size(withAttributes: attributes)
-                (text as NSString).draw(at: NSPoint(x: x - size.width / 2, y: top), withAttributes: attributes)
+                var brush = Brush(context)
+                brush.fill(colors.background, 0.8)
+                context.fill(CGRect(x: x - size.width / 2 - 2, y: y - 10, width: size.width + 4, height: 13))
+                (text as NSString).draw(at: NSPoint(x: x - size.width / 2, y: y - 10), withAttributes: attributes)
             }
-            for speaker in owner.visibleBed {
-                let point = SoundFieldView.point(azimuth: speaker.azimuth)
-                name(speaker.label, x: point.x, top: speaker.azimuth == 0 ? point.y - 20 : point.y + 8)
+            let stage = SoundFieldView.stage(in: owner.bounds.size)
+            if owner.showsTopView {
+                let g = TopGeometry(stage: stage)
+                for speaker in owner.visibleSpeakers {
+                    let point = g.point(azimuth: speaker.azimuth, reach: speaker.isOverhead ? 0.5 : 1)
+                    name(speaker.label, point.x, point.y + 20)
+                }
+                if owner.picture.isMultichannel { name("LFE", g.center.x, g.center.y + 18) }
+            } else {
+                let g = RoomGeometry(stage: stage)
+                for speaker in owner.visibleSpeakers {
+                    let (point, scale) = g.project(speaker.position)
+                    let y = speaker.label == "C" ? point.y - 0.1 * scale - 8
+                        : point.y + 0.1 * scale + (speaker.isOverhead ? 24 : 14)
+                    name(speaker.label, point.x, y)
+                }
+                if owner.picture.isMultichannel {
+                    let floor = g.project(Vector(0, 0, -0.45)).point
+                    name("LFE", floor.x, floor.y)
+                }
             }
-            guard owner.picture.isMultichannel else { return }
-            for speaker in SoundFieldView.sky {
-                name(speaker.label, x: SoundFieldView.center.x + speaker.x, top: SoundFieldView.center.y + speaker.y + 9)
-            }
-            name("LFE", x: SoundFieldView.center.x, top: SoundFieldView.center.y + 17)
         }
     }
 }

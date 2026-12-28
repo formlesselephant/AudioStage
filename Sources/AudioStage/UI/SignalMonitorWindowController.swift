@@ -7,6 +7,8 @@ struct SignalMonitorState: Sendable {
     /// Mode and room, or why nothing plays.
     var title: String = "Standby"
     var chainSummary: String = "Standby"
+    /// The stereo speakers of the chosen room, nil while Stage is off. Known even in silence.
+    var roomMask: UInt8?
     var telemetry: RenderTelemetrySnapshot = RenderTelemetrySnapshot()
 }
 
@@ -48,33 +50,27 @@ private final class SignalMonitorPanel: NSPanel {
 @MainActor
 final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStageSignalMonitorWindowV3")
-    // The canvas size is also the smallest: below it the readings no longer fit.
+    // The smallest size: below it the readings no longer fit.
     private static let minWidth: CGFloat = 340.0
     private static let minHeight: CGFloat = 284.0
-    private static let maxWidth: CGFloat = 820.0
-    private static let maxHeight: CGFloat = 620.0
+    /// 30 frames a second while there is something to show. In silence only a slow look for sound.
+    private static let frameInterval = 1.0 / 30.0
+    private static let idleInterval = 0.2
 
     private var panel: SignalMonitorPanel?
     private let pin: WindowPin
     private var refreshTimer: Timer?
 
     /// Names and readings stay out of the way until the pointer is over the window.
-    private let chainLabel = NSTextField(labelWithString: "")
-    /// One fixed-width place per reading, so a changing number never moves the others.
-    private let readingLabels = (0..<5).map { _ in NSTextField(labelWithString: "") }
-    private lazy var readingsRow = NSStackView(views: readingLabels)
-    /// Each holds the longest value it is likely to show.
-    private static let readingWidths = ["", "88.8 ms", "Load 88%", "Peak -88.8 dB", "Delta -88.8 dB"].map {
-        let label = NSTextField(labelWithString: $0)
-        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        return label.intrinsicContentSize.width.rounded(.up) + 4
-    }
     private var isHovering = false
-    private let footer = NSStackView()
     private let fieldView = SoundFieldView()
     private let fieldButton = NSButton(frame: NSRect(x: 2, y: 1, width: 24, height: 22))
     private var showsSoundField: Bool
     var onSoundFieldChanged: (Bool) -> Void = { _ in }
+    private let viewButton = NSButton(frame: NSRect(x: 2, y: 1, width: 24, height: 22))
+    private var showsTopView: Bool
+    var onTopViewChanged: (Bool) -> Void = { _ in }
+    private var lastFrame: CFTimeInterval = 0
     private let badge = NSButton(title: "", target: nil, action: nil)
 
     var stateProvider: () -> SignalMonitorState = { SignalMonitorState() }
@@ -83,9 +79,10 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     var onShortcutToggleBypass: () -> Void = {}
     var onShortcutOpenPluginWindow: () -> Void = {}
 
-    init(pin: WindowPin, showsSoundField: Bool = true) {
+    init(pin: WindowPin, showsSoundField: Bool = true, showsTopView: Bool = false) {
         self.pin = pin
         self.showsSoundField = showsSoundField
+        self.showsTopView = showsTopView
         super.init()
     }
 
@@ -115,7 +112,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         fieldView.reset()
         isHovering = false // No exit event arrives for a window that goes away.
         fieldView.showsNames = false
-        footer.alphaValue = 0
+        fieldView.showsFooter = false
         panel?.orderOut(nil)
         onVisibilityChanged(false)
     }
@@ -144,9 +141,12 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Private
 
-    private func startTimer() {
+    /// Nil while the window is hidden or covered.
+    var refreshInterval: TimeInterval? { refreshTimer?.timeInterval }
+
+    private func startTimer(every interval: TimeInterval = SignalMonitorWindowController.frameInterval) {
         stopTimer()
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollAndRender() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -165,30 +165,35 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         // Without a running chain the reason belongs on screen: empty meters are not silence.
         let showsText = isHovering || !state.isRunning
         fieldView.showsNames = isHovering
-        if footer.alphaValue != (showsText ? 1 : 0) { footer.animator().alphaValue = showsText ? 1 : 0 }
+        fieldView.showsFooter = showsText
         if showsText {
-            let font = chainLabel.font ?? .systemFont(ofSize: 10)
-            chainLabel.stringValue = Self.chainLines(state.chainSummary, width: (panel?.contentView?.bounds.width ?? Self.minWidth) - 24) {
+            let font = SoundFieldView.footerFont
+            let lines = Self.chainLines(state.chainSummary, width: fieldView.footerWidth) {
                 ($0 as NSString).size(withAttributes: [.font: font]).width
-            }.joined(separator: "\n")
-            chainLabel.toolTip = state.chainSummary
-            let readings = state.isRunning ? Self.readings(t) : []
-            for (index, label) in readingLabels.enumerated() {
-                label.stringValue = index < readings.count ? readings[index] : ""
             }
+            fieldView.showText(chain: lines, readings: state.isRunning ? Self.readings(t) : [],
+                               fullChain: state.chainSummary)
         }
         if panel?.title != state.title { panel?.title = state.title }
 
         let multichannel = state.isRunning && t.isDiscreteAtmos && t.isLiveMultichannel
+        let now = CACurrentMediaTime()
+        // After a pause the first step is an ordinary one, not the whole pause.
+        let dt = max(1.0 / 120, min(1.0 / 15, now - lastFrame))
+        lastFrame = now
         fieldView.update(
             isRunning: state.isRunning,
             isMultichannel: multichannel,
-            stereoMask: state.isRunning && !multichannel && t.isStereoSpatialized && t.stereoSpeakerMask != 0
-                ? t.stereoSpeakerMask : 0b0000_0011,
+            roomMask: state.roomMask,
             channelRMS: t.channelRMS,
             peakL: t.outPeakL,
-            peakR: t.outPeakR
+            peakR: t.outPeakR,
+            dt: dt
         )
+        if refreshTimer != nil {
+            let interval = fieldView.isSettled ? Self.idleInterval : Self.frameInterval
+            if refreshInterval != interval { startTimer(every: interval) }
+        }
 
         if t.clipCount > 0 {
             showBadge("Clip · \(t.clipCount)", .systemOrange, "Click to clear")
@@ -208,6 +213,16 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         badge.toolTip = help
         badge.contentTintColor = color
         badge.layer?.backgroundColor = color.withAlphaComponent(0.16).cgColor
+    }
+
+    /// The speakers each layout shows, as the engine reports them while sound passes.
+    static func roomMask(for mode: SpatialMode) -> UInt8? {
+        switch mode {
+        case .off: return nil
+        case .nearfield: return 0b000_0011
+        case .surround4: return 0b110_0011
+        case .surround6: return 0b111_1011
+        }
     }
 
     /// At most two lines, broken only at an arrow. A name is shortened only when it has to be.
@@ -265,7 +280,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         // The title bar is part of the same surface.
         newPanel.titlebarAppearsTransparent = true
         newPanel.titlebarSeparatorStyle = .none
-        newPanel.backgroundColor = SoundFieldPalette.background
+        newPanel.backgroundColor = SoundFieldColors.windowBackground
         newPanel.isFloatingPanel = true
         newPanel.becomesKeyOnlyIfNeeded = true
         newPanel.hidesOnDeactivate = false
@@ -273,7 +288,6 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         newPanel.delegate = self
         newPanel.collectionBehavior = [.moveToActiveSpace]
         newPanel.contentMinSize = NSSize(width: Self.minWidth, height: Self.minHeight)
-        newPanel.contentMaxSize = NSSize(width: Self.maxWidth, height: Self.maxHeight)
         newPanel.onCommandB = { [weak self] in
             self?.onShortcutToggleBypass()
         }
@@ -291,20 +305,11 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             newPanel.setContentSize(NSSize(width: Self.minWidth, height: Self.minHeight))
             newPanel.center()
             newPanel.moveClearOfControlPanel()
-        } else {
-            let currentContent = newPanel.contentRect(forFrameRect: newPanel.frame).size
-            let clamped = NSSize(
-                width: max(Self.minWidth, min(Self.maxWidth, currentContent.width)),
-                height: max(Self.minHeight, min(Self.maxHeight, currentContent.height))
-            )
-            if abs(clamped.width - currentContent.width) > 0.5 || abs(clamped.height - currentContent.height) > 0.5 {
-                newPanel.setContentSize(clamped)
-            }
         }
         newPanel.setFrameAutosaveName(Self.frameAutosaveName)
 
         pin.install(on: newPanel)
-        installFieldButton(on: newPanel)
+        installTitleButtons(on: newPanel)
         panel = newPanel
         return newPanel
     }
@@ -322,34 +327,11 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
     private func buildContentView() -> NSView {
         let root = HoverView(frame: NSRect(x: 0, y: 0, width: Self.minWidth, height: Self.minHeight))
-        root.onHover = { [weak self] in self?.isHovering = $0 }
+        root.onHover = { [weak self] in
+            self?.isHovering = $0
+            self?.pollAndRender() // In silence the next poll is a while off.
+        }
 
-        for label in [chainLabel] + readingLabels {
-            label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            label.textColor = SoundFieldPalette.text
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        chainLabel.maximumNumberOfLines = 2
-        chainLabel.lineBreakMode = .byClipping
-        for (index, (label, width)) in zip(readingLabels, Self.readingWidths).enumerated() {
-            label.setContentHuggingPriority(.required, for: .horizontal)
-            if index == 0 { label.setContentCompressionResistancePriority(.required, for: .horizontal) }
-            // The sample rate changes too seldom to shift the others, so it takes only its own width.
-            if index > 0 { label.widthAnchor.constraint(equalToConstant: width).isActive = true }
-            label.alignment = index == 0 ? .left : .center
-        }
-        readingsRow.spacing = 5
-        // Held to the bottom, so the readings stay put whether the chain takes one line or two.
-        footer.addView(chainLabel, in: .bottom)
-        footer.addView(readingsRow, in: .bottom)
-        // The sound field places it by frame.
-        footer.translatesAutoresizingMaskIntoConstraints = true
-        footer.orientation = .vertical
-        footer.alignment = .leading
-        footer.spacing = 2
-        footer.alphaValue = 0
-        chainLabel.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -4).isActive = true
         badge.target = self
         badge.action = #selector(handleResetClipCount)
         badge.isBordered = false
@@ -358,8 +340,8 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 4
 
-        fieldView.footer = footer
         fieldView.showsField = showsSoundField
+        fieldView.showsTopView = showsTopView
         for view in [fieldView, badge] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
@@ -376,22 +358,48 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         return root
     }
 
-    /// Sits beside the pin and looks like it.
-    private func installFieldButton(on window: NSWindow) {
-        fieldButton.bezelStyle = .accessoryBarAction
-        fieldButton.isBordered = false
-        fieldButton.imagePosition = .imageOnly
-        fieldButton.contentTintColor = .secondaryLabelColor
-        fieldButton.target = self
-        fieldButton.action = #selector(toggleSoundField)
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 28, height: 24))
-        fieldButton.autoresizingMask = [.minYMargin, .maxYMargin]
-        container.addSubview(fieldButton)
+    /// The view switch and the eye sit beside the pin and look like it.
+    private func installTitleButtons(on window: NSWindow) {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 54, height: 24))
+        for (button, action) in [(viewButton, #selector(toggleTopView)), (fieldButton, #selector(toggleSoundField))] {
+            button.bezelStyle = .accessoryBarAction
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.contentTintColor = .secondaryLabelColor
+            button.target = self
+            button.action = action
+            button.autoresizingMask = [.minYMargin, .maxYMargin]
+            container.addSubview(button)
+        }
+        fieldButton.frame.origin.x = 28
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
         accessory.view = container
         window.addTitlebarAccessoryViewController(accessory)
         applySoundField()
+        applyTopView()
+    }
+
+    @objc private func toggleTopView() {
+        showsTopView.toggle()
+        applyTopView()
+        onTopViewChanged(showsTopView)
+        pollAndRender()
+    }
+
+    private func applyTopView() {
+        let title = showsTopView ? "Show Room View" : "Show Top View"
+        viewButton.image = Self.symbol(showsTopView ? "circle" : "cube", title)
+        viewButton.toolTip = title
+        viewButton.setAccessibilityLabel(title)
+        fieldView.showsTopView = showsTopView
+    }
+
+    private static func symbol(_ name: String, _ description: String) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: description)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        image?.isTemplate = true
+        return image
     }
 
     @objc private func toggleSoundField() {
@@ -402,10 +410,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
     private func applySoundField() {
         let title = showsSoundField ? "Hide Sound Field" : "Show Sound Field"
-        let image = NSImage(systemSymbolName: showsSoundField ? "eye" : "eye.slash", accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
-        image?.isTemplate = true
-        fieldButton.image = image
+        fieldButton.image = Self.symbol(showsSoundField ? "eye" : "eye.slash", title)
         fieldButton.toolTip = title
         fieldView.showsField = showsSoundField
     }
