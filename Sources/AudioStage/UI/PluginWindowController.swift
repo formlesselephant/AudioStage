@@ -59,6 +59,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     var onDidHide: () -> Void = {}
     var onShortcutToggleBypass: () -> Void = {}
     var onShortcutToggleSignalMonitor: () -> Void = {}
+    private var isAtDefaultPosition = false
 
     init(pin: WindowPin) {
         self.pin = pin
@@ -205,6 +206,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
         if !newWindow.setFrameUsingName(Self.frameAutosaveName) {
             newWindow.center()
+            isAtDefaultPosition = true
         }
         newWindow.setFrameAutosaveName(Self.frameAutosaveName)
         newWindow.standardWindowButton(.zoomButton)?.isEnabled = false
@@ -364,6 +366,11 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
                 }
             }
             self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: targetSize)
+            // The plugin's real size is only known now.
+            if self.isAtDefaultPosition {
+                self.isAtDefaultPosition = false
+                targetWindow.moveClearOfControlPanel()
+            }
             self.installSizeObservers(for: resolvedVC, window: targetWindow)
         }
     }

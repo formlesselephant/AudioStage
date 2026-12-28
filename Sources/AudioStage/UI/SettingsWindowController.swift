@@ -99,6 +99,7 @@ final class SettingsWindowController: NSObject {
         window.contentView = content
         window.setContentSize(content.fittingSize)
         window.center()
+        window.moveClearOfControlPanel()
         return window
     }
 

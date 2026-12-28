@@ -21,6 +21,8 @@ final class WindowPin: NSObject {
         button.target = self
         button.action = #selector(toggle)
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 32, height: 24))
+        // Stays centred beside the title, whatever height the title bar gives the container.
+        button.autoresizingMask = [.minYMargin, .maxYMargin]
         container.addSubview(button)
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right

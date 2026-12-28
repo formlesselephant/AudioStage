@@ -215,6 +215,7 @@ final class PreferencesStore {
     private let selectedAppsKey = "AudioStage.selectedAppBundleIDs"
     private let pluginWindowPinnedKey = "AudioStage.pluginWindowPinned"
     private let signalMonitorPinnedKey = "AudioStage.signalMonitorPinned"
+    private let signalMonitorSoundFieldKey = "AudioStage.signalMonitorSoundField"
     private let spatialModeKey = "AudioStage.spatialMode"
     private let wideEnvelopmentKey = "AudioStage.wideEnvelopmentEnabled"
     private let centerFocusKey = "AudioStage.centerFocusEnabled"
@@ -421,6 +422,11 @@ final class PreferencesStore {
         set {
             defaults.set(newValue, forKey: pluginWindowPinnedKey)
         }
+    }
+
+    var showsSoundField: Bool {
+        get { defaults.object(forKey: signalMonitorSoundFieldKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: signalMonitorSoundFieldKey) }
     }
 
     var isSignalMonitorPinned: Bool {

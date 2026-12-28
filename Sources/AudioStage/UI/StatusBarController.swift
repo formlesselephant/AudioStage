@@ -973,7 +973,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleDeletePreset() { actions.onDeletePreset() }
     @objc private func handleExportPresets() { panel.dismiss(); actions.onExportPresets() }
     @objc private func handleImportPresets() { panel.dismiss(); actions.onImportPresets() }
-    @objc private func handleOpenSettings() { panel.dismiss(); actions.onOpenSettings() }
+    @objc private func handleOpenSettings() { openBesidePanel(actions.onOpenSettings) }
+
+    /// The panel stays for the next choice, and takes the keyboard back for its shortcuts and Esc.
+    private func openBesidePanel(_ open: () -> Void) {
+        open()
+        if panel.isVisible { panel.makeKey() }
+    }
 
     @objc private func handleToggleBypass() {
         actions.onToggleBypass()
@@ -1069,7 +1075,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleToggleSignalMonitor() {
-        actions.onToggleSignalMonitor()
+        openBesidePanel(actions.onToggleSignalMonitor)
     }
 
     @objc private func handleOpenPluginWindow() {
@@ -1077,8 +1083,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             pluginMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: pluginButton.bounds.maxY + 4), in: pluginButton)
             return
         }
-        panel.dismiss()
-        actions.onOpenPluginWindow()
+        openBesidePanel(actions.onOpenPluginWindow)
     }
 
     @objc private func handleSelectNonePlugin() {

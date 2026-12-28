@@ -163,7 +163,8 @@ final class AppController: AURequestHost {
         pin: pluginPin
     )
     private lazy var signalMonitorController = SignalMonitorWindowController(
-        pin: monitorPin
+        pin: monitorPin,
+        showsSoundField: preferences.showsSoundField
     )
     private let streamObserver = AppleMusicStreamObserver()
     private let sampleRateController = SampleRateController()
@@ -254,6 +255,9 @@ final class AppController: AURequestHost {
         signalMonitorController.onVisibilityChanged = { [weak self] visible in
             self?.pipeline.isTelemetryEnabled = visible
             self?.refreshUI()
+        }
+        signalMonitorController.onSoundFieldChanged = { [weak self] shown in
+            self?.preferences.showsSoundField = shown
         }
         monitorPin.onChange = { [weak self] pinned in
             self?.preferences.isSignalMonitorPinned = pinned
@@ -2673,66 +2677,66 @@ extension AppController {
 
     private func buildSignalMonitorState() -> SignalMonitorState {
         let telemetry = pipeline.readTelemetrySnapshot()
-        let isRunning: Bool
-        if case .running = pipeline.state {
-            isRunning = true
-        } else {
-            isRunning = false
-        }
-
-        let summary: String
-        if !isRunning {
+        guard case .running = pipeline.state else {
+            let reason: String
             switch pipeline.state {
             case .standby:
-                summary = "Standby"
+                reason = "Standby"
             case .paused:
-                summary = "Passthrough"
+                reason = "Passthrough"
             case .waitingForAudio:
-                summary = "Waiting for Audio"
+                reason = "Waiting for Audio"
             case .error:
-                summary = "Audio did not start"
+                reason = "Audio did not start"
             default:
-                summary = "Idle"
+                reason = "Idle"
             }
-        } else if pipeline.isBypassed {
-            summary = "Bypassed"
+            return SignalMonitorState(isRunning: false, title: reason, chainSummary: reason, telemetry: telemetry)
+        }
+
+        // Only what the sound really passes through is named.
+        let atmos = pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive
+        var room: String?
+        if atmos {
+            if !pipeline.isUsingAtmosFold && !isAtmosEQOnlyActive {
+                room = pipeline.activeAtmosBRIRPreset.map { Self.cleanHeaderBRIRName($0.displayName) } ?? "Built-in"
+            }
+        } else if pipeline.effectiveSpatialMode != .off {
+            room = pipeline.activeMusicBRIRPreset.map { Self.cleanHeaderBRIRName($0.displayName) }
+                ?? pipeline.effectiveSpatialMode.menuTitle
+        }
+
+        let source: String
+        if atmos {
+            source = "7.1.4"
         } else {
-            var nodes: [String] = []
-            if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
-                nodes.append("7.1.4 Receiver")
-                if let brir = pipeline.activeAtmosBRIRPreset?.displayName {
-                    nodes.append(Self.cleanHeaderBRIRName(brir))
-                } else {
-                    nodes.append("Built-in 7.1.4")
-                }
-            } else {
-                nodes.append("Stereo")
-                if pipeline.effectiveSpatialMode != .off {
-                    if let brir = pipeline.activeMusicBRIRPreset?.displayName {
-                        nodes.append(Self.cleanHeaderBRIRName(brir))
-                    } else {
-                        nodes.append(pipeline.effectiveSpatialMode.menuTitle)
-                    }
-                }
+            switch preferences.sourceMode {
+            case .allSystemAudio: source = "System Audio"
+            case .selectedApps: source = "Selected Apps"
+            case .atmos714: source = "Stereo"
             }
-
-            if let pluginName = pluginManager.selectedDescriptor?.name, !pluginName.isEmpty {
-                nodes.append(pluginName)
+        }
+        var nodes = [source]
+        if pipeline.isBypassed {
+            nodes.append("Bypassed")
+        } else {
+            if let room { nodes.append(room) }
+            if !pipeline.isAUDetached, let name = pluginManager.selectedDescriptor?.name, !name.isEmpty {
+                nodes.append(name)
             }
-
+            if atmos && abs(preferences.atmosGainDB) >= 0.05 {
+                nodes.append("Atmos " + PreferencesStore.formattedOutputGainDB(preferences.atmosGainDB))
+            }
             if abs(preferences.outputGainDB) >= 0.05 {
                 nodes.append(PreferencesStore.formattedOutputGainDB(preferences.outputGainDB))
             }
-
-            nodes.append("DAC")
-            summary = nodes.joined(separator: " → ")
         }
+        if let device = pipeline.currentOutputDevice?.name { nodes.append(device) }
 
-        return SignalMonitorState(
-            isRunning: isRunning,
-            chainSummary: summary,
-            telemetry: telemetry
-        )
+        let title = pipeline.isBypassed ? "Bypassed"
+            : [atmos ? "7.1.4" : "Stereo", room].compactMap { $0 }.joined(separator: " · ")
+        return SignalMonitorState(isRunning: true, title: title,
+                                  chainSummary: nodes.joined(separator: " → "), telemetry: telemetry)
     }
 
     // MARK: - Menu Bar ViewModel

@@ -4,14 +4,14 @@ import AppKit
 /// choice, and a popover always draws an arrow, so this is a plain panel with system controls.
 @MainActor
 final class ControlPanel: NSPanel, NSWindowDelegate {
-    static let width: CGFloat = 330
+    static let width: CGFloat = 346
 
     var onClose: () -> Void = {}
     /// The status item toggles the panel itself, so a click there must not close it first.
     var ignoresClick: (NSPoint) -> Bool = { _ in false }
     /// For rows whose control cannot carry a key of its own.
     var onCommandKey: (String) -> Bool = { _ in false }
-    private var outsideClicks: Any?
+    private var clickMonitors: [Any] = []
 
     init(content: NSView) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 100),
@@ -43,6 +43,8 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
             content.widthAnchor.constraint(equalToConstant: Self.width)
         ])
         contentView = background
+        NotificationCenter.default.addObserver(self, selector: #selector(applicationLeft),
+                                               name: NSApplication.didResignActiveNotification, object: nil)
     }
 
     override var canBecomeKey: Bool { true }
@@ -50,14 +52,28 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
     func open(below anchor: NSRect, on screen: NSScreen?) {
         place(below: anchor, on: screen)
         makeKeyAndOrderFront(nil)
-        guard outsideClicks == nil else { return }
-        outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.ignoresClick(NSEvent.mouseLocation) else { return }
-                self.dismiss()
-            }
+        guard clickMonitors.isEmpty else { return }
+        let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        let elsewhere = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
+            MainActor.assumeIsolated { self?.clicked(in: nil) }
         }
+        // Clicks on the app's own windows never reach the global monitor.
+        let own = NSEvent.addLocalMonitorForEvents(matching: buttons) { [weak self] event in
+            let window = event.window
+            MainActor.assumeIsolated { if let window { self?.clicked(in: window) } }
+            return event
+        }
+        clickMonitors = [elsewhere, own].compactMap { $0 }
     }
+
+    /// Menus and the status item sit at the panel's level or above and belong to it.
+    private func clicked(in window: NSWindow?) {
+        if let window, window === self || window.level.rawValue >= level.rawValue { return }
+        guard !ignoresClick(NSEvent.mouseLocation) else { return }
+        dismiss()
+    }
+
+    @objc private func applicationLeft() { dismiss() }
 
     /// Rows come and go, so keep the top edge where it is.
     func fit() {
@@ -71,8 +87,8 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
 
     func dismiss() {
         guard isVisible else { return }
-        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
-        outsideClicks = nil
+        clickMonitors.forEach { NSEvent.removeMonitor($0) }
+        clickMonitors = []
         orderOut(nil)
         onClose()
     }
@@ -85,9 +101,16 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
 
     override func cancelOperation(_ sender: Any?) { dismiss() }
 
+    /// One of the app's own windows may take the keyboard without closing the panel. Another
+    /// app or a dialog may not. Who took it is only known once the change is over.
     func windowDidResignKey(_ notification: Notification) {
-        guard !ignoresClick(NSEvent.mouseLocation) else { return }
-        dismiss()
+        RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isKeyWindow, !self.ignoresClick(NSEvent.mouseLocation),
+                      NSApp.keyWindow == nil || NSApp.modalWindow != nil else { return }
+                self.dismiss()
+            }
+        }
     }
 
     private func place(below anchor: NSRect, on screen: NSScreen?) {
@@ -110,6 +133,16 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+extension NSWindow {
+    /// For a default position only: a window the user has placed stays where it is.
+    func moveClearOfControlPanel() {
+        guard let panel = NSApp.windows.first(where: { $0 is ControlPanel && $0.isVisible }),
+              frame.intersects(panel.frame), let visible = panel.screen?.visibleFrame else { return }
+        let left = panel.frame.minX - frame.width - 8
+        setFrameOrigin(NSPoint(x: left >= visible.minX ? left : panel.frame.maxX + 8, y: frame.minY))
+    }
+}
+
 /// Reports every half decibel while dragging and says once when the user lets go.
 @MainActor
 final class GainSlider: NSView {
@@ -127,6 +160,7 @@ final class GainSlider: NSView {
 
     private let slider = Slider()
     private let valueLabel = NSTextField(labelWithString: "")
+    let resetButton = NSButton()
     private var lastSent: Float?
     private var shown: Float?
     var onChange: (_ db: Float, _ finished: Bool) -> Void = { _, _ in }
@@ -145,7 +179,17 @@ final class GainSlider: NSView {
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         valueLabel.textColor = .secondaryLabelColor
         valueLabel.alignment = .right
-        for view in [slider, valueLabel] {
+        resetButton.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: "Reset to 0 dB")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        resetButton.imagePosition = .imageOnly
+        resetButton.isBordered = false
+        resetButton.contentTintColor = .secondaryLabelColor
+        resetButton.toolTip = "Reset to 0 dB"
+        resetButton.setAccessibilityLabel("Reset \(label) to 0 dB")
+        resetButton.target = self
+        resetButton.action = #selector(reset)
+        resetButton.isHidden = true
+        for view in [slider, valueLabel, resetButton] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -154,7 +198,10 @@ final class GainSlider: NSView {
             slider.centerYAnchor.constraint(equalTo: centerYAnchor),
             slider.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
             valueLabel.leadingAnchor.constraint(equalTo: slider.trailingAnchor, constant: 6),
-            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            resetButton.leadingAnchor.constraint(equalTo: valueLabel.trailingAnchor, constant: 4),
+            resetButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            resetButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            resetButton.widthAnchor.constraint(equalToConstant: 16),
             valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             valueLabel.widthAnchor.constraint(equalToConstant: 54),
             heightAnchor.constraint(equalToConstant: 22)
@@ -166,7 +213,7 @@ final class GainSlider: NSView {
 
     var isEnabled: Bool {
         get { slider.isEnabled }
-        set { slider.isEnabled = newValue }
+        set { slider.isEnabled = newValue; resetButton.isEnabled = newValue }
     }
 
     /// A refresh must not pull the knob away from the pointer.
@@ -175,7 +222,18 @@ final class GainSlider: NSView {
         slider.floatValue = db
         shown = slider.floatValue
         lastSent = db
+        display(db)
+    }
+
+    private func display(_ db: Float) {
         valueLabel.stringValue = PreferencesStore.formattedOutputGainDB(db)
+        resetButton.isHidden = abs(db) < 0.05
+    }
+
+    /// The same path as letting go of the knob at 0 dB.
+    @objc private func reset() {
+        slider.floatValue = 0
+        send(finished: true)
     }
 
     /// A knob that has not moved keeps its exact value, such as one set by loudness matching.
@@ -187,7 +245,7 @@ final class GainSlider: NSView {
 
     private func send(finished: Bool) {
         let db = stepped
-        valueLabel.stringValue = PreferencesStore.formattedOutputGainDB(db)
+        display(db)
         guard finished || db != lastSent else { return }
         lastSent = db
         onChange(db, finished)
