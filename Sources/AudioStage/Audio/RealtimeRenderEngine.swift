@@ -17,6 +17,7 @@ struct RenderTelemetrySnapshot: Sendable {
     var bufferFrames: Int = 512
     var schedulingDelayFrames: Int = 0
     /// 12 channels in canonical Atmos 7.1.4 order: L, R, C, LFE, Ls, Rs, Lb, Rb, Tfl, Tfr, Trl, Trr.
+    /// Stereo has no LFE; index 3 then holds the lows of the source's mid, for the monitor's bass.
     var channelRMS: [Float] = Array(repeating: 0.0, count: 12)
     var outPeakL: Float = 0.0
     var outPeakR: Float = 0.0
@@ -353,6 +354,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// RT-only telemetry smoothing & loudness-match state (touched ONLY when telemetry or loudness match is active).
     private var rtChRMS: (Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    /// The LFE's 120 Hz Butterworth low-pass, run beside the audio over the stereo source's mid.
+    private var bassB0 = 0.0
+    private var bassA1 = 0.0
+    private var bassA2 = 0.0
+    private var rtBassZ1 = 0.0
+    private var rtBassZ2 = 0.0
     private var rtOutPeakL: Float = 0.0
     private var rtOutPeakR: Float = 0.0
     private var rtLimiterGRdB: Float = 0.0
@@ -407,6 +414,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         )
 
         setupPullInputBlock()
+        configureBassFilter(sampleRate: 48_000.0)
     }
 
     deinit {
@@ -801,6 +809,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         liveMultichannelFlag.store(initialMC, ordering: .releasing)
         wetProgress = bypassedFlag.load(ordering: .relaxed) ? 0.0 : 1.0
         rtChRMS = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        configureBassFilter(sampleRate: sr)
         rtOutPeakL = 0.0
         rtOutPeakR = 0.0
         rtLimiterGRdB = 0.0
@@ -1671,11 +1680,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             rtChRMS.11 = measureRMS(UnsafePointer(discreteCh11), prev: rtChRMS.11)
             stereoSpeakerMaskAtomic.store(0b0000_0011, ordering: .relaxed)
             stereoSpatializedAtomic.store(false, ordering: .relaxed)
+            rtBassZ1 = 0
+            rtBassZ2 = 0
         } else if let sm = stereoMeter {
             rtChRMS.0 = max(sm.rmsL, rtChRMS.0 * chDecay)
             rtChRMS.1 = max(sm.rmsR, rtChRMS.1 * chDecay)
             rtChRMS.2 = max(sm.rmsC, rtChRMS.2 * chDecay)
-            rtChRMS.3 = 0
             rtChRMS.4 = max(sm.rmsLs, rtChRMS.4 * chDecay)
             rtChRMS.5 = max(sm.rmsRs, rtChRMS.5 * chDecay)
             rtChRMS.6 = max(sm.rmsLb, rtChRMS.6 * chDecay)
@@ -1688,11 +1698,20 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             let rawR = isDiscreteAtmos ? UnsafePointer(discreteCh1) : UnsafePointer(inRight)
             rtChRMS.0 = measureRMS(rawL, prev: rtChRMS.0)
             rtChRMS.1 = measureRMS(rawR, prev: rtChRMS.1)
-            rtChRMS.2 = 0; rtChRMS.3 = 0; rtChRMS.4 = 0; rtChRMS.5 = 0
+            rtChRMS.2 = 0; rtChRMS.4 = 0; rtChRMS.5 = 0
             rtChRMS.6 = 0; rtChRMS.7 = 0; rtChRMS.8 = 0; rtChRMS.9 = 0
             rtChRMS.10 = 0; rtChRMS.11 = 0
             stereoSpeakerMaskAtomic.store(0b0000_0011, ordering: .relaxed)
             stereoSpatializedAtomic.store(false, ordering: .relaxed)
+        }
+
+        if !(isDiscreteAtmos && isLiveMultichannel) {
+            let bass = measureStereoBass(
+                isDiscreteAtmos ? UnsafePointer(discreteCh0) : UnsafePointer(inLeft),
+                isDiscreteAtmos ? UnsafePointer(discreteCh1) : UnsafePointer(inRight),
+                frames: frames
+            )
+            rtChRMS.3 = max(bass, rtChRMS.3 * chDecay)
         }
 
         chRMS0Bits.store(rtChRMS.0.bitPattern, ordering: .relaxed)
@@ -1714,6 +1733,42 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let instantLoad = Float((elapsedNsec / budgetNsec) * 100.0)
         rtDSPLoadPercent += 0.15 * (instantLoad - rtDSPLoadPercent)
         dspLoadBits.store(rtDSPLoadPercent.bitPattern, ordering: .relaxed)
+    }
+
+    /// Only while the IOProc is stopped: sets the coefficients and clears the history.
+    private func configureBassFilter(sampleRate sr: Double) {
+        let w0 = 2.0 * .pi * 120.0 / sr
+        let cosw0 = cos(w0)
+        let alpha = sin(w0) / sqrt(2.0)
+        let a0 = 1.0 + alpha
+        bassB0 = (1.0 - cosw0) / 2.0 / a0
+        bassA1 = -2.0 * cosw0 / a0
+        bassA2 = (1.0 - alpha) / a0
+        rtBassZ1 = 0
+        rtBassZ2 = 0
+    }
+
+    /// Block RMS of the lows of (L + R) / 2. Reads the source and writes no audio.
+    @inline(__always)
+    private func measureStereoBass(_ left: UnsafePointer<Float>, _ right: UnsafePointer<Float>, frames: Int) -> Float {
+        let b0 = bassB0, a1 = bassA1, a2 = bassA2
+        var z1 = rtBassZ1, z2 = rtBassZ2
+        var sumSq = 0.0
+        for i in 0..<frames {
+            let x = b0 * 0.5 * (Double(left[i]) + Double(right[i]))
+            let y = x + z1
+            z1 = 2 * x - a1 * y + z2
+            z2 = x - a2 * y
+            sumSq += y * y
+        }
+        guard sumSq.isFinite, z1.isFinite, z2.isFinite else {
+            rtBassZ1 = 0
+            rtBassZ2 = 0
+            return 0
+        }
+        rtBassZ1 = abs(z1) >= 1e-20 ? z1 : 0
+        rtBassZ2 = abs(z2) >= 1e-20 ? z2 : 0
+        return Float((sumSq / Double(max(1, frames))).squareRoot())
     }
 
     // MARK: - Stage 1 Sub-Chains (RT-Safe)

@@ -1,4 +1,5 @@
 import AppKit
+import AudioToolbox
 import Testing
 @testable import AudioStage
 
@@ -58,6 +59,24 @@ struct SoundFieldTests {
         // The engine's levels only ever decay; they never reach zero.
         for _ in 0..<150 { step(1e-9, 1e-9) }
         #expect(view.isSettled && view.level(of: 0) == 0)
+    }
+
+    @Test("The room is drawn with its sound, and nothing is drawn anew while nothing changes")
+    func roomFrame() throws {
+        let view = SoundFieldView(frame: NSRect(x: 0, y: 0, width: 340, height: 284))
+        func step(_ rms: Float) -> Bool {
+            view.update(isRunning: true, isMultichannel: true, roomMask: nil,
+                        channelRMS: Array(repeating: rms, count: 12), peakL: 0, peakR: 0)
+        }
+        func frame() throws -> Data {
+            try #require(view.renderOffscreen(scale: 1)?.dataProvider?.data) as Data
+        }
+        #expect(step(0))
+        let silent = try frame()
+        #expect(Set(silent).count > 8) // edges and cabinets, not only the ground
+        #expect(!step(0) && !step(0))
+        #expect(step(0.3))
+        #expect(try frame() != silent)
     }
 
     @Test("Each mode has its own speakers, and the picture fits any window shape")
@@ -132,6 +151,68 @@ struct SoundFieldTests {
         slider.floatValue = -4.2
         _ = slider.sendAction(slider.action, to: slider.target)
         #expect(sent.last?.0 == -4 && sent.last?.1 == true)
+    }
+
+    /// Plays 20 blocks of a sine on both channels, or opposite on the two, and returns what came out and was measured.
+    private func play(_ frequency: Double, telemetry: Bool, opposite: Bool = false, stage: SpatialMode = .off)
+        -> (output: [Float], bass: Float) {
+        let rt = RealtimeRenderEngine()
+        let frames = 512
+        let input = UnsafeMutablePointer<Float>.allocate(capacity: frames * 2)
+        let output = UnsafeMutablePointer<Float>.allocate(capacity: frames * 2)
+        input.initialize(repeating: 0, count: frames * 2)
+        output.initialize(repeating: 0, count: frames * 2)
+        defer { input.deallocate(); output.deallocate() }
+        rt.gate.close()
+        rt.configureInput(TapInputLayout(aggregate: [2], physical: [], channels: 2, planar: false)!)
+        rt.spatialMode = stage
+        rt.setSampleRate(48_000)
+        rt.isTelemetryEnabled = telemetry
+        rt.isActive = true
+        rt.gate.open()
+        defer { rt.gate.close() }
+        var played: [Float] = []
+        var time = AudioTimeStamp()
+        for block in 0..<20 {
+            for i in 0..<frames {
+                let value = Float(0.25 * sin(2 * .pi * frequency * Double(block * frames + i) / 48_000))
+                input[i * 2] = value
+                input[i * 2 + 1] = opposite ? -value : value
+            }
+            var source = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 2, mDataByteSize: UInt32(frames * 8), mData: input))
+            var sink = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 2, mDataByteSize: UInt32(frames * 8), mData: output))
+            _ = rt.processIO(inNow: &time, inInputData: &source, outOutputData: &sink)
+            played += UnsafeBufferPointer(start: output, count: frames * 2)
+        }
+        return (played, rt.readTelemetrySnapshot().channelRMS[3])
+    }
+
+    @Test("Stereo publishes the lows of the mix for the monitor and leaves the audio as it was",
+          arguments: [SpatialMode.off, .nearfield])
+    func stereoBass(stage: SpatialMode) {
+        let low = play(60, telemetry: true, stage: stage)
+        // A 0.25 sine has an RMS of 0.177, and 60 Hz sits an octave under the 120 Hz corner.
+        #expect(low.bass > 0.15 && low.bass < 0.2)
+        #expect(play(2_000, telemetry: true, stage: stage).bass < 0.002)
+        #expect(play(60, telemetry: true, opposite: true, stage: stage).bass == 0)
+        #expect(low.output.contains { $0 != 0 })
+        #expect(low.output == play(60, telemetry: false, stage: stage).output)
+    }
+
+    @Test("Stereo shows bass and comes to rest in silence")
+    func stereoBassView() {
+        let view = SoundFieldView(frame: NSRect(x: 0, y: 0, width: 340, height: 284))
+        func step(_ bass: Float) {
+            var rms = [Float](repeating: 0, count: 12)
+            rms[3] = bass
+            view.update(isRunning: true, isMultichannel: false, roomMask: nil, channelRMS: rms, peakL: 0, peakR: 0)
+        }
+        step(0.2)
+        #expect(!view.isSettled && view.level(of: 3) > 0.5)
+        for _ in 0..<60 { step(0) }
+        #expect(view.isSettled && view.level(of: 3) == 0)
     }
 
     @Test("Bass sinks between fast beats and holds a long note")

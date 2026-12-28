@@ -129,7 +129,7 @@ For **native 12-channel Dolby Atmos 7.1.4** or **Layer 2 headphone calibration**
 
 ## 2.6 Layer 2 Headphone Calibration Quick Start (`ZL Equalizer 2`)
 
-1. Select `Plugin ▸ ZL Audio: ZL Equalizer 2` and press **`⌘E`** to open its floating window.
+1. Select `Plugin ▸ ZL Audio: ZL Equalizer 2` and press **`⌘E`** to open its floating window. Its colours follow the system's light or dark appearance; the plugin's settings file is shared with other apps that host it.
 2. Load your minimum-phase B&K 5128 JSON preset and verify:
    - **Filter Structure = `Minimum Phase`** (zero latency, no pre-ringing)
    - **Dynamic EQ = Off** and **Auto Gain (AGC) = Off**
@@ -222,7 +222,7 @@ Active whenever a BRIR (non-`Built-in`) is selected. Five pure time-scale tiers 
 Freely resizable (from `340×284`) and pinnable. It stops drawing in silence and does nothing while closed or covered.
 
 - **Two views**: the cube or circle button in the title bar switches between the room and the view from above. The choice is remembered.
-  - **Room**: seen from behind the listening point. Pins grow out of the walls and ceiling where the sound comes from, and longer means louder. Bass (`LFE`) raises waves on the floor. The circle on each speaker grows with its level.
+  - **Room**: seen from behind the listening point. Pins grow out of the walls and ceiling where the sound comes from, and longer means louder. Bass (the `LFE` channel, or the lows of a stereo mix) raises waves on the floor. The circle on each speaker grows with its level.
   - **Top view**: one shape that leans toward the sound. Overhead sound is a firmer tone inside it, and bass is the firmest tone, growing from the centre.
 - **Speakers**: `7.1.4` shows all 11 speakers. Stereo shows the speakers of the chosen room. With `Stage` off or in Bypass, stereo shows only left and right.
 - **Eye button**: hides the sound field and keeps the speakers.

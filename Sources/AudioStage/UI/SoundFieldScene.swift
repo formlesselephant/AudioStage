@@ -1,7 +1,8 @@
 import AppKit
 
 /// The two pictures of the sound field: the room seen from behind the listening point, and the
-/// flat view from above. Both are drawn straight into the view's flipped context.
+/// flat view from above. The room is made of triangles for Metal, the flat view goes straight into
+/// the view's flipped context. Both use view points.
 
 typealias Vector = SIMD3<Double>
 
@@ -13,8 +14,8 @@ private func unit(_ a: Vector) -> Vector {
     let length = dot3(a, a).squareRoot()
     return length > 0 ? a / length : a
 }
-private func share(_ value: Double) -> Double { max(0, min(1, value)) }
-private func mix(_ a: Vector, _ b: Vector, _ amount: Double) -> Vector { a + (b - a) * amount }
+func share(_ value: Double) -> Double { max(0, min(1, value)) }
+func mix(_ a: Vector, _ b: Vector, _ amount: Double) -> Vector { a + (b - a) * amount }
 
 /// Room coordinates: x to the right (the side walls are at ±1), y up, z to the front (the front
 /// wall is at 1). Distances across are stretched by `xScale`, so that a wider window widens the room.
@@ -112,7 +113,6 @@ struct Brush {
     init(_ context: CGContext) {
         self.context = context
         context.setFillColorSpace(Self.space)
-        context.setStrokeColorSpace(Self.space)
     }
 
     private mutating func load(_ color: Vector, _ alpha: Double) {
@@ -125,18 +125,6 @@ struct Brush {
     mutating func fill(_ color: Vector, _ alpha: Double = 1) {
         load(color, alpha)
         components.withUnsafeBufferPointer { context.setFillColor($0.baseAddress!) }
-    }
-
-    mutating func stroke(_ color: Vector, width: Double, alpha: Double = 1) {
-        load(color, alpha)
-        components.withUnsafeBufferPointer { context.setStrokeColor($0.baseAddress!) }
-        context.setLineWidth(width)
-    }
-
-    func line(_ a: CGPoint, _ b: CGPoint) {
-        context.move(to: a)
-        context.addLine(to: b)
-        context.strokePath()
     }
 
     func circle(_ center: CGPoint, _ radius: Double) {
@@ -192,25 +180,30 @@ final class RoomScene {
         case seat
     }
 
+    /// A pin that shows, and for each speaker that can reach it which entry of `powered` counts how much.
+    private struct Standing { let seed: Seed, links: Range<Int> }
+    private struct Link { let key: Int, weight: Double }
+
     private var items: [(depth: Double, item: Item)] = []
+    private var heads: [(point: CGPoint, radius: Double, color: Vector)] = []
     private var corners = [CGPoint](repeating: .zero, count: 4)
     private var disc = [CGPoint](repeating: .zero, count: 24)
     private var row = [CGPoint](repeating: .zero, count: 57)
-
-    /// Shapes waiting to be drawn, sorted by strength. One path per shade costs far less than one per shape.
-    private static let shades = 12
-    private var stems = [[CGPoint]](repeating: [], count: shades)
-    private var tips = [[CGRect]](repeating: [], count: shades)
-    private static func shade(_ strength: Double) -> Int { min(shades - 1, Int(share(strength) * Double(shades))) }
-    private static func strength(_ shade: Int) -> Double { (Double(shade) + 0.5) / Double(shades) }
+    private var strengths = [Double](repeating: 0, count: 57)
+    private var standing: [Standing] = []
+    private var links: [Link] = []
+    /// What `standing` was built for.
+    private var builtFor: (speakers: [(channel: Int, position: Vector)], xScale: Double) = ([], 0)
+    /// Levels raised to the power pins use, by lag × 16 + channel.
+    private var powered = [Double](repeating: 0, count: 12 * 16)
 
     /// `past[i]` holds the levels of i × 30 ms ago, which is how far the sound has travelled.
     /// `phase` moves the floor waves.
-    func draw(_ brush: inout Brush, geometry g: RoomGeometry, colors: SoundFieldColors,
+    func draw(_ canvas: inout RoomCanvas, geometry g: RoomGeometry, colors: SoundFieldColors,
               speakers: [SoundFieldView.Speaker], levels: SIMD16<Double>, past: [SIMD16<Double>],
-              bass: Bool, phase: Double, showsField: Bool) {
-        drawEdges(&brush, g, colors)
-        if showsField && bass { drawFloor(&brush, g, colors, past: past, phase: phase) }
+              phase: Double, showsField: Bool) {
+        drawEdges(&canvas, g, colors)
+        if showsField { drawFloor(&canvas, g, colors, past: past, phase: phase) }
 
         items.removeAll(keepingCapacity: true)
         if showsField { addPins(g, speakers: speakers, past: past) }
@@ -220,73 +213,51 @@ final class RoomScene {
         items.append((0, .seat))
         items.sort { $0.depth > $1.depth }
 
+        let stemWidth = 0.0065 * g.project(.zero).scale
         for (_, item) in items {
             switch item {
             case let .pin(base, tip, value, fade):
                 let a = g.project(base), b = g.project(tip)
                 let air = share(0.92 - 0.16 * tip.z) * fade
-                let radius = 0.17 * 0.19 * value.squareRoot() * b.scale
-                stems[Self.shade((0.12 + 0.2 * value) * air / 0.32)] += [a.point, b.point]
-                tips[Self.shade((0.25 + 0.75 * value) * air)].append(
-                    CGRect(x: b.point.x - radius, y: b.point.y - radius, width: radius * 2, height: radius * 2))
+                let stem = share((0.12 + 0.2 * value) * air / 0.32) * 0.32
+                canvas.line(a.point, b.point, width: stemWidth, color: mix(colors.background, colors.bed, stem))
+                heads.append((b.point, 0.17 * 0.19 * value.squareRoot() * b.scale,
+                              mix(colors.background, colors.bed, share((0.25 + 0.75 * value) * air))))
             case let .speaker(index):
-                flushPins(&brush, g, colors)
-                drawSpeaker(&brush, g, colors, speakers[index], level: levels[speakers[index].channel])
+                drawHeads(&canvas)
+                drawSpeaker(&canvas, g, colors, speakers[index], level: levels[speakers[index].channel])
             case .seat:
-                flushPins(&brush, g, colors)
+                drawHeads(&canvas)
                 let seat = g.project(Vector(0, RoomGeometry.seat, 0))
-                brush.fill(colors.point)
-                brush.circle(seat.point, 0.028 * seat.scale)
+                canvas.circle(seat.point, 0.028 * seat.scale, color: colors.point)
             }
         }
-        flushPins(&brush, g, colors)
+        drawHeads(&canvas)
     }
 
-    /// Draws the pins collected since the last speaker, so that speakers still cover what is behind them.
-    private func flushPins(_ brush: inout Brush, _ g: RoomGeometry, _ colors: SoundFieldColors) {
-        let width = 0.0065 * g.project(.zero).scale
-        for i in 0..<Self.shades where !stems[i].isEmpty {
-            brush.stroke(mix(colors.background, colors.bed, Self.strength(i) * 0.32), width: width)
-            brush.context.strokeLineSegments(between: stems[i])
-            stems[i].removeAll(keepingCapacity: true)
-        }
-        for i in 0..<Self.shades where !tips[i].isEmpty {
-            brush.fill(mix(colors.background, colors.bed, Self.strength(i)))
-            for rect in tips[i] { brush.context.addEllipse(in: rect) }
-            brush.context.fillPath()
-            tips[i].removeAll(keepingCapacity: true)
-        }
+    /// The heads lie over all the stems since the last speaker, which covers what is behind it.
+    private func drawHeads(_ canvas: inout RoomCanvas) {
+        for head in heads { canvas.circle(head.point, head.radius, color: head.color) }
+        heads.removeAll(keepingCapacity: true)
     }
 
-    private func drawEdges(_ brush: inout Brush, _ g: RoomGeometry, _ colors: SoundFieldColors) {
+    private func drawEdges(_ canvas: inout RoomCanvas, _ g: RoomGeometry, _ colors: SoundFieldColors) {
         let wall: [(Double, Double)] = [(-1, 0), (1, 0), (1, RoomGeometry.height), (-1, RoomGeometry.height)]
         for (i, c) in wall.enumerated() { corners[i] = g.project(Vector(c.0, c.1, 1)).point }
-        brush.stroke(colors.line, width: 0.9)
-        brush.context.addLines(between: corners)
-        brush.context.closePath()
-        brush.context.strokePath()
-
-        // The edges toward the listener fade out as they come closer.
-        let pieces = 16
-        for (i, corner) in wall.enumerated() {
-            let far = corners[i], near = g.project(Vector(corner.0, corner.1, -1)).point
-            func along(_ share: Double) -> CGPoint {
-                CGPoint(x: far.x + (near.x - far.x) * share, y: far.y + (near.y - far.y) * share)
-            }
-            for k in 0..<pieces {
-                let from = Double(k) / Double(pieces), to = Double(k + 1) / Double(pieces)
-                brush.stroke(mix(colors.line, colors.background, (from + to) / 2), width: 0.9)
-                brush.line(along(from), along(to))
-            }
+        for (i, c) in wall.enumerated() {
+            // Longer by half the width, so that the corners close.
+            canvas.line(corners[i], corners[(i + 1) % 4], width: 0.9, color: colors.line, extend: 0.45)
+            // The edges toward the listener fade out as they come closer.
+            canvas.line(corners[i], g.project(Vector(c.0, c.1, -1)).point, width: 0.9,
+                        color: colors.line, to: colors.background)
         }
     }
 
     /// Bass as raised fine lines spreading over the floor. Each line hides the ones behind it.
-    private func drawFloor(_ brush: inout Brush, _ g: RoomGeometry, _ colors: SoundFieldColors,
+    private func drawFloor(_ canvas: inout RoomCanvas, _ g: RoomGeometry, _ colors: SoundFieldColors,
                            past: [SIMD16<Double>], phase: Double) {
         guard past.contains(where: { $0[3] >= 0.02 }) else { return }
         let lines = 22, steps = row.count - 1
-        var values = [Double](repeating: 0, count: row.count)
         // The waves are round on the floor, but a very wide room still gets a broad patch of them.
         let span = min(1.2, max(0.6, 1.25 / g.xScale))
         for i in 0..<lines {
@@ -301,61 +272,41 @@ final class RoomScene {
                 let level = past[whole][3] + (past[whole + 1][3] - past[whole][3]) * (age - Double(whole))
                 let envelope = exp(-r * r * 2.6)
                 let y = level * envelope * (0.13 + 0.04 * cos(r * 15 - phase * 8))
-                values[k] = share(level * envelope * 1.5)
+                strengths[k] = share(level * envelope * 1.5)
                 row[k] = g.project(Vector(x * span, max(0, y), z)).point
             }
-            let left = row[0], right = row[steps]
-            brush.context.addLines(between: row)
-            brush.context.addLine(to: CGPoint(x: right.x, y: right.y + 1))
-            brush.context.addLine(to: CGPoint(x: left.x, y: left.y + 1))
-            brush.fill(colors.background)
-            brush.context.fillPath()
-
-            // Neighbouring pieces of nearly the same strength share one stroke.
-            func strength(_ k: Int) -> Int {
-                let middle = Double(k) + 0.5
-                let edge = share(min(middle, Double(steps) - middle) / Double(steps) / 0.16)
-                return Int((edge * share((values[k] + values[k + 1]) / 2 * 1.05) * 12).rounded())
-            }
-            let width = 0.0085 * g.project(Vector(0, 0, z)).scale
-            var start = 0
-            for k in 1...steps where k == steps || strength(k) != strength(start) {
-                let level = strength(start)
-                if level > 0 {
-                    brush.stroke(mix(colors.background, colors.bed, Double(level) / 12), width: width)
-                    brush.context.addLines(between: Array(row[start...k]))
-                    brush.context.strokePath()
-                }
-                start = k
-            }
+            canvas.wave(row, strengths: strengths, width: 0.0085 * g.project(Vector(0, 0, z)).scale, colors: colors)
         }
     }
 
     private func addPins(_ g: RoomGeometry, speakers: [SoundFieldView.Speaker], past: [SIMD16<Double>]) {
-        let ear = Vector(0, RoomGeometry.ear, 0)
-        let directions = speakers.map { unit($0.position - ear) }
+        if builtFor.xScale != g.xScale || !builtFor.speakers.elementsEqual(speakers, by: {
+            $0.channel == $1.channel && $0.position == $1.position }) {
+            place(g, speakers: speakers)
+        }
+        for lag in 0..<12 {
+            for speaker in speakers {
+                let level = past[lag][speaker.channel]
+                powered[lag * 16 + speaker.channel] = level > 0 ? pow(level, 0.8) : 0
+            }
+        }
         // With all four overhead speakers loud, the far ceiling pins step back so they do not crowd.
-        let overhead = speakers.filter(\.isOverhead)
-        let crowd = overhead.count == 4 ? share((overhead.map { past[0][$0.channel] }.min()! - 0.5) / 0.3) : 0
-        let stretch = Vector(g.xScale, 1, 1)
+        var overhead = 0, quietest = Double.infinity
+        for speaker in speakers where speaker.isOverhead {
+            overhead += 1
+            quietest = min(quietest, past[0][speaker.channel])
+        }
+        let crowd = overhead == 4 ? share((quietest - 0.5) / 0.3) : 0
 
-        for seed in Self.seeds {
+        for pin in standing {
             var sum = 0.0
-            var hidden = false
-            for (index, speaker) in speakers.enumerated() {
-                let gap = (seed.base - speaker.position) * stretch
-                if dot3(gap, gap) < 0.165 * 0.165 { hidden = true; break }
-                let cosine = dot3(seed.direction, directions[index])
-                if cosine < -0.1 { continue }
-                let angle = acos(min(1, cosine)) * 180 / .pi
-                let level = past[min(11, Int(angle / 60 * 0.2 / 0.03))][speaker.channel]
-                guard level > 0 else { continue }
-                let part = pow(level, 0.8) * exp(-(angle * angle) / (27 * 27))
+            for link in links[pin.links] {
+                let part = powered[link.key] * link.weight
                 sum += part * part
             }
-            if hidden { continue }
             let value = pow(share((sum.squareRoot() - 0.16) / 0.8), 1.35)
             if value < 0.02 { continue }
+            let seed = pin.seed
             let back = seed.wall == .ceiling ? crowd * share((seed.base.z + 0.2) / 1.2) : 0
             let length = (seed.wall == .ceiling ? 0.19 : 0.24) * value * (1 - 0.45 * back)
             var tip = seed.base
@@ -368,9 +319,36 @@ final class RoomScene {
         }
     }
 
+    /// Which pins stand clear of the cabinets and how much each speaker moves them. Only the
+    /// speakers and the width of the room change this.
+    private func place(_ g: RoomGeometry, speakers: [SoundFieldView.Speaker]) {
+        builtFor = (speakers.map { ($0.channel, $0.position) }, g.xScale)
+        standing.removeAll(keepingCapacity: true)
+        links.removeAll(keepingCapacity: true)
+        let ear = Vector(0, RoomGeometry.ear, 0)
+        let directions = speakers.map { unit($0.position - ear) }
+        let stretch = Vector(g.xScale, 1, 1)
+        for seed in Self.seeds {
+            let hidden = speakers.contains {
+                let gap = (seed.base - $0.position) * stretch
+                return dot3(gap, gap) < 0.165 * 0.165
+            }
+            if hidden { continue }
+            let first = links.count
+            for (speaker, direction) in zip(speakers, directions) {
+                let cosine = dot3(seed.direction, direction)
+                if cosine < -0.1 { continue }
+                let angle = acos(min(1, cosine)) * 180 / .pi
+                links.append(Link(key: min(11, Int(angle / 60 * 0.2 / 0.03)) * 16 + speaker.channel,
+                                  weight: exp(-(angle * angle) / (27 * 27))))
+            }
+            standing.append(Standing(seed: seed, links: first..<links.count))
+        }
+    }
+
     /// A small cabinet fixed to its wall and turned toward the listening point, the rear ones only
     /// partly. Its sizes are measured in the room, so it keeps its shape when the room is stretched.
-    private func drawSpeaker(_ brush: inout Brush, _ g: RoomGeometry, _ colors: SoundFieldColors,
+    private func drawSpeaker(_ canvas: inout RoomCanvas, _ g: RoomGeometry, _ colors: SoundFieldColors,
                              _ speaker: SoundFieldView.Speaker, level: Double) {
         let place = speaker.position * Vector(g.xScale, 1, 1)
         let wall: Vector = speaker.isOverhead ? Vector(0, -1, 0)
@@ -389,8 +367,7 @@ final class RoomScene {
         }
 
         let root = project(place), back = project(at(0, 0, -d))
-        brush.stroke(colors.rest, width: 0.018 * back.scale)
-        brush.line(root.point, back.point)
+        canvas.line(root.point, back.point, width: 0.018 * back.scale, color: colors.rest)
 
         typealias Corner = (Double, Double, Double)
         func face(_ normal: Vector, _ c0: Corner, _ c1: Corner, _ c2: Corner, _ c3: Corner, front: Bool = false) {
@@ -398,12 +375,12 @@ final class RoomScene {
             guard dot3(normal, g.eyePosition - (p0 + p2) / 2) > 0 else { return }
             let lit = front ? 0.95 : 0.62 + 0.2 * normal.y - 0.08 * abs(normal.x)
             let shade = mix(colors.background, colors.rest, lit * colors.cabinet)
-            brush.fill(mix(shade, colors.bed, (front ? 0.1 : 0.04) + 0.42 * level * (front ? 0.5 : 1)))
+            let color = mix(shade, colors.bed, (front ? 0.1 : 0.04) + 0.42 * level * (front ? 0.5 : 1))
             corners[0] = project(p0).point
             corners[1] = project(at(c1.0, c1.1, c1.2)).point
             corners[2] = project(p2).point
             corners[3] = project(at(c3.0, c3.1, c3.2)).point
-            brush.polygon(corners)
+            canvas.polygon(corners, color: color)
             // The loudness circle lies on the front face.
             guard front, level > 0.01 else { return }
             let radius = 0.056 * size * level.squareRoot()
@@ -411,8 +388,7 @@ final class RoomScene {
                 let angle = Double(k) * 2 * .pi / Double(disc.count)
                 disc[k] = project(at(cos(angle) * radius, sin(angle) * radius, d)).point
             }
-            brush.fill(colors.hot)
-            brush.polygon(disc)
+            canvas.polygon(disc, color: colors.hot)
         }
         face(facing, (-a, -b, d), (a, -b, d), (a, b, d), (-a, b, d), front: true)
         face(-facing, (-a, -b, -d), (a, -b, -d), (a, b, -d), (-a, b, -d))

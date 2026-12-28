@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "AudioStage",
     platforms: [
-        .macOS("26.0")
+        .macOS("27.0")
     ],
     products: [
         .executable(

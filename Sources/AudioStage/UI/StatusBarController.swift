@@ -299,6 +299,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     /// Above the window keeping its size, below the panel's own limits.
     private static let widens = NSLayoutConstraint.Priority(600)
     private lazy var panel = ControlPanel(content: buildPanel())
+    /// When the panel last opened or closed, or Bypass was switched, in system uptime.
+    private var lastToggle = -1.0
 
     var isOpen: Bool { panel.isVisible }
 
@@ -436,7 +438,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func panelDidClose() {
         openMenus = 0
-        statusItem.button?.highlight(false)
+        lastToggle = ProcessInfo.processInfo.systemUptime
+        statusItem.expandedInterfaceSession?.cancel()
         actions.onDidClose()
     }
 
@@ -451,6 +454,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         button.target = self
         button.action = #selector(handleStatusBarButtonClick)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem.expandedInterfaceDelegate = self
     }
 
     /// Custom minimal 3-bar rounded equalizer template icon.
@@ -585,8 +589,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private var anchor: NSRect? {
-        guard let button = statusItem.button, let window = button.window else { return nil }
-        return window.convertToScreen(button.convert(button.bounds, to: nil))
+        // The item's whole place in the menu bar, a little wider than its button.
+        statusItem.button?.window?.frame
     }
 
     private var canReconnect: Bool { viewModel.canReconnect && viewModel.outputChoice == nil }
@@ -961,23 +965,25 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             || (currentEvent?.modifierFlags.contains(.option) == true)
         let isRightClick = (currentEvent?.type == .rightMouseUp || currentEvent?.type == .rightMouseDown)
 
-        if isOptionHeld || isRightClick {
-            if viewModel.canToggleBypass {
-                actions.onToggleBypass()
-                statusItem.button?.highlight(false)
-                return
-            }
+        if (isOptionHeld || isRightClick) && viewModel.canToggleBypass {
+            lastToggle = ProcessInfo.processInfo.systemUptime
+            statusItem.expandedInterfaceSession?.cancel()
+            actions.onToggleBypass()
+            return
         }
 
-        guard !panel.isVisible else { panel.dismiss(); return }
-        guard let anchor else { return }
+        // The system's session may already have answered this very click.
+        guard !justToggled else { return }
+        if panel.isVisible { panel.dismiss() } else { openPanel() }
+    }
+
+    private var justToggled: Bool { ProcessInfo.processInfo.systemUptime - lastToggle < 0.6 }
+
+    private func openPanel() {
+        guard !panel.isVisible, let anchor else { return }
+        lastToggle = ProcessInfo.processInfo.systemUptime
         actions.onWillOpen()
         panel.open(below: anchor, on: statusItem.button?.window?.screen)
-        // The button clears its own highlight when the click ends.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.panel.isVisible else { return }
-            self.statusItem.button?.highlight(true)
-        }
     }
 
     @objc private func handleSelectPreset(_ sender: NSMenuItem) {
@@ -1121,4 +1127,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleQuit() {
         actions.onQuit()
     }
+}
+
+/// Lets the system mark the status item while the panel is open and close the panel when the user
+/// moves on to another item.
+extension StatusBarController: @MainActor NSStatusItemExpandedInterfaceDelegate {
+    func statusItem(_ statusItem: NSStatusItem, didBegin expandedInterfaceSession: NSStatusItemExpandedInterfaceSession) {
+        if panel.isVisible { return }
+        // The right button and Option-click switch Bypass instead.
+        guard !justToggled, NSEvent.pressedMouseButtons & 2 == 0, !NSEvent.modifierFlags.contains(.option) else {
+            expandedInterfaceSession.cancel()
+            return
+        }
+        openPanel()
+    }
+
+    func statusItemDidEndExpandedInterfaceSession(_ statusItem: NSStatusItem, animated: Bool) { panel.dismiss() }
 }

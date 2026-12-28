@@ -130,9 +130,14 @@ final class SoundFieldView: NSView {
     private let room = RoomScene()
     private let names = NamesView()
     private let footer = FooterView()
+    /// Nil when Metal cannot start: the room then stays empty, with its names and bars.
+    private lazy var renderer = SoundFieldRenderer()
+    private var metalView: SoundFieldMetalView?
+    /// The GPU was behind, so the last change is still to be shown.
+    private var framePending = false
 
     var showsField = true {
-        didSet { if showsField != oldValue { needsDisplay = true } }
+        didSet { if showsField != oldValue { redraw() } }
     }
     var showsTopView = false {
         didSet {
@@ -143,7 +148,7 @@ final class SoundFieldView: NSView {
                 fade.duration = 0.25
                 layer?.add(fade, forKey: "view")
             }
-            needsDisplay = true
+            redraw(synchronized: true)
             names.needsDisplay = true
         }
     }
@@ -197,9 +202,11 @@ final class SoundFieldView: NSView {
         footer.needsDisplay = true
     }
 
+    /// Returns whether the picture changed and was drawn anew.
+    @discardableResult
     func update(isRunning: Bool, isMultichannel: Bool, roomMask: UInt8?, channelRMS: [Float],
                 peakL: Float, peakR: Float, dt: Double = 1.0 / 30.0,
-                reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+                reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) -> Bool {
         var next = picture
         next.isRunning = isRunning
         next.isMultichannel = isMultichannel
@@ -247,7 +254,7 @@ final class SoundFieldView: NSView {
             }
         }
         // The floor waves keep travelling while there is bass, in the room view only.
-        if !reducesMotion && showsField && !showsTopView && isMultichannel && past.contains(where: { $0[3] >= 0.02 }) {
+        if !reducesMotion && showsField && !showsTopView && past.contains(where: { $0[3] >= 0.02 }) {
             changed = true
         }
         isSettled = next.levels == SIMD16() && next.peaks == SIMD2() && next.holds == SIMD2()
@@ -257,7 +264,8 @@ final class SoundFieldView: NSView {
             names.needsDisplay = true
         }
         picture = next
-        if changed { needsDisplay = true }
+        if changed || framePending { redraw() }
+        return changed
     }
 
     func reset() {
@@ -267,7 +275,7 @@ final class SoundFieldView: NSView {
         history = history.map { _ in (-.infinity, SIMD16()) }
         past = past.map { _ in SIMD16() }
         isSettled = true
-        needsDisplay = true
+        redraw(synchronized: true)
         names.needsDisplay = true
     }
 
@@ -280,6 +288,71 @@ final class SoundFieldView: NSView {
         names.needsDisplay = true
         footer.frame = bounds
         footer.needsDisplay = true
+        redraw(synchronized: true)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        redraw(synchronized: true)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        redraw(synchronized: true)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redraw(synchronized: true)
+    }
+
+    /// Shows the changed picture: the room with Metal right here, the flat view through `draw`.
+    /// `synchronized` puts the frame on screen together with the other changes of this moment, so
+    /// that a resized or newly shown window never holds an old one.
+    private func redraw(synchronized: Bool = false) {
+        framePending = false
+        guard !showsTopView, let window, let renderer else {
+            metalView?.isHidden = showsTopView
+            needsDisplay = true
+            return
+        }
+        let room = metalView ?? SoundFieldMetalView(renderer: renderer)
+        if metalView == nil {
+            metalView = room
+            addSubview(room, positioned: .below, relativeTo: names)
+            needsDisplay = true
+        }
+        // The ground under Metal changes only with these.
+        if synchronized { needsDisplay = true }
+        room.isHidden = false
+        room.frame = bounds
+        framePending = !room.render(scale: window.backingScaleFactor, synchronized: synchronized,
+                                    background: colors.background, field: fieldClip) { buildRoom(&$0) }
+    }
+
+    /// The room and the level bars as one frame, off screen, for tests.
+    func renderOffscreen(scale: CGFloat) -> CGImage? {
+        renderer?.image(size: bounds.size, scale: scale, background: colors.background, field: fieldClip) {
+            buildRoom(&$0)
+        }
+    }
+
+    private var colors: SoundFieldColors { .named(effectiveAppearance) }
+
+    /// The picture never runs into the badge or the text.
+    private var fieldClip: CGRect {
+        let stage = Self.stage(in: bounds.size)
+        return CGRect(x: 0, y: stage.minY - 2, width: bounds.width, height: stage.height + 6)
+    }
+
+    /// Returns where the level bars begin, which are not clipped.
+    private func buildRoom(_ canvas: inout RoomCanvas) -> Int {
+        room.draw(&canvas, geometry: RoomGeometry(stage: Self.stage(in: bounds.size)), colors: colors,
+                  speakers: visibleSpeakers, levels: picture.levels, past: past,
+                  phase: picture.reducesMotion ? 0 : clock, showsField: showsField && picture.isRunning)
+        let bars = canvas.count
+        for bar in levelBars { canvas.capsule(bar.rect, color: bar.color) }
+        return bars
     }
 
     private var visibleSpeakers: [Speaker] {
@@ -288,59 +361,61 @@ final class SoundFieldView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let colors = SoundFieldColors.named(effectiveAppearance)
+        let colors = colors
         context.saveGState()
         defer { context.restoreGState() }
         var brush = Brush(context)
         brush.fill(colors.background)
         context.fill(bounds)
+        // In the room view Metal draws everything else, over this ground.
+        guard showsTopView || renderer == nil else { return }
 
-        let stage = Self.stage(in: bounds.size)
-        let showsField = showsField && picture.isRunning
-        context.saveGState()
-        // The picture never runs into the badge or the text.
-        context.clip(to: CGRect(x: 0, y: stage.minY - 2, width: bounds.width, height: stage.height + 6))
         if showsTopView {
-            TopScene.draw(&brush, geometry: TopGeometry(stage: stage), colors: colors, speakers: visibleSpeakers,
-                          levels: picture.levels, bass: picture.isMultichannel ? picture.levels[3] : 0,
-                          showsField: showsField)
-        } else {
-            room.draw(&brush, geometry: RoomGeometry(stage: stage), colors: colors, speakers: visibleSpeakers,
-                      levels: picture.levels, past: past, bass: picture.isMultichannel,
-                      phase: picture.reducesMotion ? 0 : clock, showsField: showsField)
+            context.saveGState()
+            context.clip(to: fieldClip)
+            TopScene.draw(&brush, geometry: TopGeometry(stage: Self.stage(in: bounds.size)), colors: colors,
+                          speakers: visibleSpeakers, levels: picture.levels, bass: picture.levels[3],
+                          showsField: showsField && picture.isRunning)
+            context.restoreGState()
+            // The restored state forgot the colour space.
+            brush = Brush(context)
         }
-        context.restoreGState()
-
-        for i in 0..<2 {
-            drawBar(&brush, colors, y: bounds.height - 24 + CGFloat(i) * 11,
-                    peak: picture.peaks[i], hold: picture.holds[i])
+        for (rect, color) in levelBars {
+            brush.fill(color)
+            if rect.width == rect.height {
+                brush.circle(CGPoint(x: rect.midX, y: rect.midY), rect.height / 2)
+            } else {
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: rect.height / 2,
+                                       cornerHeight: rect.height / 2, transform: nil))
+                context.fillPath()
+            }
         }
     }
 
-    /// Left and right output, -48 to 0 dBFS, with the held peak as a dot.
-    private func drawBar(_ brush: inout Brush, _ colors: SoundFieldColors, y: CGFloat, peak: Float, hold: Float) {
+    /// Left and right output, -48 to 0 dBFS, with the held peak as a dot: shapes with round ends,
+    /// from back to front.
+    private var levelBars: [(rect: CGRect, color: Vector)] {
         func position(_ linear: Float) -> CGFloat {
             linear > 1e-5 ? max(0, min(1, (CGFloat(20 * log10f(linear)) + 48) / 48)) : 0
         }
-        func capsule(_ brush: Brush, width: CGFloat) {
-            let rect = CGRect(x: Self.margin, y: y, width: width, height: 4)
-            brush.context.addPath(CGPath(roundedRect: rect, cornerWidth: 2, cornerHeight: 2, transform: nil))
-            brush.context.fillPath()
-        }
-        let width = footerWidth
-        brush.fill(colors.bar)
-        capsule(brush, width: width)
+        let colors = colors, width = footerWidth
         let red = Vector(1, 0.27, 0.23), orange = Vector(1, 0.62, 0.04)
-        if position(peak) > 0.005 {
-            // Red above -0.5 dBFS, orange above -6 dBFS.
-            brush.fill(peak >= 0.94 ? red : peak >= 0.50 ? orange : colors.bed)
-            capsule(brush, width: max(4, width * position(peak)))
+        var shapes: [(rect: CGRect, color: Vector)] = []
+        for i in 0..<2 {
+            let y = bounds.height - 24 + CGFloat(i) * 11
+            let peak = picture.peaks[i], hold = picture.holds[i]
+            shapes.append((CGRect(x: Self.margin, y: y, width: width, height: 4), colors.bar))
+            if position(peak) > 0.005 {
+                // Red above -0.5 dBFS, orange above -6 dBFS.
+                shapes.append((CGRect(x: Self.margin, y: y, width: max(4, width * position(peak)), height: 4),
+                               peak >= 0.94 ? red : peak >= 0.50 ? orange : colors.bed))
+            }
+            if position(hold) > 0.01 {
+                let x = Self.margin + min(width - 2, max(2, width * position(hold)))
+                shapes.append((CGRect(x: x - 2, y: y, width: 4, height: 4), hold >= 0.94 ? red : colors.text))
+            }
         }
-        if position(hold) > 0.01 {
-            let x = Self.margin + min(width - 2, max(2, width * position(hold)))
-            brush.fill(hold >= 0.94 ? red : colors.text)
-            brush.circle(CGPoint(x: x, y: y + 2), 2)
-        }
+        return shapes
     }
 
     /// The chain and the readings, just above the level bars.

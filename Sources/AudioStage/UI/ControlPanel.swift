@@ -29,44 +29,42 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
         title = "AudioStage"
         delegate = self
 
-        // The mask shapes the window itself, so the system shadow follows the corners.
-        let background = NSVisualEffectView()
-        background.material = .menu
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.mask(radius: 12)
+        // The same glass and corners as a system menu.
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 13
+        glass.contentView = content
+        // With the keyboard focus the glass adds a shadow of its own, which would fill the corners.
+        let shape = NSView()
+        shape.wantsLayer = true
+        shape.layer?.cornerRadius = glass.cornerRadius
+        shape.layer?.cornerCurve = .continuous
+        shape.layer?.masksToBounds = true
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        shape.addSubview(glass)
         content.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(content)
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: background.topAnchor),
-            content.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            glass.topAnchor.constraint(equalTo: shape.topAnchor),
+            glass.leadingAnchor.constraint(equalTo: shape.leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: shape.trailingAnchor),
+            glass.bottomAnchor.constraint(equalTo: shape.bottomAnchor),
+            content.topAnchor.constraint(equalTo: glass.topAnchor),
+            content.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
             content.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.width),
             content.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth)
         ])
-        contentView = background
+        contentView = shape
         NotificationCenter.default.addObserver(self, selector: #selector(applicationLeft),
                                                name: NSApplication.didResignActiveNotification, object: nil)
     }
 
     override var canBecomeKey: Bool { true }
 
-    private static func mask(radius: CGFloat) -> NSImage {
-        let side = radius * 2 + 1
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
-    }
-
     func open(below anchor: NSRect, on screen: NSScreen?) {
         place(below: anchor, on: screen)
         makeKeyAndOrderFront(nil)
+        refreshShadow()
         guard clickMonitors.isEmpty else { return }
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
         let elsewhere = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
@@ -100,7 +98,15 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
         var x = frame.minX
         if isVisible, let visible = screen?.visibleFrame { x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8)) }
         setFrame(NSRect(x: x, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
-        invalidateShadow()
+        refreshShadow()
+    }
+
+    /// The shadow follows the glass, which only has its new shape once it has been drawn.
+    private func refreshShadow() {
+        DispatchQueue.main.async { [weak self] in
+            self?.displayIfNeeded()
+            self?.invalidateShadow()
+        }
     }
 
     func dismiss() {
@@ -134,8 +140,9 @@ final class ControlPanel: NSPanel, NSWindowDelegate {
     private func place(below anchor: NSRect, on screen: NSScreen?) {
         fit()
         let visible = (screen ?? .main)?.visibleFrame ?? anchor
-        let x = min(max(anchor.minX, visible.minX + 8), visible.maxX - frame.width - 8)
-        setFrameTopLeftPoint(NSPoint(x: x, y: min(anchor.minY, visible.maxY) - 6))
+        // Measured from a system menu under a status item.
+        let x = min(max(anchor.minX - 5, visible.minX + 8), visible.maxX - frame.width - 8)
+        setFrameTopLeftPoint(NSPoint(x: x, y: min(anchor.minY, visible.maxY) - 1))
     }
 }
 
