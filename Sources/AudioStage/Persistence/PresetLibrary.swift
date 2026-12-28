@@ -91,7 +91,7 @@ final class PresetLibrary {
     let directory: URL
     private(set) var presets: [HeadphonePreset] = []
 
-    init(directory: URL = URL.applicationSupportDirectory.appending(path: "AudioStage/Presets", directoryHint: .isDirectory)) {
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "AudioStage/HeadphonePresets", directoryHint: .isDirectory)) {
         self.directory = directory
         reload()
     }
