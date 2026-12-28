@@ -75,6 +75,10 @@ struct OutputControls {
         return result
     }
 
+    /// Devices store decibels, so a level reads back slightly off, e.g. 0.375 as 0.37500003.
+    /// That is the same level. Writing it again changes nothing and must not count as a failure.
+    static func same(_ a: Float, _ b: Float) -> Bool { abs(a - b) <= 0.001 }
+
     /// False for a fixed-level DAC, whose loudness is set on the hardware.
     var hasVolume: Bool { elements(.volume).contains { io.writable(id, .volume, $0) } }
 
@@ -96,7 +100,7 @@ struct OutputControls {
     func protect(ceiling: Float, previous: [UInt32: Float]) -> [UInt32: Float]? {
         guard let before = levels() else { return nil }
         var verified = before
-        for (element, old) in before where old > ceiling && old != previous[element] {
+        for (element, old) in before where old > ceiling && !Self.same(old, ceiling) && old != previous[element] {
             let target = ceiling
             guard valid, let now = io.read(id, .volume, element), now == old,
                   io.write(id, .volume, element, target), valid,
@@ -125,7 +129,7 @@ struct OutputControls {
                 verified = false
                 continue
             }
-            if old == value || (reductionsOnly && (control == .volume ? old < value : old > value)) { continue }
+            if old == value || (control == .volume && Self.same(old, value)) || (reductionsOnly && (control == .volume ? old < value : old > value)) { continue }
             guard valid, io.write(id, control, element, value),
                   let actual = io.read(id, control, element), (0...1).contains(actual),
                   actual == value || (control == .volume && actual != old &&

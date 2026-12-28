@@ -386,8 +386,12 @@ final class VirtualReceiverManager {
         guard listenerRegistry.monitoredDeviceID == virtual.id, let muted = slider.value(.mute),
               muted == 0 || physical.apply(.mute, 1, reductionsOnly: true),
               let level = slider.value(.volume) else { return false }
-        _ = physical.apply(.volume, level, reductionsOnly: true)
-        sliderReference = level
+        // Once the levels agree, volume keys must work in both directions again.
+        if physical.apply(.volume, level, reductionsOnly: true), physical.hasVolume, seed(physical, slider) {
+            awaitingPhysicalCheck = false
+        } else {
+            sliderReference = level
+        }
         return matchesRoute(physical)
     }
 
@@ -535,7 +539,15 @@ final class VirtualReceiverManager {
 
     func recoverIfStuckOnVirtualDeviceAtLaunch() { recheckRecovery() }
 
-    /// Call on a default/device event or explicit retry, never from configuration or a timer.
+    /// The DAC kept refusing a reduction. It already played at this level, so handing the Mac
+    /// back is no louder than before, while staying here leaves it silent.
+    func abandonPendingReduction() {
+        guard !isEngaged, hasUnresolvedRecovery, sliderReference != nil, let receiver = findVirtualReceiverDevice(),
+              let level = controls(receiver.id, receiver.uid).value(.volume) else { return }
+        sliderReference = level
+    }
+
+    /// Safe to repeat: an accepted change is never resubmitted, only observed again.
     @discardableResult func recheckRecovery(observedPhysicalUID: String? = nil) -> RouteRecoveryStore.RestoreOutcome {
         guard !isEngaged else { return recoveryOutcome }
         let wasUnresolved = hasUnresolvedRecovery

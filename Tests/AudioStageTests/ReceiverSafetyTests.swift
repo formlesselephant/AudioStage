@@ -17,6 +17,11 @@ import Testing
         var unreadable: AudioDeviceID?
         var ignoreWrites: AudioDeviceID?
         var fixedLevel: AudioDeviceID?
+        /// The built-in jack stores decibels, so 0.375 reads back as 0.37500003.
+        var rounds = false
+        /// Accepts a write but reports the old value until it settles.
+        var isSlow = false
+        var settle: [() -> Void] = []
         var dacMute = true
         var muteReadFails = false
         var reads = 0
@@ -39,6 +44,8 @@ import Testing
             guard writable(id, control, element) else { return false }
             if id == ignoreWrites { return true }
             let key = control == .volume ? \State.volume : \State.mute
+            let value = rounds && control == .volume ? value.nextUp : value
+            if id == 11 && isSlow { settle.append { self.physical[keyPath: key] = value }; return true }
             if id == 11 { physical[keyPath: key] = value } else { virtual[keyPath: key] = value }
             return true
         }
@@ -226,6 +233,93 @@ import Testing
         rig.io.ignoreWrites = nil
         #expect(manager.acceptUnverifiedOutput(rig.physical))
         #expect(rig.io.physical.volume == 0.15)
+    }
+
+    /// Recorded on a headphone jack: 0.4375 to 0.375 was taken for an ignored write, which muted
+    /// playback, showed the warning, blocked volume keys and refused to leave BlackHole.
+    @Test func roundedReadbackIsNotAFailedWrite() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            rig.io.rounds = true
+            rig.io.physical.volume = Float(0.125).nextUp
+            rig.io.virtual.volume = Float(0.125).nextUp
+            try rig.engage(manager)
+            for _ in 0..<2 { try #require(manager.finishPhysicalCheck(rig.physical)) }
+            manager.enableVerifiedMirror()
+            manager.onMuteFailure = { Issue.record("Playback was muted") }
+            manager.onVolumeFailure = { Issue.record("A followed change was reported as failed") }
+            let deliver = try #require(rig.callbacks.last)
+            for level: Float in [0.25, 0.3125, 0.4375, 0.375, 0.375, 0.1875, 0.125] {
+                rig.io.virtual.volume = level
+                deliver(.volume)
+                #expect(abs(rig.io.physical.volume - level) < 0.0001)
+            }
+            rig.io.virtual.volume = 0.0625
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .resolved && rig.current == 11)
+        }
+    }
+
+    @Test func protectionAcceptsALevelRoundedJustAboveTheCap() {
+        let rig = Rig()
+        rig.io.rounds = true
+        rig.io.physical.volume = Float(0.66).nextUp
+        #expect(rig.physical.protect(ceiling: 0.66, previous: [:]) != nil && rig.io.writes.isEmpty)
+        rig.io.physical.volume = 0.67
+        #expect(rig.physical.protect(ceiling: 0.66, previous: [:]) != nil && rig.io.physical.volume < 0.6601)
+    }
+
+    @Test func slowDACNeitherMutesNorStrandsTheMac() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            @MainActor func settle() { rig.io.settle.forEach { $0() }; rig.io.settle = [] }
+            rig.io.physical.volume = 0.25
+            try rig.engage(manager)
+            try #require(manager.finishPhysicalCheck(rig.physical))
+            manager.enableVerifiedMirror()
+            manager.onMuteFailure = { Issue.record("Playback was muted") }
+            var retries = 0
+            manager.onVolumeFailure = { retries += 1 }
+            rig.io.isSlow = true
+            let deliver = try #require(rig.callbacks.last)
+            for level: Float in [0.3, 0.35, 0.4, 0.38] {
+                rig.io.virtual.volume = level
+                deliver(.volume)
+                settle()
+            }
+            #expect(rig.io.physical.volume == 0.38 && manager.retryReduction() && retries == 1)
+
+            rig.io.virtual.volume = 0.2
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .retryable && rig.current == 22)
+            settle()
+            #expect(manager.recheckRecovery() == .resolved && rig.current == 11 && rig.io.physical.volume == 0.2)
+        }
+    }
+
+    @Test func aDACThatNeverFollowsIsHandedBackAfterRetries() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            try #require(manager.finishPhysicalCheck(rig.physical))
+            rig.io.ignoreWrites = 11
+            rig.io.virtual.volume = 0.1
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recheckRecovery() == .retryable && rig.current == 22)
+            manager.abandonPendingReduction()
+            #expect(manager.recheckRecovery() == .resolved && rig.current == 11 && rig.io.physical.volume == 0.6)
+        }
+    }
+
+    @Test func volumeUpWorksAfterAnUnverifiedStart() throws {
+        let rig = Rig(), manager = rig.make()
+        rig.io.physical.volume = 0.3
+        try rig.engage(manager)
+        try #require(manager.acceptUnverifiedOutput(rig.physical))
+        rig.io.virtual.volume = 0.4
+        let deliver = try #require(rig.callbacks.last)
+        deliver(.volume)
+        #expect(rig.io.physical.volume == 0.4)
     }
 
     @Test func fixedOutputResumesAfterANewSessionOnTheSameRoute() throws {

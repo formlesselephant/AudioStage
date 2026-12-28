@@ -177,6 +177,7 @@ final class AppController: AURequestHost {
     private var pendingDeviceCheck = false
     private var volumeCheckTask: Task<Void, Never>?
     private var volumeRetryTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
     private var volumeNotice: String?
     private var volumeNoticeGiven = false
     private let hold = OutputHold()
@@ -508,6 +509,13 @@ final class AppController: AURequestHost {
         _ = profiles.flush(preferences.saveDeviceProfile)
         let saved = saveOwnedUnit()
         releaseVirtualReceiverIfEngaged()
+        recoveryTask?.cancel()
+        // Last chance to leave the virtual receiver. At most 0.2 s.
+        for attempt in 1...10 where virtualReceiver.recoveryOutcome == .retryable {
+            usleep(20_000)
+            if attempt == 10 { virtualReceiver.abandonPendingReduction() }
+            virtualReceiver.recheckRecovery()
+        }
         let stopped = pipeline.stop()
         pluginWindowController.hide()
         if stopped && pipeline.detachAU() && saved { pluginManager.unloadCurrentPlugin() }
@@ -1922,6 +1930,30 @@ extension AppController {
         if virtualReceiver.recheckRecovery(observedPhysicalUID: observedPhysicalUID) == .resolved {
             virtualRoutingCooldownUntil = .distantPast
         }
+        retryRecovery()
+    }
+
+    /// Some DACs report a new level a moment late, which rejects the first attempt. No device
+    /// event follows, so without this the Mac would stay silent on the virtual receiver.
+    private func retryRecovery() {
+        guard recoveryTask == nil, virtualReceiver.hasUnresolvedRecovery else { return }
+        recoveryTask = Task { @MainActor [weak self] in
+            defer { self?.recoveryTask = nil }
+            for attempt in 1... {
+                try? await Task.sleep(for: .milliseconds(attempt <= 10 ? 100 : 2000))
+                guard let self, !Task.isCancelled, !self.isSystemSleeping, !self.hold.isActive,
+                      self.virtualReceiver.hasUnresolvedRecovery else { return }
+                if attempt == 10 { self.virtualReceiver.abandonPendingReduction() }
+                if self.virtualReceiver.recheckRecovery() == .resolved {
+                    self.virtualRoutingCooldownUntil = .distantPast
+                    self.reconnectPipeline()
+                    self.updateStreamObserverState()
+                    return
+                }
+                // Unknown ownership needs the user. A DAC without mute waits for them to unmute.
+                if attempt >= 10, self.virtualReceiver.recoveryOutcome == .needsAttention { return }
+            }
+        }
     }
 
     private func handleDefaultOutputDeviceChanged() {
@@ -2224,6 +2256,7 @@ extension AppController {
             virtualReceiver.requireOutputChoice()
         }
         if routeBlocked { invalidateVolumeSession() }
+        retryRecovery()
     }
 
     private func currentActivity(
