@@ -669,7 +669,10 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
     /// Names and readings stay out of the way until the pointer is over the window.
     private let chainLabel = NSTextField(labelWithString: "")
-    private let readingsLabel = NSTextField(labelWithString: "")
+    /// One fixed-width place per reading, so a changing number never moves the others.
+    private let readingLabels = (0..<5).map { _ in NSTextField(labelWithString: "") }
+    private lazy var readingsRow = NSStackView(views: readingLabels)
+    private static let readingWidths: [CGFloat] = [53, 55, 58, 81, 83]
     private var isHovering = false
     private let stageView = SpatialStageMonitorView()
     private let meterView = StereoPeakMeterView()
@@ -762,10 +765,13 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         // Without a running chain the reason belongs on screen: empty meters are not silence.
         let showsText = isHovering || !state.isRunning
         chainLabel.isHidden = !showsText
-        readingsLabel.isHidden = !showsText
+        readingsRow.isHidden = !showsText
         if showsText {
             chainLabel.stringValue = state.chainSummary
-            readingsLabel.stringValue = state.isRunning ? Self.readings(t) : ""
+            let readings = state.isRunning ? Self.readings(t) : []
+            for (index, label) in readingLabels.enumerated() {
+                label.stringValue = index < readings.count ? (index == 0 ? "" : "· ") + readings[index] : ""
+            }
         }
 
         let showMultichannel = state.isRunning && t.isDiscreteAtmos && t.isLiveMultichannel
@@ -803,7 +809,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         badge.layer?.backgroundColor = color.withAlphaComponent(0.16).cgColor
     }
 
-    static func readings(_ t: RenderTelemetrySnapshot) -> String {
+    static func readings(_ t: RenderTelemetrySnapshot) -> [String] {
         let kHz = t.sampleRate / 1000
         let rate = abs(kHz.rounded() - kHz) < 0.05 ? "\(Int(kHz.rounded())) kHz" : String(format: "%.1f kHz", kHz)
         let processed = t.schedulingDelayFrames + t.limiterLookaheadFrames
@@ -817,7 +823,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             let rounded = (delta * 10).rounded() / 10
             parts.append(abs(rounded) < 0.05 ? "Delta 0.0 dB" : String(format: "Delta %+.1f dB", rounded))
         }
-        return parts.joined(separator: " · ")
+        return parts
     }
 
     private func ensurePanel() -> SignalMonitorPanel {
@@ -888,13 +894,16 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         let root = HoverView(frame: NSRect(x: 0, y: 0, width: Self.defaultWidth, height: Self.defaultHeight))
         root.onHover = { [weak self] in self?.isHovering = $0 }
 
-        for label in [chainLabel, readingsLabel] {
+        for label in [chainLabel] + readingLabels {
             label.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
             label.textColor = .secondaryLabelColor
-            label.alignment = .center
             label.lineBreakMode = .byTruncatingTail
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
+        for (label, width) in zip(readingLabels, Self.readingWidths) {
+            label.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        readingsRow.spacing = 0
         badge.target = self
         badge.action = #selector(handleResetClipCount)
         badge.isBordered = false
@@ -903,11 +912,12 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 4
 
-        for view in [stageView, meterView, chainLabel, readingsLabel, badge] {
+        for view in [stageView, meterView, chainLabel, readingsRow, badge] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
-        for view in [stageView, meterView, chainLabel, readingsLabel] {
+        readingsRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12).isActive = true
+        for view in [stageView, meterView, chainLabel] {
             view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12).isActive = true
             view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12).isActive = true
         }
@@ -921,9 +931,9 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             meterView.heightAnchor.constraint(equalToConstant: 20),
             chainLabel.topAnchor.constraint(equalTo: meterView.bottomAnchor, constant: 6),
             chainLabel.heightAnchor.constraint(equalToConstant: 14),
-            readingsLabel.topAnchor.constraint(equalTo: chainLabel.bottomAnchor, constant: 1),
-            readingsLabel.heightAnchor.constraint(equalToConstant: 14),
-            readingsLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8)
+            readingsRow.topAnchor.constraint(equalTo: chainLabel.bottomAnchor, constant: 1),
+            readingsRow.heightAnchor.constraint(equalToConstant: 14),
+            readingsRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8)
         ])
         return root
     }

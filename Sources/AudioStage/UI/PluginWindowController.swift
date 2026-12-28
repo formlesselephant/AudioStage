@@ -47,7 +47,9 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     /// NSWindow (`contentViewController = nil`) on close to stop JUCE's 60fps CVDisplayLink repainting.
     private var cachedViewController: NSViewController?
     private var cachedUnitID: ObjectIdentifier?
+    /// The plugin's own size. The window may be smaller while it is stopped at a screen edge.
     private var cachedContentSize: NSSize?
+    private var refitTask: Task<Void, Never>?
 
     private var preferredSizeObservation: NSKeyValueObservation?
     private var frameObservers: [NSObjectProtocol] = []
@@ -158,6 +160,21 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         onWillHideOrResign()
     }
 
+    /// A window stopped at a screen edge shows the rest once it has been moved somewhere roomier.
+    func windowDidMove(_ notification: Notification) {
+        guard !isSyncingSize, refitTask == nil else { return }
+        refitTask = Task { @MainActor [weak self] in
+            // Not during the title bar drag, which would disturb the system's snapping.
+            while NSEvent.pressedMouseButtons & 1 != 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let self else { return }
+            self.refitTask = nil
+            if let window = self.window, window.contentViewController != nil, let size = self.cachedContentSize,
+               window.contentLayoutRect.size != size {
+                self.setWindowContentSizeKeepingTopLeft(window, contentSize: size, dragging: true)
+            }
+        }
+    }
+
     // MARK: - Private
 
     private func ensureWindow(title: String) -> PluginHostWindow {
@@ -223,9 +240,10 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
         preferredSizeObservation = vc.observe(\.preferredContentSize, options: [.new]) { [weak self, weak targetWindow, weak vc] _, change in
             guard let newSize = change.newValue else { return }
+            let dragging = Self.isDragging()
             Task { @MainActor [weak self, weak targetWindow, weak vc] in
                 guard let self, let targetWindow, let vc else { return }
-                self.handlePluginInitiatedResize(newSize, in: targetWindow, vc: vc)
+                self.handlePluginInitiatedResize(newSize, in: targetWindow, vc: vc, dragging: dragging)
             }
         }
 
@@ -238,16 +256,24 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
                 object: observedView,
                 queue: .main
             ) { [weak self, weak targetWindow, weak vc, weak observedView] _ in
+                // Read now: our own resizing is not the plugin's, and the button may be up later.
+                guard MainActor.assumeIsolated({ self?.isSyncingSize == false }) else { return }
+                let dragging = MainActor.assumeIsolated { Self.isDragging() }
                 Task { @MainActor [weak self, weak targetWindow, weak vc, weak observedView] in
                     guard let self, let targetWindow, let vc, let observedView else { return }
-                    self.handlePluginInitiatedResize(observedView.frame.size, in: targetWindow, vc: vc)
+                    self.handlePluginInitiatedResize(observedView.frame.size, in: targetWindow, vc: vc, dragging: dragging)
                 }
             }
             frameObservers.append(token)
         }
     }
 
-    private func handlePluginInitiatedResize(_ requestedSize: NSSize, in targetWindow: NSWindow, vc: NSViewController) {
+    nonisolated private static func isDragging() -> Bool {
+        NSEvent.pressedMouseButtons & 1 != 0
+    }
+
+    private func handlePluginInitiatedResize(_ requestedSize: NSSize, in targetWindow: NSWindow, vc: NSViewController,
+                                             dragging: Bool) {
         guard !isSyncingSize,
               targetWindow.contentViewController === vc,
               requestedSize.width >= 100,
@@ -261,46 +287,47 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: requestedSize)
+        setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: requestedSize, dragging: dragging)
     }
 
-    private func setWindowContentSizeKeepingTopLeft(_ targetWindow: NSWindow, contentSize: NSSize) {
+    /// While the plugin's corner is dragged the window stops at the screen edges with its top left
+    /// corner fixed. Otherwise (opening, the plugin's scale menu) it moves so that all of it shows.
+    nonisolated static func windowFrame(content: NSSize, chrome: NSSize, current: NSRect, visible: NSRect,
+                                        dragging: Bool) -> NSRect {
+        // A window already reaching past an edge keeps its size rather than jumping smaller.
+        let roomW = dragging ? max(current.width, visible.maxX - current.minX) : visible.width - 20
+        let roomH = dragging ? max(current.height, current.maxY - visible.minY) : visible.height - 20
+        let width = min(max(320, content.width), max(320, roomW - chrome.width)) + chrome.width
+        let height = min(max(200, content.height), max(200, roomH - chrome.height)) + chrome.height
+        var frame = NSRect(x: current.minX, y: current.maxY - height, width: width, height: height)
+        if !dragging {
+            if frame.maxX > visible.maxX { frame.origin.x = max(visible.minX, visible.maxX - width) }
+            if frame.minY < visible.minY { frame.origin.y = visible.minY }
+        }
+        return frame
+    }
+
+    private func setWindowContentSizeKeepingTopLeft(_ targetWindow: NSWindow, contentSize: NSSize, dragging: Bool = false) {
         isSyncingSize = true
         defer { isSyncingSize = false }
 
-        var clamped = contentSize
+        let chrome = targetWindow.frameRect(forContentRect: .zero).size
+        var newFrame = NSRect(origin: targetWindow.frame.origin,
+                              size: NSSize(width: contentSize.width + chrome.width, height: contentSize.height + chrome.height))
+        newFrame.origin.y = targetWindow.frame.maxY - newFrame.height
         if let visible = (targetWindow.screen ?? NSScreen.main)?.visibleFrame {
-            let chrome = targetWindow.frameRect(forContentRect: NSRect(origin: .zero, size: .zero)).size
-            let maxW = max(320, visible.width - chrome.width - 20)
-            let maxH = max(200, visible.height - chrome.height - 20)
-            clamped.width = min(max(320, clamped.width), maxW)
-            clamped.height = min(max(200, clamped.height), maxH)
+            newFrame = Self.windowFrame(content: contentSize, chrome: chrome, current: targetWindow.frame,
+                                        visible: visible, dragging: dragging)
         }
+        let shown = targetWindow.contentRect(forFrameRect: newFrame).size
 
-        let oldFrame = targetWindow.frame
-        let newFrameSize = targetWindow.frameRect(forContentRect: NSRect(origin: .zero, size: clamped)).size
-        let newOrigin = NSPoint(
-            x: oldFrame.origin.x,
-            y: oldFrame.origin.y + (oldFrame.size.height - newFrameSize.height)
-        )
-        var newFrame = NSRect(origin: newOrigin, size: newFrameSize)
-
-        if let visible = (targetWindow.screen ?? NSScreen.main)?.visibleFrame {
-            if newFrame.maxX > visible.maxX {
-                newFrame.origin.x = max(visible.minX, visible.maxX - newFrame.width)
-            }
-            if newFrame.minY < visible.minY {
-                newFrame.origin.y = visible.minY
-            }
-        }
-
-        cachedContentSize = clamped
-        targetWindow.contentMinSize = clamped
-        targetWindow.contentMaxSize = clamped
+        cachedContentSize = contentSize
+        targetWindow.contentMinSize = shown
+        targetWindow.contentMaxSize = shown
         targetWindow.setFrame(newFrame, display: true, animate: false)
-        if let vc = cachedViewController {
-            vc.view.setFrameSize(clamped)
-        }
+        // The plugin keeps its size and hangs from the top, so a stopped window cuts off the bottom.
+        cachedViewController?.view.frame = NSRect(x: 0, y: shown.height - contentSize.height,
+                                                  width: contentSize.width, height: contentSize.height)
     }
 
     private func attachViewController(for audioUnit: AUAudioUnit, to targetWindow: NSWindow) {
