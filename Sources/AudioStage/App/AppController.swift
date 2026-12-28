@@ -1019,6 +1019,7 @@ extension AppController {
         returnTask?.cancel()
         returnTask = nil
         hold.end()
+        pipeline.forgetOutput()
         virtualRoutingCooldownUntil = .distantPast
         reconnectPipeline()
         updateStreamObserverState()
@@ -1646,7 +1647,8 @@ extension AppController {
     }
 
     private func applyRoute(_ request: RouteTransactions.Request) async {
-        guard !isSystemSleeping, !Task.isCancelled, !routeBlocked else { return }
+        guard !Task.isCancelled else { return }
+        guard !isSystemSleeping, !routeBlocked else { pipeline.gainTransition = nil; return }
         let device = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         guard virtualReceiver.validateHandoff(device) else { invalidateVolumeSession(); refreshUI(); return }
         let desired = resolveDesiredStartMode(processes: CoreAudioHelpers.getAllAudioProcesses(), realDevice: device)
@@ -2149,7 +2151,9 @@ extension AppController {
         unmuteTask?.cancel()
         // Counts awake time only. A cancelled sleep may never report a wake; do not stay silent.
         unmuteTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(30), clock: .suspending)
+            repeat {
+                try? await Task.sleep(for: .seconds(30), clock: .suspending)
+            } while !Task.isCancelled && CGDisplayIsAsleep(CGMainDisplayID()) != 0 // Dark wakes count as awake time.
             guard let self, !Task.isCancelled, self.isSystemSleeping else { return }
             self.hold.unmute()
         }
@@ -2182,18 +2186,15 @@ extension AppController {
     }
 
     private func handleAudioServiceRestarted() {
+        hold.renew()
         guard !isSystemSleeping else { return }
-        if hold.isActive {
-            hold.renew()
-            systemMonitor?.start()
-            holdRoute()
-            return
-        }
+        systemMonitor?.start()
+        if hold.isActive { holdRoute(); return }
+        guard !holdRoute() else { return }
         invalidateVolumeSession()
         cancelAllBackgroundTasks()
         releaseVirtualReceiverIfEngaged()
         pipeline.stop()
-        systemMonitor?.start()
         reconnectPipeline()
         updateStreamObserverState()
     }
@@ -2440,6 +2441,10 @@ extension AppController {
                 pipeline.stop()
                 releaseVirtualReceiverIfEngaged()
                 syncPluginLifecycleForCurrentState()
+                if pendingPreset != nil {
+                    pendingPreset = nil
+                    pluginLoadError = "Could not switch presets. Select it again."
+                }
                 refreshUI()
                 return
             }

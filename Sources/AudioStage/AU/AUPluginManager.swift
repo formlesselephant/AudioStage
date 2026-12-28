@@ -402,10 +402,16 @@ final class AUPluginManager {
 
         // Never save a previous device's state before configuring a pending target.
         if ownership.ownerID != nil && !saveCurrentStateNow() { throw AUStateIssue.saveFailed }
+        // Same settings at a new rate. Edits made right after the switch still count.
+        let kept = ownership.ownerID == descriptor.id ? reference : nil
         removeParameterObserver(from: unit)
         ownership.invalidate(clearError: false)
         unit.deallocateRenderResources()
         try configureFormatAndAllocate(unit, sampleRate: newSampleRate, restorePluginID: descriptor.id)
+        if let kept, ownership.ownerID == descriptor.id {
+            forgetReference()
+            reference = kept
+        }
         currentSampleRate = newSampleRate
         installParameterObserver(for: unit)
         return unit.renderBlock

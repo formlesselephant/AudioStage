@@ -380,6 +380,8 @@ final class VirtualReceiverManager {
     func acceptUnverifiedOutput(_ physical: OutputControls) -> Bool {
         guard matchesRoute(physical) else { return false }
         guard let virtual = engagedVirtualDevice else { return !isEngaged }
+        // A new session on the same route drops the listener that later volume keys need.
+        if listenerRegistry.monitoredDeviceID != virtual.id { attachVolumeListeners(to: virtual.id) }
         let slider = controls(virtual.id, virtual.uid)
         guard listenerRegistry.monitoredDeviceID == virtual.id, let muted = slider.value(.mute),
               muted == 0 || physical.apply(.mute, 1, reductionsOnly: true),
@@ -637,6 +639,11 @@ final class VirtualReceiverManager {
     /// Strictly restores macOS Default Output Device back to the real physical output device.
     func restoreRealOutputIfEngaged() {
         guard isEngaged else { return }
+        // A fixed-level DAC can never follow, so do not strand the Mac on the receiver for it.
+        // An adjustable one must come down first, or restoring it would jump in loudness.
+        if let uid = savedPhysicalOutputUID, !controls(savedPhysicalOutputID, uid).hasVolume {
+            _ = retryReduction(giveUp: true)
+        }
         removeVolumeListeners()
         clearEngagement()
         recheckRecovery()

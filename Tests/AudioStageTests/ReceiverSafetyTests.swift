@@ -16,6 +16,7 @@ import Testing
         var writes: [AudioDeviceID] = []
         var unreadable: AudioDeviceID?
         var ignoreWrites: AudioDeviceID?
+        var fixedLevel: AudioDeviceID?
         var dacMute = true
         var muteReadFails = false
         var reads = 0
@@ -24,7 +25,7 @@ import Testing
             element == 0 && ids[id] != nil && (id != 11 || control != .mute || dacMute)
         }
         func writable(_ id: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Bool {
-            has(id, control, element)
+            has(id, control, element) && !(id == fixedLevel && control == .volume)
         }
         func read(_ id: AudioDeviceID, _ control: OutputControl, _ element: UInt32) -> Float? {
             reads += 1
@@ -225,6 +226,32 @@ import Testing
         rig.io.ignoreWrites = nil
         #expect(manager.acceptUnverifiedOutput(rig.physical))
         #expect(rig.io.physical.volume == 0.15)
+    }
+
+    @Test func fixedOutputResumesAfterANewSessionOnTheSameRoute() throws {
+        let rig = Rig(), manager = rig.make()
+        try rig.engage(manager)
+        try #require(manager.finishPhysicalCheck(rig.physical))
+        rig.io.ignoreWrites = 11
+        let attached = rig.callbacks.count
+        manager.beginPhysicalSession()
+        #expect(manager.acceptUnverifiedOutput(rig.physical))
+        #expect(rig.callbacks.count > attached, "volume keys need a listener again")
+    }
+
+    @Test func interruptedReductionDoesNotStrandTheReceiver() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            try #require(manager.finishPhysicalCheck(rig.physical))
+            manager.enableVerifiedMirror()
+            rig.io.fixedLevel = 11
+            rig.io.virtual.volume = 0.1
+            let deliver = try #require(rig.callbacks.last)
+            deliver(.volume)
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .resolved && rig.current == 11)
+        }
     }
 
     @Test func failedReductionRetriesWithoutRevokingOrBlockingRestore() throws {

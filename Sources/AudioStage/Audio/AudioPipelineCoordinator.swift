@@ -43,6 +43,8 @@ final class AudioPipelineCoordinator {
     private(set) var isAtmos714Active = false
     private(set) var state: PipelineState = .idle
     private(set) var currentOutputDevice: OutputDeviceInfo?
+    /// The user moved on from a lost output. It must not be reported lost again.
+    func forgetOutput() { currentOutputDevice = nil }
 
     init(renderEngine: RealtimeRenderEngine = RealtimeRenderEngine(), hardware: any PipelineHardware = HALPipelineHardware()) {
         self.renderEngine = renderEngine
