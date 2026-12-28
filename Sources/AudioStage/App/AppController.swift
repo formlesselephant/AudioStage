@@ -2682,7 +2682,10 @@ extension AppController {
     private func buildSignalMonitorState() -> SignalMonitorState {
         let telemetry = pipeline.readTelemetrySnapshot()
         // The monitor keeps the room's speakers through silence; only Stage Off and Bypass remove them.
-        let roomMask = pipeline.isBypassed ? nil : SignalMonitorWindowController.roomMask(for: pipeline.effectiveSpatialMode)
+        let roomMask = pipeline.isBypassed ? nil : SignalMonitorWindowController.roomMask(
+            for: pipeline.effectiveSpatialMode,
+            hasCenter: pipeline.isCenterFocusEnabled && pipeline.activeMusicBRIRPreset?.format.hasCenterChannel == true,
+            engine: telemetry.isStereoSpatialized ? telemetry.stereoSpeakerMask : nil)
         guard case .running = pipeline.state else {
             let reason: String
             switch pipeline.state {

@@ -92,7 +92,11 @@ struct SoundFieldTests {
         #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: near).map(\.azimuth) == [-38, 38])
         let wide = SignalMonitorWindowController.roomMask(for: .surround6)
         #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: wide).map(\.label) == ["L", "R", "Ls", "Rs", "Lb", "Rb"])
-        #expect(SignalMonitorWindowController.roomMask(for: .off) == nil)
+        #expect(SignalMonitorWindowController.roomMask(for: .off, hasCenter: true, engine: 0b11) == nil)
+        // Center Focus shows the center, in silence too. While sound passes the engine decides.
+        let center = SignalMonitorWindowController.roomMask(for: .nearfield, hasCenter: true)
+        #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: center).map(\.label) == ["C", "L", "R"])
+        #expect(SignalMonitorWindowController.roomMask(for: .surround6, engine: 0b111) == 0b111)
     }
 
     @Test("The chain breaks only between names, in two lines at most")

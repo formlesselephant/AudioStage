@@ -215,14 +215,17 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         badge.layer?.backgroundColor = color.withAlphaComponent(0.16).cgColor
     }
 
-    /// The speakers each layout shows, as the engine reports them while sound passes.
-    static func roomMask(for mode: SpatialMode) -> UInt8? {
+    /// The speakers the engine feeds, or in silence those it would feed. Center Focus adds the center.
+    static func roomMask(for mode: SpatialMode, hasCenter: Bool = false, engine: UInt8? = nil) -> UInt8? {
+        let layout: UInt8
         switch mode {
         case .off: return nil
-        case .nearfield: return 0b000_0011
-        case .surround4: return 0b110_0011
-        case .surround6: return 0b111_1011
+        case .nearfield: layout = 0b000_0011
+        case .surround4: layout = 0b110_0011
+        case .surround6: layout = 0b111_1011
         }
+        if let engine, engine != 0 { return engine }
+        return hasCenter ? layout | 0b000_0100 : layout
     }
 
     /// At most two lines, broken only at an arrow. A name is shortened only when it has to be.
