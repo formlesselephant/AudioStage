@@ -252,6 +252,7 @@ final class PreferencesStore {
     private let outputGainDBKey = "AudioStage.outputGainDBV2"
     private let autoClipGuardKey = "AudioStage.autoClipGuardEnabled"
     private let deviceProfilesKey = "AudioStage.deviceProfilesV2"
+    private let presetLinksKey = "AudioStage.presetLinksV1"
 
     convenience init(defaults: UserDefaults = .standard, initializationCeiling: Float = 0.66) {
         self.init(values: defaults, initializationCeiling: initializationCeiling)
@@ -627,6 +628,23 @@ final class PreferencesStore {
             return "0.0 dB"
         }
         return String(format: "%+.1f dB", clamped)
+    }
+
+    // MARK: - Headphone Preset Links
+
+    /// Nil also covers a DAC that was set up before presets existed.
+    func presetLink(for deviceUID: String) -> PresetLink? { presetLinks()[deviceUID] }
+
+    func setPresetLink(_ link: PresetLink, for deviceUID: String) {
+        guard !deviceUID.isEmpty else { return }
+        var links = presetLinks()
+        guard links[deviceUID] != link else { return }
+        links[deviceUID] = link
+        if let data = try? JSONEncoder().encode(links) { defaults.set(data, forKey: presetLinksKey) }
+    }
+
+    private func presetLinks() -> [String: PresetLink] {
+        defaults.data(forKey: presetLinksKey).flatMap { try? JSONDecoder().decode([String: PresetLink].self, from: $0) } ?? [:]
     }
 
     // MARK: - Per-Device Audio Profiles

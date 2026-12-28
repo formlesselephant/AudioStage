@@ -137,6 +137,11 @@ protocol AURequestHost: AnyObject {
     func invalidateWindow(hide: Bool)
     func presentUnit(_ unit: any AUHostUnit, name: String, open: Bool)
     func refreshAUUI()
+    func soundSettingsSaved(_ settings: PresetSettings, previous: PresetSettings?, uid: String)
+}
+
+extension AURequestHost {
+    func soundSettingsSaved(_ settings: PresetSettings, previous: PresetSettings?, uid: String) {}
 }
 
 @MainActor
@@ -171,8 +176,14 @@ final class AppController: AURequestHost {
     private let routes = RouteTransactions()
     private var pendingDeviceCheck = false
     private var volumeCheckTask: Task<Void, Never>?
-    private var blockedVolumeTicket: UInt64?
-    private var volumeWarning: VolumeWarningPanel?
+    private var volumeRetryTask: Task<Void, Never>?
+    private var volumeNotice: String?
+    private var volumeNoticeGiven = false
+    private let hold = OutputHold()
+    private var returnTask: Task<Void, Never>?
+    private var unmuteTask: Task<Void, Never>?
+    private let presets = PresetLibrary()
+    private var pendingPreset: (id: UUID, uid: String)?
     private var standbyTimerTask: Task<Void, Never>?
     private var switchingTicket: UUID?
     private var atmosClock: AtmosClock?
@@ -192,7 +203,8 @@ final class AppController: AURequestHost {
 
     func start() {
         // Only recover a route we own. An unclaimed virtual device belongs to the user.
-        virtualReceiver.onReductionFailure = { [weak self] in
+        virtualReceiver.onVolumeFailure = { [weak self] in self?.retryVolumeReduction() }
+        virtualReceiver.onMuteFailure = { [weak self] in
             guard let self, !self.preferences.needsFirstSignalCheck else { return }
             // Close the RT gate synchronously, keeping the muting Tap and listener alive.
             self.cancelStandbyTimer()
@@ -251,6 +263,11 @@ final class AppController: AURequestHost {
         }
 
         pluginManager.onStateError = { [weak self] _ in self?.refreshUI(rebuildSubmenus: false) }
+        pluginManager.onEdited = { [weak self] uid in
+            guard let self, var link = self.preferences.presetLink(for: uid) else { return }
+            link.pluginEdited = true
+            self.preferences.setPresetLink(link, for: uid)
+        }
         pluginManager.onPluginInvalidated = { [weak self] pluginName in
             self?.handlePluginInvalidated(name: pluginName)
         }
@@ -334,12 +351,13 @@ final class AppController: AURequestHost {
                 onToggleAppBundleID: { [weak self] bundleID in
                     self?.toggleSelectedApp(bundleID)
                 },
-                onAllowOutputOnce: { [weak self] in self?.showVolumeWarning() },
-                onConfirmOutput: { [weak self] shown in
-                    guard let self, !self.isSystemSleeping, !self.isSwitchingSampleRate,
-                          self.routeBlocked else { return }
-                    self.reconnectPipeline(confirmedChoice: shown)
-                },
+                onPlayOnOutput: { [weak self] shown in self?.playOnCurrentOutput(shown) },
+                onMenuDidClose: { [weak self] in self?.volumeNotice = nil },
+                onSelectPreset: { [weak self] id in self?.selectPreset(id) },
+                onSavePreset: { [weak self] in self?.savePreset() },
+                onSavePresetAs: { [weak self] in self?.savePresetAs() },
+                onRenamePreset: { [weak self] in self?.renamePreset() },
+                onDeletePreset: { [weak self] in self?.deletePreset() },
                 onToggleDeviceTakeover: { [weak self] in
                     self?.toggleDeviceTakeover()
                 },
@@ -395,14 +413,23 @@ final class AppController: AURequestHost {
             callbacks: .init(
                 onPhysicalDefaultObserved: { [weak self] device in
                     guard let self, !self.isSystemSleeping, !self.virtualReceiver.isVirtualReceiverUID(device.uid) else { return }
+                    guard !self.holdRoute() else { return }
                     self.observeExternalOutput(device)
                     if !self.routeBlocked, self.virtualReceiver.canReleaseToSelectedOutput(device) {
                         self.prepareVolumeSession(device)
                     }
                 },
-                onPhysicalRemovalObserved: { [weak self] in self?.invalidateVolumeSession() },
+                onPhysicalRemovalObserved: { [weak self] in
+                    guard let self, !self.isSystemSleeping, !self.holdRoute() else { return }
+                    self.invalidateVolumeSession()
+                },
+                onJackRemoved: { [weak self] in
+                    guard let self, !self.isSystemSleeping else { return }
+                    if !self.holdRoute(jackRemoved: true) { self.invalidateVolumeSession() }
+                },
                 onJackReconnected: { [weak self] device in
-                    guard let self, !self.isSystemSleeping, self.preferences.isDeviceEnabled(device.uid) else { return }
+                    guard let self, !self.isSystemSleeping, !self.holdRoute(),
+                          self.preferences.isDeviceEnabled(device.uid) else { return }
                     self.invalidateVolumeSession()
                     self.prepareVolumeSession(device)
                 },
@@ -469,9 +496,9 @@ final class AppController: AURequestHost {
     }
 
     func shutdown() {
-        blockedVolumeTicket = nil
-        volumeWarning?.close()
         cancelAllBackgroundTasks()
+        returnTask?.cancel()
+        unmuteTask?.cancel()
 
         streamObserver.stop()
         systemMonitor?.stop()
@@ -484,11 +511,15 @@ final class AppController: AURequestHost {
         let stopped = pipeline.stop()
         pluginWindowController.hide()
         if stopped && pipeline.detachAU() && saved { pluginManager.unloadCurrentPlugin() }
+        hold.end()
+        hold.unmute()
     }
 
     // MARK: - User Actions
 
     private func handleMenuWillOpen() {
+        if hold.isActive { holdRoute() }
+        if pluginManager.audioUnit != nil { pluginManager.saveCurrentStateNow() }
         pluginManager.refreshAvailablePlugins()
         if pluginManager.stateError == nil, pluginManager.selectedDescriptor == nil, !pluginManager.isExplicitlyNoneSelected {
             pluginManager.selectDescriptorWithoutLoading(pluginManager.preferredInitialPlugin())
@@ -498,6 +529,7 @@ final class AppController: AURequestHost {
     }
 
     private func handleManualReconnect() {
+        guard !holdRoute() else { refreshUI(); return }
         if routeBlocked {
             if virtualReceiver.hasUnresolvedRecovery,
                let selected = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
@@ -538,9 +570,18 @@ final class AppController: AURequestHost {
     }
 
     private func toggleBypass() {
-        guard case .running = pipeline.state else { return }
+        guard canBypass else { return }
         pipeline.isBypassed.toggle()
         refreshUI()
+    }
+
+    /// Independent of plugin, preset and save errors: dry sound is the way out of all of them.
+    private var canBypass: Bool {
+        guard !routeBlocked, let device = pipeline.currentOutputDevice, preferences.isDeviceEnabled(device.uid) else { return false }
+        switch pipeline.state {
+        case .running, .standby, .waitingForAudio: return true
+        case .idle, .paused, .error: return false
+        }
     }
 
     private func toggleSignalMonitor() {
@@ -578,13 +619,13 @@ final class AppController: AURequestHost {
     }
 
     private func liveGainTarget() -> AudioPipelineCoordinator.GainTarget? {
-        guard !preferences.needsFirstSignalCheck, blockedVolumeTicket == nil,
+        guard !preferences.needsFirstSignalCheck,
               pluginLoadError == nil, let uid = activeGainUID() else { return nil }
         return pipeline.gainTarget(profileUID: uid, session: preferences.volumeSession, gainDB: preferences.outputGainDB)
     }
 
     private func selectOutputGainDB(_ db: Float) {
-        guard activeGainUID() != nil else { return }
+        guard editableProfileUID != nil else { return }
         commitOutputGainDB(db)
     }
 
@@ -624,7 +665,7 @@ final class AppController: AURequestHost {
     }
 
     private func selectSpatialMode(_ mode: SpatialMode) {
-        guard confirmedProfileUID() != nil else { return }
+        guard editableProfileUID != nil else { return }
         preferences.spatialMode = mode
         pipeline.setSpatialMode(mode)
         reloadActiveBRIRsBatchSmooth()
@@ -633,7 +674,7 @@ final class AppController: AURequestHost {
     }
 
     private func toggleWideEnvelopment() {
-        guard confirmedProfileUID() != nil, preferences.spatialMode.usesSurroundHRTF else { return }
+        guard editableProfileUID != nil, preferences.spatialMode.usesSurroundHRTF else { return }
         preferences.isWideEnvelopmentEnabled.toggle()
         pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
         persistCurrentDeviceProfile()
@@ -641,7 +682,7 @@ final class AppController: AURequestHost {
     }
 
     private func toggleCenterFocus() {
-        guard confirmedProfileUID() != nil, let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
+        guard editableProfileUID != nil, let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
               preset.format.hasCenterChannel,
               preferences.spatialMode != .off
         else {
@@ -661,8 +702,10 @@ final class AppController: AURequestHost {
         failedClock = nil
         volumeCheckTask?.cancel()
         volumeCheckTask = nil
-        blockedVolumeTicket = nil
-        volumeWarning?.close()
+        volumeRetryTask?.cancel()
+        volumeRetryTask = nil
+        volumeNotice = nil
+        volumeNoticeGiven = false
         preferences.endVolumeSession()
         pipeline.armVolumeCheck(preferences.volumeSession)
         virtualReceiver.beginPhysicalSession()
@@ -680,7 +723,7 @@ final class AppController: AURequestHost {
         let newSession = !preferences.ownsVolumeSession(controls)
         if newSession { invalidateVolumeSession() }
         preferences.checkFirstTakeover(controls)
-        if newSession || (preferences.needsFirstSignalCheck && !pipeline.isIOProcRunning && blockedVolumeTicket == nil) {
+        if newSession || (preferences.needsFirstSignalCheck && !pipeline.isIOProcRunning) {
             pipeline.armVolumeCheck(preferences.volumeSession)
         }
     }
@@ -689,31 +732,52 @@ final class AppController: AURequestHost {
         guard ticket == preferences.volumeSession, preferences.needsFirstSignalCheck else { return }
         volumeCheckTask?.cancel()
         volumeCheckTask = Task { @MainActor [weak self] in
-            // Bounded retries for asynchronous device readback; no timeout authorizes output.
-            for attempt in 0..<3 {
-                if attempt != 0 { try? await Task.sleep(for: .milliseconds(20)) }
+            // Each attempt also tries the 66% cap again, so a late HAL reset is caught here.
+            for attempt in 0... {
+                if attempt != 0 { try? await Task.sleep(for: .milliseconds(attempt < 20 ? 40 : 250)) }
                 guard let self, !Task.isCancelled, !self.isSystemSleeping,
                       ticket == self.preferences.volumeSession, self.pipeline.isIOProcRunning,
                       let device = self.pipeline.currentOutputDevice else { return }
                 let controls = OutputControls(id: device.id, uid: device.uid)
                 guard self.preferences.ownsVolumeSession(controls) else { return }
-                guard self.virtualReceiver.matchesRoute(controls),
-                      self.preferences.verifyVolume(controls, session: ticket),
-                      self.virtualReceiver.finishPhysicalCheck(controls),
-                      self.preferences.verifyVolume(controls, session: ticket),
-                      self.virtualReceiver.matchesRoute(controls) else { continue }
+                if self.virtualReceiver.matchesRoute(controls),
+                   self.preferences.verifyVolume(controls, session: ticket),
+                   self.virtualReceiver.finishPhysicalCheck(controls),
+                   self.preferences.verifyVolume(controls, session: ticket),
+                   self.virtualReceiver.matchesRoute(controls) {
+                    if self.pipeline.authorizeVolume(ticket) {
+                        self.virtualReceiver.enableVerifiedMirror()
+                        self.preferences.finishVolumeSessionCheck(ticket)
+                        self.scheduleStandbyAfterVolumeCheck()
+                    }
+                    return
+                }
+                // A fixed-level DAC has nothing to verify. Otherwise give the device about a second.
+                guard attempt >= (controls.hasVolume ? 20 : 2),
+                      self.virtualReceiver.acceptUnverifiedOutput(controls) else { continue }
                 if self.pipeline.authorizeVolume(ticket) {
-                    self.virtualReceiver.enableVerifiedMirror()
-                    self.preferences.finishVolumeSessionCheck(ticket)
+                    self.preferences.finishVolumeSessionCheck(ticket, explicitlyAllowed: true)
                     self.scheduleStandbyAfterVolumeCheck()
                 }
                 return
             }
-            guard let self, !Task.isCancelled, ticket == self.preferences.volumeSession else { return }
-            // Keep the muting Tap alive. Tearing it down can expose native playback.
-            self.blockedVolumeTicket = ticket
-            self.showVolumeWarning()
-            self.refreshUI(rebuildSubmenus: false)
+        }
+    }
+
+    /// Keep playing. A fixed-level DAC reaches this on every key press, so say it only once.
+    private func retryVolumeReduction() {
+        volumeRetryTask?.cancel()
+        let session = preferences.volumeSession
+        volumeRetryTask = Task { @MainActor [weak self] in
+            for attempt in 1...5 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled, session == self.preferences.volumeSession else { return }
+                if self.virtualReceiver.retryReduction(giveUp: attempt == 5) { return }
+            }
+            guard let self, !self.volumeNoticeGiven else { return }
+            self.volumeNoticeGiven = true
+            self.volumeNotice = "Volume Unchanged · Use the DAC's Own Control"
+            self.refreshUI()
         }
     }
 
@@ -743,7 +807,24 @@ final class AppController: AURequestHost {
                 return false
             }
         }
-        return activateStoppedProfile(target)
+        let ready = activateStoppedProfile(target)
+        guard let target, editableProfileUID == target.uid, let preset = presetToInstall(for: target.uid) else { return ready }
+        guard installPreset(preset) else {
+            if pluginLoadError == nil { pluginLoadError = "Could not switch presets. Select it again." }
+            return false
+        }
+        return true
+    }
+
+    /// The one just picked, or a newer save of the preset this DAC already uses untouched.
+    private func presetToInstall(for uid: String) -> HeadphonePreset? {
+        if let pending = pendingPreset {
+            pendingPreset = nil
+            if pending.uid == uid { return presets.preset(pending.id) }
+        }
+        guard let link = preferences.presetLink(for: uid), !link.isEdited,
+              let preset = presets.preset(link.presetID), preset.revision != link.revision else { return nil }
+        return preset
     }
 
     func applyActiveSettings() {
@@ -766,13 +847,236 @@ final class AppController: AURequestHost {
     }
 
     func refreshAUUI() { refreshUI() }
+
+    func soundSettingsSaved(_ settings: PresetSettings, previous: PresetSettings?, uid: String) {
+        guard var link = preferences.presetLink(for: uid) else { return }
+        if let preset = presets.preset(link.presetID), preset.revision == link.revision {
+            link.settingsEdited = preset.settings != settings
+        } else if settings != previous {
+            link.settingsEdited = true
+        }
+        preferences.setPresetLink(link, for: uid)
+    }
+}
+
+extension AppController {
+    // MARK: - Headphone Presets
+
+    /// Nil when nothing would be lost by replacing the current settings.
+    private func unsavedPreset(for uid: String) -> (name: String?, id: UUID?)? {
+        if pluginManager.audioUnit != nil { pluginManager.saveCurrentStateNow() }
+        let link = preferences.presetLink(for: uid)
+        if let link, let preset = presets.preset(link.presetID) {
+            return link.isEdited ? (preset.name, preset.id) : nil
+        }
+        // Never prompted for a newly added DAC, but settings from before presets existed count.
+        if let link, link.presetID == nil, !link.isEdited { return nil }
+        let settings = PresetSettings(preferences.currentSettingsProfile(selectedPluginID: pluginManager.requestedPluginID))
+        let isPlain = settings.pluginID == nil && preferences.spatialMode == .off
+            && settings.musicBRIRFilename == nil && settings.atmosBRIRFilename == nil
+        return isPlain ? nil : (nil, nil)
+    }
+
+    private func selectPreset(_ id: UUID) {
+        guard let uid = editableProfileUID, !routeBlocked, let preset = presets.preset(id) else { return }
+        let unsaved = unsavedPreset(for: uid)
+        if unsaved == nil, pendingPreset == nil, let link = preferences.presetLink(for: uid),
+           link.presetID == id, link.revision == preset.revision { return }
+        if pendingPreset == nil, let unsaved {
+            switch PresetPrompts.leaving(unsaved.name) {
+            case .cancel: return
+            case .discard: break
+            case .save:
+                guard unsaved.id == nil ? savePresetAs() : savePreset() else { return }
+            }
+        }
+        // The device can change while a prompt is open.
+        guard editableProfileUID == uid, !routeBlocked, presets.preset(id) != nil else { return }
+        if let link = preferences.presetLink(for: uid), !link.isEdited, link.presetID == id,
+           link.revision == presets.preset(id)?.revision { refreshUI(); return }
+        pendingPreset = (id, uid)
+        pluginLoadError = nil
+        scheduleSmoothReconnect(preserveTapIfPossible: true)
+        refreshUI()
+    }
+
+    private func currentSound() throws -> (settings: PresetSettings, state: [String: Any]?) {
+        let settings = PresetSettings(preferences.currentSettingsProfile(selectedPluginID: pluginManager.requestedPluginID))
+        guard settings.pluginID != nil else { return (settings, nil) }
+        guard pluginManager.stateError == nil || pluginManager.hasUnsavedState,
+              let state = pluginManager.currentState() else { throw PresetLibrary.Failure.pluginStateUnavailable }
+        return (settings, state)
+    }
+
+    private func store(for uid: String, _ body: () throws -> HeadphonePreset) -> Bool {
+        do {
+            preferences.setPresetLink(PresetLink(try body()), for: uid)
+            pluginManager.markAsReference()
+            refreshUI()
+            return true
+        } catch {
+            PresetPrompts.show(error)
+            return false
+        }
+    }
+
+    @discardableResult private func savePreset() -> Bool {
+        guard pendingPreset == nil, let uid = editableProfileUID,
+              let id = presets.preset(preferences.presetLink(for: uid)?.presetID)?.id else { return false }
+        return store(for: uid) {
+            let sound = try currentSound()
+            return try presets.update(id, settings: sound.settings, pluginState: sound.state)
+        }
+    }
+
+    @discardableResult private func savePresetAs() -> Bool {
+        guard pendingPreset == nil, let uid = editableProfileUID,
+              let name = PresetPrompts.name(title: "Save as New Preset", initial: "", action: "Save"),
+              pendingPreset == nil, editableProfileUID == uid else { return false }
+        return store(for: uid) {
+            let sound = try currentSound()
+            return try presets.create(name: name, settings: sound.settings, pluginState: sound.state)
+        }
+    }
+
+    private func renamePreset() {
+        guard let uid = editableProfileUID, let preset = presets.preset(preferences.presetLink(for: uid)?.presetID),
+              let name = PresetPrompts.name(title: "Rename Preset", initial: preset.name, action: "Rename") else { return }
+        do { try presets.rename(preset.id, to: name) } catch { PresetPrompts.show(error) }
+        refreshUI()
+    }
+
+    private func deletePreset() {
+        guard let uid = editableProfileUID, let preset = presets.preset(preferences.presetLink(for: uid)?.presetID),
+              PresetPrompts.confirmDelete(preset.name) else { return }
+        do { try presets.delete(preset.id) } catch { PresetPrompts.show(error); return }
+        var link = PresetLink()
+        link.settingsEdited = true
+        preferences.setPresetLink(link, for: uid)
+        refreshUI()
+    }
+
+    // MARK: - Lost Output
+
+    /// True while the Mac is held silent. Call on every device event before anything else.
+    @discardableResult private func holdRoute(jackRemoved: Bool = false) -> Bool {
+        if hold.isActive { return !resumeIfOutputReturned() }
+        guard let output = pipeline.currentOutputDevice, preferences.isDeviceEnabled(output.uid),
+              jackRemoved || OutputHold.isLost(output) else { return false }
+        // Silence everything first. Only then may the pipeline drop its own muting Tap.
+        guard hold.hold(.init(uid: output.uid, name: output.name, viaJack: jackRemoved && !OutputHold.isLost(output)))
+        else { return false }
+        unmuteTask?.cancel()
+        cancelAllBackgroundTasks()
+        invalidateVolumeSession()
+        isStandbyActive = false
+        if virtualReceiver.isEngaged || virtualReceiver.hasUnresolvedRecovery {
+            virtualReceiver.requireOutputChoice()
+            virtualReceiver.disengageWithoutRestoringDefault()
+        }
+        pipeline.stop()
+        OutputHold.leaveReceiver()
+        syncPluginLifecycleForCurrentState()
+        return true
+    }
+
+    /// macOS normally selects a returning DAC by itself. Give it a second, then select it.
+    @discardableResult private func resumeIfOutputReturned() -> Bool {
+        guard !isSystemSleeping, let held = hold.held else { return false }
+        guard hold.hasReturned else {
+            returnTask?.cancel()
+            returnTask = nil
+            refreshUI()
+            return false
+        }
+        if (try? SystemDefaultOutput().current()) == held.uid { endHold(); return true }
+        guard returnTask == nil else { return false }
+        returnTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled, self.hold.held == held, self.hold.hasReturned else { return }
+            let output = SystemDefaultOutput()
+            if let current = try? output.current(), current != held.uid { try? output.change(from: current, to: held.uid) }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self.returnTask = nil
+            if (try? output.current()) == held.uid { self.endHold() }
+        }
+        return false
+    }
+
+    private func playOnCurrentOutput(_ shown: OutputDeviceInfo) {
+        guard hold.isActive, !isSystemSleeping, heldChoice() == shown else { return }
+        endHold()
+    }
+
+    private func heldChoice() -> OutputDeviceInfo? {
+        guard hold.isActive, let device = try? CoreAudioHelpers.getDefaultOutputDeviceInfo(),
+              !virtualReceiver.isVirtualReceiverUID(device.uid) else { return nil }
+        return device
+    }
+
+    private func endHold() {
+        returnTask?.cancel()
+        returnTask = nil
+        hold.end()
+        virtualRoutingCooldownUntil = .distantPast
+        reconnectPipeline()
+        updateStreamObserverState()
+        unmuteAfterReconnect()
+    }
+
+    /// Atmos comes up asynchronously. Do not let raw audio through before its own Tap exists.
+    private func unmuteAfterReconnect() {
+        unmuteTask?.cancel()
+        unmuteTask = Task { @MainActor [weak self] in
+            for _ in 0..<60 {
+                guard let self, !Task.isCancelled else { return }
+                if self.pipeline.gainTransition == nil { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.hold.unmute()
+        }
+    }
 }
 
 extension AURequestHost {
     func persistCurrentDeviceProfile() {
-        guard let uid = confirmedProfileUID(sameInstance: true) else { return }
+        guard let uid = editableProfileUID else { return }
+        let previous = preferences.deviceProfile(for: uid).map(PresetSettings.init)
         let profile = preferences.currentSettingsProfile(selectedPluginID: pluginManager.requestedPluginID)
         if !profiles.save(profile, for: uid, write: preferences.saveDeviceProfile) { refreshAUUI() }
+        soundSettingsSaved(PresetSettings(profile), previous: previous, uid: uid)
+    }
+
+    /// The loaded settings belong to this device even while its route is being rebuilt.
+    var editableProfileUID: String? {
+        guard let uid = profiles.activeUID, pluginManager.activeDeviceUID == uid else { return nil }
+        return uid
+    }
+
+    /// Only while stopped, with this device's own working copy active. Replaces that copy as
+    /// a whole, so the outgoing EQ can never be written under the incoming preset.
+    func installPreset(_ preset: HeadphonePreset) -> Bool {
+        guard let uid = editableProfileUID, pipeline.canConfigureWhileStopped, pipeline.isAUDetached,
+              profiles.flush(preferences.saveDeviceProfile), saveOwnedUnit() else { return false }
+        pluginLoadError = nil // It described the settings being replaced.
+        // The outgoing plugin may be saved once more while unloading. Its edits are settled now.
+        pluginManager.markAsReference()
+        if let id = preset.settings.pluginID {
+            guard let state = preset.pluginState, pluginManager.replaceState(state, forPluginID: id) else { return false }
+        }
+        let current = preferences.currentSettingsProfile(selectedPluginID: pluginManager.requestedPluginID)
+        let profile = preset.settings.applied(to: current)
+        guard applyDeviceProfileWhileStopped(profile) else { return false }
+        _ = profiles.save(profile, for: uid, write: preferences.saveDeviceProfile)
+        preferences.setPresetLink(PresetLink(preset), for: uid)
+        guard pluginManager.alignStoppedSelection() else { return false }
+        if pluginManager.requiresPlugin && pluginManager.requestedDescriptor == nil {
+            pluginLoadError = "Selected Audio Unit unavailable. Reconnect or choose None."
+            return false
+        }
+        return pluginManager.applyPendingDeviceStateIfNeeded()
     }
 
     /// An unreadable pending restore has no owner to save. It may be abandoned for None,
@@ -814,7 +1118,10 @@ extension AURequestHost {
                 return self.pluginManager.setActiveDeviceUID(uid)
             },
             apply: applyDeviceProfileWhileStopped,
-            initial: { self.preferences.currentSettingsProfile(selectedPluginID: self.pluginManager.requestedPluginID) })
+            initial: {
+                if let uid = target?.uid { self.preferences.setPresetLink(PresetLink(), for: uid) }
+                return self.preferences.currentSettingsProfile(selectedPluginID: self.pluginManager.requestedPluginID)
+            })
         guard let target, profiles.activeUID == target.uid, pluginManager.activeDeviceUID == target.uid,
               !pluginManager.hasUnsavedState || saveOwnedUnit(), pipeline.isAUDetached,
               pluginManager.alignStoppedSelection() else { return false }
@@ -853,7 +1160,7 @@ extension AppController {
     // MARK: - BRIR Actions (Independent Music & Atmos 7.1.4 Engines)
 
     private func selectMusicBRIR(filename: String?) {
-        guard confirmedProfileUID() != nil else { return }
+        guard editableProfileUID != nil else { return }
         preferences.musicBRIRFilename = filename
         brirLoadError = nil
 
@@ -863,7 +1170,7 @@ extension AppController {
     }
 
     private func selectAtmosBRIR(filename: String?) {
-        guard confirmedProfileUID() != nil else { return }
+        guard editableProfileUID != nil else { return }
         preferences.atmosBRIRFilename = filename
         brirLoadError = nil
         persistCurrentDeviceProfile()
@@ -871,7 +1178,7 @@ extension AppController {
     }
 
     private func selectMusicBRIRRoomTail(_ tail: BRIRRoomTail) {
-        guard confirmedProfileUID() != nil, preferences.musicBRIRRoomTail != tail else { return }
+        guard editableProfileUID != nil, preferences.musicBRIRRoomTail != tail else { return }
         preferences.musicBRIRRoomTail = tail
         persistCurrentDeviceProfile()
         if preferences.musicBRIRFilename != nil {
@@ -882,7 +1189,7 @@ extension AppController {
     }
 
     private func selectAtmosBRIRRoomTail(_ tail: BRIRRoomTail) {
-        guard confirmedProfileUID() != nil, preferences.atmosBRIRRoomTail != tail else { return }
+        guard editableProfileUID != nil, preferences.atmosBRIRRoomTail != tail else { return }
         preferences.atmosBRIRRoomTail = tail
         persistCurrentDeviceProfile()
         if preferences.sourceMode == .atmos714 && preferences.atmosBRIRFilename != nil {
@@ -1075,41 +1382,6 @@ extension AppController {
         scheduleSmoothSourceTransition(restoreVirtualFirst: wasAtmos714)
     }
 
-    private func showVolumeWarning() {
-        guard let ticket = blockedVolumeTicket else { return }
-        // Let the first-signal task or menu tracking unwind. Never enter a nested run loop.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.blockedVolumeTicket == ticket,
-                  ticket == self.preferences.volumeSession, let device = self.pipeline.currentOutputDevice,
-                  self.pipeline.isIOProcRunning, !self.isSystemSleeping else { return }
-            if let existing = self.volumeWarning { existing.present(); return }
-            let controls = OutputControls(id: device.id, uid: device.uid)
-            // Use the session snapshot for display. No synchronous HAL query on window creation.
-            guard self.preferences.ownsVolumeSession(controls) else { return }
-            let panel = VolumeWarningPanel(deviceName: device.name) { [weak self] allow in
-                guard let self else { return }
-                self.volumeWarning = nil
-                if allow { self.allowUnverifiedOutput(ticket: ticket, device: device) }
-            }
-            self.volumeWarning = panel
-            panel.present()
-        }
-    }
-
-    private func allowUnverifiedOutput(ticket: UInt64, device: OutputDeviceInfo) {
-        let controls = OutputControls(id: device.id, uid: device.uid)
-        guard blockedVolumeTicket == ticket, preferences.volumeSession == ticket,
-              !isSystemSleeping, pipeline.isIOProcRunning,
-              pipeline.currentOutputDevice?.id == device.id, pipeline.currentOutputDevice?.uid == device.uid,
-              !routeBlocked, preferences.ownsVolumeSession(controls), virtualReceiver.allowsExplicitOutput(controls),
-              pipeline.authorizeVolume(ticket) else { return }
-        // This is not a verified hardware level. Do not enable upward mirroring or persist consent.
-        preferences.finishVolumeSessionCheck(ticket, explicitlyAllowed: true)
-        blockedVolumeTicket = nil
-        scheduleStandbyAfterVolumeCheck()
-        refreshUI()
-    }
-
     private func toggleDeviceTakeover() {
         guard let device = currentRealOutputDeviceOrFetch() else { return }
         let nowEnabled = !preferences.isDeviceEnabled(device.uid)
@@ -1148,7 +1420,7 @@ extension AppController {
     }
 
     private func selectAtmosGain(_ preset: AtmosGainPreset) {
-        guard confirmedProfileUID() != nil, preferences.atmosGain != preset else { return }
+        guard editableProfileUID != nil, preferences.atmosGain != preset else { return }
         preferences.atmosGain = preset
         pipeline.setAtmosGainLinear(preset.linearGain)
         persistCurrentDeviceProfile()
@@ -1207,9 +1479,17 @@ extension AURequestHost {
         refreshAUUI()
     }
 
+    /// The route is being rebuilt. Keep the choice; the next connection loads it.
+    private func deferPluginChange(_ id: String) {
+        guard editableProfileUID != nil else { return }
+        pluginManager.rememberRequest(id)
+        persistCurrentDeviceProfile()
+        refreshAUUI()
+    }
+
     func selectNonePlugin() {
-        guard let uid = confirmedProfileUID(sameInstance: true),
-              beginPluginChange(selection: AUStateStore.nonePluginSentinel) else { return }
+        guard let uid = confirmedProfileUID(sameInstance: true) else { return deferPluginChange(AUStateStore.nonePluginSentinel) }
+        guard beginPluginChange(selection: AUStateStore.nonePluginSentinel) else { return }
         let unit = pluginManager.audioUnit
         invalidateWindow(hide: true)
         activeLoadTask = Task { @MainActor [weak self] in
@@ -1228,8 +1508,9 @@ extension AURequestHost {
     }
 
     func selectPlugin(at index: Int) {
-        guard confirmedProfileUID(sameInstance: true) != nil, pluginManager.availablePlugins.indices.contains(index) else { return }
+        guard pluginManager.availablePlugins.indices.contains(index) else { return }
         let descriptor = pluginManager.availablePlugins[index]
+        guard confirmedProfileUID(sameInstance: true) != nil else { return deferPluginChange(descriptor.id) }
         if descriptor == pluginManager.selectedDescriptor, pluginManager.audioUnit != nil,
            descriptor.id == pluginManager.requestedPluginID, !pipeline.isAUDetached,
            activeLoadTask == nil, pluginLoadError == nil, pluginManager.stateError == nil { return }
@@ -1550,7 +1831,7 @@ extension AppController {
     private func canEnterStandby(volumeSession: UInt64) -> Bool {
         guard !isSystemSleeping, preferences.isAutoStandbyEnabled,
               preferences.volumeSession == volumeSession, !preferences.needsFirstSignalCheck,
-              blockedVolumeTicket == nil, let device = pipeline.currentOutputDevice else { return false }
+              let device = pipeline.currentOutputDevice else { return false }
         let controls = OutputControls(id: device.id, uid: device.uid)
         return preferences.ownsVolumeSession(controls) && virtualReceiver.matchesRoute(controls)
             && !currentActivity(from: CoreAudioHelpers.getAllAudioProcesses()).anyTargetOutputting
@@ -1565,7 +1846,7 @@ extension AppController {
         }
 
         // Until first-signal approval the muting Tap may be the only protection.
-        if activity.anyTargetOutputting || preferences.needsFirstSignalCheck || blockedVolumeTicket != nil {
+        if activity.anyTargetOutputting || preferences.needsFirstSignalCheck {
             cancelStandbyTimer()
             return
         }
@@ -1609,7 +1890,7 @@ extension AppController {
 
     // MARK: - System Event Handlers
 
-    private var routeBlocked: Bool { virtualReceiver.requiresOutputChoice || virtualReceiver.hasUnresolvedRecovery }
+    private var routeBlocked: Bool { hold.isActive || virtualReceiver.requiresOutputChoice || virtualReceiver.hasUnresolvedRecovery }
 
     private func observeExternalOutput(_ device: OutputDeviceInfo) {
         guard !virtualReceiver.isVirtualReceiverUID(device.uid) else { return }
@@ -1642,7 +1923,7 @@ extension AppController {
     }
 
     private func handleDefaultOutputDeviceChanged() {
-        guard !isSystemSleeping else { return }
+        guard !isSystemSleeping, !holdRoute() else { return }
         guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
         recheckPendingRoute()
         guard !routeBlocked else { reconnectPipeline(); return }
@@ -1738,7 +2019,7 @@ extension AppController {
     }
 
     private func handleDeviceListChanged() {
-        guard !isSystemSleeping else { return }
+        guard !isSystemSleeping, !holdRoute() else { return }
         guard !isSwitchingSampleRate else { pendingDeviceCheck = true; return }
         if routeBlocked { handleDefaultOutputDeviceChanged(); return }
 
@@ -1860,7 +2141,18 @@ extension AppController {
     }
 
     private func handleSystemWillSleep() {
+        // The output can be unplugged before the Mac wakes. Decide then, not after a burst of sound.
+        if let device = pipeline.currentOutputDevice, preferences.isDeviceEnabled(device.uid) { hold.muteSystem() }
         isSystemSleeping = true
+        returnTask?.cancel()
+        returnTask = nil
+        unmuteTask?.cancel()
+        // Counts awake time only. A cancelled sleep may never report a wake; do not stay silent.
+        unmuteTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(30), clock: .suspending)
+            guard let self, !Task.isCancelled, self.isSystemSleeping else { return }
+            self.hold.unmute()
+        }
         invalidateVolumeSession()
         cancelAllBackgroundTasks()
 
@@ -1876,6 +2168,8 @@ extension AppController {
         invalidateVolumeSession()
         isSystemSleeping = false
         systemMonitor?.start()
+        guard !holdRoute() else { return }
+        defer { unmuteAfterReconnect() }
         if virtualReceiver.hasUnresolvedRecovery { recheckPendingRoute() }
         else { virtualReceiver.recoverIfStuckOnVirtualDeviceAtLaunch() }
         let activity = currentActivity(from: CoreAudioHelpers.getAllAudioProcesses())
@@ -1889,6 +2183,12 @@ extension AppController {
 
     private func handleAudioServiceRestarted() {
         guard !isSystemSleeping else { return }
+        if hold.isActive {
+            hold.renew()
+            systemMonitor?.start()
+            holdRoute()
+            return
+        }
         invalidateVolumeSession()
         cancelAllBackgroundTasks()
         releaseVirtualReceiverIfEngaged()
@@ -1899,8 +2199,8 @@ extension AppController {
     }
 
     private func handleMonitoredDeviceDisconnected() {
+        guard !isSystemSleeping, !holdRoute() else { return }
         invalidateVolumeSession()
-        guard !isSystemSleeping else { return }
         routes.invalidate()
         pipeline.gainTransition = nil
         switchingTicket = nil
@@ -2101,24 +2401,21 @@ extension AppController {
     private func reconnectPipeline(
         preserveTapIfPossible: Bool = false,
         waitForSignalOnFadeIn: Bool = false,
-        afterClockTransaction: Bool = false,
-        confirmedChoice: OutputDeviceInfo? = nil
+        afterClockTransaction: Bool = false
     ) {
-        guard !isSystemSleeping else { return }
+        guard !isSystemSleeping, !hold.isActive else { refreshUI(); return }
         cancelStandbyTimer()
         let realDevice: OutputDeviceInfo?
         if routeBlocked {
             invalidateVolumeSession()
-            guard let selected = virtualReceiver.acceptFallback(confirmedChoice, enabled: preferences.isDeviceEnabled) else {
+            guard let selected = virtualReceiver.followCurrentOutput() else {
                 refreshUI()
                 return
             }
             isStandbyActive = false
             virtualRoutingCooldownUntil = .distantPast
-            pipeline.isBypassed = false
             realDevice = selected
         } else {
-            guard confirmedChoice == nil else { return }
             realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         }
         guard virtualReceiver.validateHandoff(realDevice) else { invalidateVolumeSession(); refreshUI(); return }
@@ -2164,8 +2461,10 @@ extension AppController {
         case .standby:
             isRunningTarget = false
             wantsVirtualEngaged = (preferences.sourceMode == .atmos714 && virtualReceiver.isEngaged)
-            pipeline.isBypassed = false
-        case .paused, .waitingForAudio:
+        case .waitingForAudio:
+            isRunningTarget = false
+            wantsVirtualEngaged = false
+        case .paused:
             isRunningTarget = false
             wantsVirtualEngaged = false
             pipeline.isBypassed = false
@@ -2198,7 +2497,7 @@ extension AppController {
 
         // A retiring callback can consume the incoming ticket before the new route exists.
         // Re-arm only while stopped; ordinary rate changes never reset an authorized session.
-        if isRunningTarget && preferences.needsFirstSignalCheck && blockedVolumeTicket == nil {
+        if isRunningTarget && preferences.needsFirstSignalCheck {
             volumeCheckTask?.cancel()
             pipeline.armVolumeCheck(preferences.volumeSession)
         }
@@ -2373,23 +2672,19 @@ extension AppController {
             model.visualState = .waitingForAudio
             model.outputDeviceSummary = "Not Connected"
             model.statusSummary = "Idle"
-            model.canToggleBypass = false
 
         case .waitingForAudio(let device):
             model.visualState = .waitingForAudio
             model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
             model.statusSummary = "Waiting for Audio"
-            model.canToggleBypass = false
 
         case .standby(let device):
             model.visualState = .standby
             model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
             model.statusSummary = (preferences.sourceMode == .atmos714) ? "Atmos 7.1.4 · Standby" : "Standby"
-            model.canToggleBypass = false
 
         case .paused(let device):
             model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
-            model.canToggleBypass = false
             if isEnabledForDevice && isAtmosFullPassthroughActive {
                 model.visualState = .atmosPassthrough
                 model.statusSummary = "Atmos · Passthrough"
@@ -2403,27 +2698,22 @@ extension AppController {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "Plugin Error · \(pluginLoadError)"
-                model.canToggleBypass = false
             } else if pipeline.hasAUOutputFault && !pipeline.isBypassed {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "Plugin Output Muted · Reconnect"
-                model.canToggleBypass = false
             } else if let brirLoadError {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "BRIR Error · \(brirLoadError)"
-                model.canToggleBypass = true
             } else if pipeline.isUsingAtmosFold && pipeline.isLiveMultichannelActive && !pipeline.isBypassed {
                 model.visualState = .error
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "Spatial Renderer Unavailable · Stereo Downmix"
-                model.canToggleBypass = true
             } else if pipeline.isBypassed {
                 model.visualState = .bypassed
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = "Bypassed"
-                model.canToggleBypass = true
             } else {
                 if pipeline.isAtmos714Active && pipeline.isLiveMultichannelActive {
                     model.visualState = .atmosActive
@@ -2434,7 +2724,6 @@ extension AppController {
                 }
                 model.outputDeviceSummary = "\(device.name) · \(device.formattedSampleRate)"
                 model.statusSummary = activeStatusSummary()
-                model.canToggleBypass = true
             }
 
         case .error(let device, let message):
@@ -2450,19 +2739,18 @@ extension AppController {
             } else {
                 model.statusSummary = message
             }
-            model.canToggleBypass = false
         }
+
+        if let volumeNotice, case .running = pipeline.state { model.statusSummary = volumeNotice }
 
         if let issue = pluginManager.hasUnsavedState ? pluginManager.stateError : profiles.error ?? pluginManager.stateError {
             model.visualState = .error
             model.statusSummary = issue
-            model.canToggleBypass = false
         }
 
         if failedClock != nil && preferences.sourceMode == .atmos714 {
             model.visualState = .error
             model.statusSummary = "Atmos Sample Rate Unavailable · Reconnect"
-            model.canToggleBypass = false
         }
 
         if shouldRebuild {
@@ -2493,6 +2781,12 @@ extension AppController {
                 processes: processes
             )
             model.isEnabledForDevice = isEnabledForDevice
+            model.presets = presets.presets.map { .init(id: $0.id, name: $0.name) }
+            if let uid = editableProfileUID {
+                let link = preferences.presetLink(for: uid)
+                model.selectedPresetID = pendingPreset?.id ?? presets.preset(link?.presetID)?.id
+                model.isPresetEdited = pendingPreset == nil && model.selectedPresetID != nil && link?.isEdited == true
+            }
             model.isAutoSampleRateEnabled = preferences.isAutoSampleRateEnabled
             model.atmosMode = preferences.atmosMode
             model.atmosGain = preferences.atmosGain
@@ -2514,24 +2808,18 @@ extension AppController {
         model.canReconnect = true
         if routeBlocked {
             model.visualState = .error
-            if let candidate = virtualReceiver.fallbackCandidate(), preferences.isDeviceEnabled(candidate.uid) {
-                model.outputChoice = candidate
-                model.outputDeviceSummary = "\(candidate.name) · \(candidate.formattedSampleRate)"
-                model.statusSummary = "Confirm Output to Resume"
-                model.visualState = .waitingForAudio
+            if let held = hold.held {
+                model.outputChoice = heldChoice()
+                model.outputDeviceSummary = model.outputChoice?.name ?? "No Output"
+                model.statusSummary = "Muted · \(held.name) Disconnected"
             } else {
                 model.statusSummary = virtualReceiver.recoveryOutcome == .pending
                     ? "Waiting for Output Change" : "Select a Physical Output · Reconnect"
             }
-            model.canToggleBypass = false
             model.canToggleDeviceTakeover = false
         }
-        model.canAllowOutputOnce = !routeBlocked && blockedVolumeTicket != nil && pipeline.isIOProcRunning
-        if model.canAllowOutputOnce {
-            model.visualState = .error
-            model.statusSummary = "Muted: Output Volume Not Verified"
-            model.canToggleBypass = false
-        }
+        model.canToggleBypass = canBypass
+        model.canEditSound = editableProfileUID != nil && !hold.isActive
         statusBarController?.apply(model, rebuildSubmenus: shouldRebuild)
     }
 

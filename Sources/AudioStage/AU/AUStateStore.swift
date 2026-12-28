@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class AUStateStore {
-    static let nonePluginSentinel = "__none__"
+    nonisolated static let nonePluginSentinel = "__none__"
 
     private let defaults: any StoreValues
     private let legacyStateKeyPrefix = "AudioStage.pluginState."
@@ -96,6 +96,22 @@ final class AUStateStore {
                 return defaults.object(forKey: key) == nil
             }
         }
+        return true
+    }
+
+    /// The user chose this state for this device by picking a preset. An unassigned global
+    /// original is not a conflict and stays untouched; a damaged device file still is.
+    func assignState(_ state: [String: Any], forPluginID pluginID: String, deviceUID: String) -> Bool {
+        guard !deviceUID.isEmpty else { return false }
+        let url = stateURL(pluginID: pluginID, deviceUID: deviceUID)
+        switch readPlist(at: url) {
+        case .value, .missing: break
+        case .invalid, .failed, .unresolved: return false
+        }
+        guard PropertyListSerialization.propertyList(state, isValidFor: .binary),
+              let data = try? PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0),
+              writeStateData(data, to: url) else { return false }
+        needsReload.remove(url)
         return true
     }
 

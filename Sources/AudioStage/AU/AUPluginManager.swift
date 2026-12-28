@@ -66,6 +66,13 @@ protocol AUStateStorage: AnyObject {
 protocol AUHostState: AUStateStorage {
     var lastSelectedPluginID: String? { get set }
     var isExplicitlyNoneSelected: Bool { get }
+    func assignState(_ state: [String: Any], forPluginID pluginID: String, deviceUID: String) -> Bool
+}
+
+extension AUHostState {
+    func assignState(_ state: [String: Any], forPluginID pluginID: String, deviceUID: String) -> Bool {
+        saveState(state, forPluginID: pluginID, deviceUID: deviceUID)
+    }
 }
 
 extension AUStateStore: AUHostState {}
@@ -161,9 +168,42 @@ final class AUStateOwnership {
     }
 }
 
+/// Compare what can be heard. Full state also holds window size and the selected band,
+/// so it only decides for units that publish no parameters.
+@MainActor
+struct PluginReference {
+    private let values: [UInt64: Float]
+    private let steps: [UInt64: Float]
+    private let state: [String: Any]?
+
+    init(_ unit: any AUHostUnit) {
+        let parameters = ((unit as? AUAudioUnit)?.parameterTree?.allParameters ?? []).filter {
+            $0.flags.contains(.flag_IsWritable) && !$0.flags.contains(.flag_MeterReadOnly)
+        }
+        values = Dictionary(parameters.map { ($0.address, $0.value) }, uniquingKeysWith: { a, _ in a })
+        steps = Dictionary(parameters.map { ($0.address, max(($0.maxValue - $0.minValue) * 1e-5, 1e-6)) },
+                           uniquingKeysWith: { a, _ in a })
+        state = values.isEmpty ? AUStateOwnership.factorySnapshot(unit.fullState) : nil
+    }
+
+    func matches(_ other: PluginReference) -> Bool {
+        if values.isEmpty || other.values.isEmpty {
+            guard values.isEmpty, other.values.isEmpty else { return false }
+            return (state as NSDictionary?) == (other.state as NSDictionary?)
+        }
+        guard values.count == other.values.count else { return false }
+        return values.allSatisfy { address, value in
+            guard let now = other.values[address] else { return false }
+            return now == value || abs(now - value) <= (steps[address] ?? 0)
+        }
+    }
+}
+
 @MainActor
 final class AUPluginManager {
     var onPluginInvalidated: (String) -> Void = { _ in }
+    /// The live settings no longer match what was restored for this device UID.
+    var onEdited: (String) -> Void = { _ in }
 
     private let stateStore: any AUHostState
     private let factory: (@MainActor (AUPluginDescriptor) async throws -> any AUHostUnit)?
@@ -194,6 +234,10 @@ final class AUPluginManager {
     private var parameterObserverToken: AUParameterObserverToken?
     private var invalidationObserver: NSObjectProtocol?
     private var debouncedSaveTask: Task<Void, Never>?
+    private var reference: PluginReference?
+    private var referenceTask: Task<Void, Never>?
+    /// Some units keep adjusting parameters briefly after a restore. That is not a user edit.
+    private let settleTime: Duration?
 
     /// No component discovery, notifications or real storage for an isolated host.
     init(isolated store: any AUHostState, available: [AUPluginDescriptor],
@@ -203,10 +247,12 @@ final class AUPluginManager {
         ownership = AUStateOwnership(store: store)
         availablePlugins = available
         self.factory = factory
+        settleTime = nil
     }
 
     init(stateStore: AUStateStore) {
         factory = nil
+        settleTime = .milliseconds(500)
         self.stateStore = stateStore
         requestedPluginID = stateStore.lastSelectedPluginID
         ownership = AUStateOwnership(store: stateStore)
@@ -372,8 +418,59 @@ final class AUPluginManager {
         return saveState(revision: ownership.revision)
     }
 
+    // MARK: - Headphone presets
+
+    /// Live settings when this device owns them, otherwise its stored working copy.
+    func currentState() -> [String: Any]? {
+        guard let id = requestedPluginID, requiresPlugin else { return nil }
+        if let unit = audioUnit, ownership.ownerID == id { return AUStateOwnership.factorySnapshot(unit.fullState) }
+        guard let uid = activeDeviceUID else { return nil }
+        return stateStore.readState(forPluginID: id, deviceUID: uid).storedValue
+    }
+
+    /// Only while stopped, after the outgoing settings were saved or given up. The live
+    /// unit loses its owner here and is restored again from this copy.
+    func replaceState(_ state: [String: Any], forPluginID id: String) -> Bool {
+        guard let uid = activeDeviceUID, !hasUnsavedState else { return false }
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        forgetReference()
+        ownership.invalidate()
+        return stateStore.assignState(state, forPluginID: id, deviceUID: uid)
+    }
+
+    /// The live settings were just written to a preset.
+    func markAsReference() {
+        guard let unit = audioUnit, ownership.ownerID != nil else { return }
+        forgetReference()
+        reference = PluginReference(unit)
+    }
+
+    private func forgetReference() {
+        referenceTask?.cancel()
+        referenceTask = nil
+        reference = nil
+    }
+
+    private func trackEdits(of unit: any AUHostUnit) {
+        forgetReference()
+        guard let settleTime else { reference = PluginReference(unit); return }
+        referenceTask = Task { @MainActor [weak self, weak unit] in
+            try? await Task.sleep(for: settleTime)
+            guard !Task.isCancelled, let self, let unit, self.audioUnit === unit else { return }
+            self.reference = PluginReference(unit)
+        }
+    }
+
+    private func noteEdits() {
+        guard let unit = audioUnit, ownership.ownerID != nil, let uid = activeDeviceUID,
+              let reference, !reference.matches(PluginReference(unit)) else { return }
+        onEdited(uid)
+    }
+
     private func saveState(revision: UInt64) -> Bool {
         guard let unit = audioUnit, let descriptor = selectedDescriptor else { return true }
+        noteEdits()
         return ownership.save(unit.fullState, pluginID: descriptor.id, revision: revision)
     }
 
@@ -383,6 +480,7 @@ final class AUPluginManager {
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
         ownership.invalidate(clearError: clearError)
+        forgetReference()
         factoryDefaultState = nil
 
         if let unit = audioUnit {
@@ -434,7 +532,7 @@ final class AUPluginManager {
     }
 
     private func restoreState(for unit: any AUHostUnit, pluginID: String) -> Bool {
-        ownership.restore(pluginID: pluginID, factory: factoryDefaultState) { unit.fullState = $0 }
+        ownership.restore(pluginID: pluginID, factory: factoryDefaultState) { unit.fullState = $0; trackEdits(of: unit) }
     }
 
     private func installInvalidationObserver() {

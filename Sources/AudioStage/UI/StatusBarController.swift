@@ -64,6 +64,11 @@ enum MenuBarVisualState: Equatable {
     }
 }
 
+struct PresetItem: Equatable {
+    let id: UUID
+    let name: String
+}
+
 @MainActor
 struct MenuBarViewModel {
     var visualState: MenuBarVisualState = .waitingForAudio
@@ -104,8 +109,12 @@ struct MenuBarViewModel {
     var selectedPluginName: String? = nil
     var availablePluginNames: [String] = []
     var canToggleBypass: Bool = false
-    var canAllowOutputOnce = false
+    /// Set only while the Mac is held silent after a disconnect.
     var outputChoice: OutputDeviceInfo? = nil
+    var canEditSound = false
+    var presets: [PresetItem] = []
+    var selectedPresetID: UUID? = nil
+    var isPresetEdited = false
     var canToggleDeviceTakeover: Bool = false
     var canToggleSampleRate: Bool = false
     var canOpenPluginWindow: Bool = false
@@ -219,8 +228,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onToggleExcludeCalls: () -> Void = {}
         var onSelectAtmos714: () -> Void = {}
         var onToggleAppBundleID: (String) -> Void = { _ in }
-        var onAllowOutputOnce: () -> Void = {}
-        var onConfirmOutput: (OutputDeviceInfo) -> Void = { _ in }
+        var onPlayOnOutput: (OutputDeviceInfo) -> Void = { _ in }
+        var onMenuDidClose: () -> Void = {}
+        var onSelectPreset: (UUID) -> Void = { _ in }
+        var onSavePreset: () -> Void = {}
+        var onSavePresetAs: () -> Void = {}
+        var onRenamePreset: () -> Void = {}
+        var onDeletePreset: () -> Void = {}
         var onToggleDeviceTakeover: () -> Void = {}
         var onToggleAutoSampleRate: () -> Void = {}
         var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
@@ -250,10 +264,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let headerView = MenuStatusHeaderView(frame: NSRect(x: 0, y: 0, width: 268, height: 46))
 
     private let privacySettingsItem = NSMenuItem(title: "Open Privacy Settings", action: #selector(handleOpenPrivacySettings), keyEquivalent: "")
-    private let allowOnceItem = NSMenuItem(title: "Allow Output Once…", action: #selector(handleAllowOnce), keyEquivalent: "")
-    private let confirmOutputItem = NSMenuItem(title: "", action: #selector(handleConfirmOutput), keyEquivalent: "")
+    private let playOnItem = NSMenuItem(title: "", action: #selector(handlePlayOnOutput), keyEquivalent: "")
     private let deviceTakeoverItem = NSMenuItem(title: "Enable on This Device", action: #selector(handleToggleDeviceTakeover), keyEquivalent: "")
     private let bypassItem = NSMenuItem(title: "Bypass", action: #selector(handleToggleBypass), keyEquivalent: "b")
+
+    private let presetParentItem = NSMenuItem(title: "Headphones", action: nil, keyEquivalent: "")
+    private let presetSubmenu = NSMenu(title: "Headphones")
 
     private let sourceSubmenuParentItem = NSMenuItem(title: "Source", action: nil, keyEquivalent: "")
     private let sourceSubmenu = NSMenu(title: "Source")
@@ -307,10 +323,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.image?.accessibilityDescription = newModel.visualState.accessibilityDescription
         }
 
-        // The warning can arrive while a menu is tracking. Expose its recovery action
-        // without enumerating processes or rebuilding the plugin and device submenus.
-        allowOnceItem.isHidden = !newModel.canAllowOutputOnce
-        updateOutputConfirmationAvailability()
+        // The output can change while the menu is open.
+        updatePlayOnItem()
         // Skip menu header/submenu rebuilds while menu is closed to eliminate idle main-thread work.
         guard rebuildSubmenus else { return }
 
@@ -328,6 +342,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         bypassItem.isEnabled = newModel.canToggleBypass
         bypassItem.state = (newModel.canToggleBypass && newModel.isBypassed) ? .on : .off
+
+        rebuildPresetSubmenu(newModel)
+        for item in [presetParentItem, stageSubmenuParentItem, pluginSubmenuParentItem, outputGainParentItem] {
+            item.isEnabled = newModel.canEditSound
+        }
 
         rebuildSourceSubmenu(
             sourceMode: newModel.sourceMode,
@@ -371,7 +390,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         atmosGainParentItem.title = "Atmos Gain · \(newModel.atmosGain.menuTitle)"
-        atmosGainParentItem.isEnabled = true
+        atmosGainParentItem.isEnabled = newModel.canEditSound
         for (preset, item) in atmosGainItems {
             item.state = (preset == newModel.atmosGain) ? .on : .off
         }
@@ -384,6 +403,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
         statusItem.menu = nil
+        actions.onMenuDidClose()
     }
 
     // MARK: - Private Setup
@@ -427,6 +447,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func configureMenu() {
         menu.autoenablesItems = false
         menu.delegate = self
+        presetSubmenu.autoenablesItems = false
         sourceSubmenu.autoenablesItems = false
         stageSubmenu.autoenablesItems = false
         pluginSubmenu.autoenablesItems = false
@@ -438,7 +459,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         for item in [
             privacySettingsItem,
-            allowOnceItem, confirmOutputItem, deviceTakeoverItem,
+            playOnItem, deviceTakeoverItem,
             bypassItem,
             openPluginItem,
             signalMonitorItem,
@@ -453,6 +474,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         privacySettingsItem.isHidden = true
 
+        presetParentItem.submenu = presetSubmenu
         sourceSubmenuParentItem.submenu = sourceSubmenu
         stageSubmenuParentItem.submenu = stageSubmenu
         pluginSubmenuParentItem.submenu = pluginSubmenu
@@ -490,14 +512,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(headerItem)
         menu.addItem(privacySettingsItem)
         menu.addItem(.separator())
-        allowOnceItem.isHidden = true
-        menu.addItem(allowOnceItem)
-        confirmOutputItem.isHidden = true
-        confirmOutputItem.isEnabled = false
-        menu.addItem(confirmOutputItem)
+        playOnItem.isHidden = true
+        playOnItem.isEnabled = false
+        menu.addItem(playOnItem)
         menu.addItem(deviceTakeoverItem)
         menu.addItem(bypassItem)
         menu.addItem(.separator())
+        menu.addItem(presetParentItem)
         menu.addItem(sourceSubmenuParentItem)
         menu.addItem(stageSubmenuParentItem)
         menu.addItem(.separator())
@@ -509,30 +530,30 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    private func prepareOutputConfirmation() {
+    private func preparePlayOnItem() {
         let choice = viewModel.outputChoice
         presentedOutputChoice = choice
         if let choice {
-            confirmOutputItem.title = "Use \(choice.name)…"
+            playOnItem.title = "Play on \(choice.name)"
         }
-        confirmOutputItem.isHidden = choice == nil
-        confirmOutputItem.isEnabled = choice != nil
-        updateOutputConfirmationAvailability()
+        playOnItem.isHidden = choice == nil
+        playOnItem.isEnabled = choice != nil
+        updatePlayOnItem()
     }
 
-    private var canReconnectWithoutOutputConfirmation: Bool {
-        viewModel.canReconnect && viewModel.outputChoice == nil && confirmOutputItem.isHidden
+    private var canReconnectNow: Bool {
+        viewModel.canReconnect && viewModel.outputChoice == nil && playOnItem.isHidden
     }
 
-    private func updateOutputConfirmationAvailability() {
+    private func updatePlayOnItem() {
         // Only a new presentation can bind or re-enable the item, even if the old choice returns.
         if viewModel.outputChoice == nil {
-            confirmOutputItem.isHidden = true
+            playOnItem.isHidden = true
         }
         if presentedOutputChoice != viewModel.outputChoice {
-            confirmOutputItem.isEnabled = false
+            playOnItem.isEnabled = false
         }
-        reconnectItem.isEnabled = canReconnectWithoutOutputConfirmation
+        reconnectItem.isEnabled = canReconnectNow
     }
 
     private func rebuildOutputGainSubmenu(currentDB: Float, isAutoClipGuardEnabled: Bool, isMatching: Bool, canMatch: Bool) {
@@ -595,6 +616,36 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             customItem.state = .on
             customItem.isEnabled = false
             outputGainSubmenu.addItem(customItem)
+        }
+    }
+
+    private func rebuildPresetSubmenu(_ model: MenuBarViewModel) {
+        presetSubmenu.removeAllItems()
+        let selected = model.presets.first { $0.id == model.selectedPresetID }
+        presetParentItem.title = "Headphones · \(selected?.name ?? "No Preset")\(model.isPresetEdited ? " · Edited" : "")"
+
+        for preset in model.presets {
+            let item = NSMenuItem(title: preset.name, action: #selector(handleSelectPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.id
+            item.state = preset.id == selected?.id ? .on : .off
+            presetSubmenu.addItem(item)
+        }
+        if !model.presets.isEmpty { presetSubmenu.addItem(.separator()) }
+
+        func add(_ title: String, _ action: Selector, enabled: Bool) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled
+            presetSubmenu.addItem(item)
+        }
+        if selected != nil {
+            add("Save Changes", #selector(handleSavePreset), enabled: model.isPresetEdited)
+        }
+        add("Save as New Preset…", #selector(handleSavePresetAs), enabled: true)
+        if selected != nil {
+            add("Rename…", #selector(handleRenamePreset), enabled: true)
+            add("Delete…", #selector(handleDeletePreset), enabled: true)
         }
     }
 
@@ -944,12 +995,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         isMenuOpen = true
         actions.onMenuWillOpen()
-        prepareOutputConfirmation()
+        preparePlayOnItem()
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
         isMenuOpen = false
     }
+
+    @objc private func handleSelectPreset(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        actions.onSelectPreset(id)
+    }
+
+    @objc private func handleSavePreset() { actions.onSavePreset() }
+    @objc private func handleSavePresetAs() { actions.onSavePresetAs() }
+    @objc private func handleRenamePreset() { actions.onRenamePreset() }
+    @objc private func handleDeletePreset() { actions.onDeletePreset() }
 
     @objc private func handleToggleBypass() {
         actions.onToggleBypass()
@@ -1029,13 +1090,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         actions.onToggleAppBundleID(bundleID)
     }
 
-    @objc private func handleAllowOnce() { actions.onAllowOutputOnce() }
-
-    @objc private func handleConfirmOutput() {
-        guard confirmOutputItem.isEnabled,
+    @objc private func handlePlayOnOutput() {
+        guard playOnItem.isEnabled,
               let choice = presentedOutputChoice,
               choice == viewModel.outputChoice else { return }
-        actions.onConfirmOutput(choice)
+        actions.onPlayOnOutput(choice)
     }
 
     @objc private func handleToggleDeviceTakeover() {
@@ -1100,7 +1159,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleReconnect() {
-        guard canReconnectWithoutOutputConfirmation else { return }
+        guard canReconnectNow else { return }
         actions.onReconnect()
     }
 

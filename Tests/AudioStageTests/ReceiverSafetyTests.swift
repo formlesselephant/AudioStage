@@ -144,19 +144,19 @@ import Testing
         #expect(!manager.allowsClockChange(rig.physical, receiver: rig.receiver))
     }
 
-    @Test func manualConsentCannotDiscardPendingMuteOrReduction() throws {
+    @Test func unverifiedOutputHonorsPendingMuteAndNeverWritesAFixedDAC() throws {
         let rig = Rig(), manager = rig.make()
         try rig.engage(manager)
         rig.io.virtual = State(volume: 0.25, mute: 1)
         rig.io.ignoreWrites = 11
-        #expect(!manager.allowsExplicitOutput(rig.physical))
+        #expect(!manager.acceptUnverifiedOutput(rig.physical))
         rig.io.ignoreWrites = nil
-        #expect(manager.allowsExplicitOutput(rig.physical))
+        #expect(manager.acceptUnverifiedOutput(rig.physical))
         #expect(rig.io.physical == rig.io.virtual)
         let fixed = Rig(), other = fixed.make()
         try fixed.engage(other, seed: false)
         fixed.io.unreadable = 11
-        #expect(other.allowsExplicitOutput(fixed.physical))
+        #expect(other.acceptUnverifiedOutput(fixed.physical))
         #expect(fixed.io.writes.isEmpty)
     }
 
@@ -204,26 +204,52 @@ import Testing
             try #require(manager.finishPhysicalCheck(rig.physical))
             manager.enableVerifiedMirror()
             var revoked = false
-            manager.onReductionFailure = { revoked = true }
+            manager.onMuteFailure = { revoked = true }
+            manager.onVolumeFailure = { Issue.record("Mute reported as volume") }
             rig.io.muteReadFails = !missing
             rig.io.virtual.mute = 1
             let deliver = try #require(rig.callbacks.last)
             deliver(.mute)
             #expect(revoked)
-            #expect(!manager.allowsExplicitOutput(rig.physical))
+            #expect(!manager.acceptUnverifiedOutput(rig.physical))
         }
     }
 
-    @Test func unverifiedSliderFallStillBlocksConsentUntilApplied() throws {
+    @Test func unverifiedSliderFallNeverBlocksPlayback() throws {
         let rig = Rig(), manager = rig.make()
         rig.io.virtual.volume = 0.7
         try rig.engage(manager, seed: false)
         rig.io.virtual.volume = 0.15
         rig.io.ignoreWrites = 11
-        #expect(!manager.allowsExplicitOutput(rig.physical))
+        #expect(manager.acceptUnverifiedOutput(rig.physical))
         rig.io.ignoreWrites = nil
-        #expect(manager.allowsExplicitOutput(rig.physical))
+        #expect(manager.acceptUnverifiedOutput(rig.physical))
         #expect(rig.io.physical.volume == 0.15)
+    }
+
+    @Test func failedReductionRetriesWithoutRevokingOrBlockingRestore() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            try rig.engage(manager)
+            try #require(manager.finishPhysicalCheck(rig.physical))
+            manager.enableVerifiedMirror()
+            var failures = 0
+            manager.onVolumeFailure = { failures += 1 }
+            manager.onMuteFailure = { Issue.record("Playback was muted") }
+            rig.io.ignoreWrites = 11
+            rig.io.virtual.volume = 0.1
+            let deliver = try #require(rig.callbacks.last)
+            deliver(.volume)
+            #expect(failures == 1 && !manager.retryReduction())
+            rig.io.ignoreWrites = nil
+            #expect(manager.retryReduction() && rig.io.physical.volume == 0.1)
+            rig.io.ignoreWrites = 11
+            rig.io.virtual.volume = 0.05
+            deliver(.volume)
+            #expect(!manager.retryReduction(giveUp: true) && manager.retryReduction())
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .resolved && rig.current == 11)
+        }
     }
 
     @Test func launchChecksLegacyEndpointsBeforeWriting() throws {
@@ -308,7 +334,7 @@ import Testing
         }
     }
 
-    @Test(arguments: [0, 1, 2]) func fallbackNeverGrantsProcessingByItself(_ order: Int) throws {
+    @Test(arguments: [0, 1, 2]) func currentOutputIsFollowedOnceWithoutConfirmation(_ order: Int) throws {
         try IsolatedFixture.withDirectory { root in
             let url = root.appendingPathComponent("lease.json")
             let rig = Rig(), live = rig.make(journal: url)
@@ -324,19 +350,13 @@ import Testing
             }
             #expect(manager.requiresOutputChoice)
             manager.recheckRecovery()
-            #expect(manager.acceptFallback(nil, enabled: { _ in true }) == nil)
-            let shown = try #require(manager.fallbackCandidate())
-            rig.io.ids[44] = "different"
-            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == nil)
-            rig.io.ids[44] = "speakers"
             rig.current = 22
-            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == nil)
+            #expect(manager.followCurrentOutput() == nil)
             manager.recheckRecovery()
             #expect(rig.current == 22 && rig.changes == [rig.receiver.uid])
             rig.current = 44
-            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == shown)
-            #expect(!manager.requiresOutputChoice)
-            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == nil)
+            #expect(manager.followCurrentOutput()?.uid == "speakers")
+            #expect(!manager.requiresOutputChoice && manager.followCurrentOutput() == nil)
             #expect(rig.current == 44 && rig.changes == [rig.receiver.uid])
         }
     }
@@ -345,7 +365,7 @@ import Testing
         let rig = Rig(), manager = rig.make()
         manager.requireOutputChoice()
         #expect(!manager.matchesRoute(rig.physical))
-        #expect(manager.acceptFallback(rig.dac, enabled: { _ in true }) == rig.dac)
+        #expect(manager.followCurrentOutput() == rig.dac)
         try rig.prepare(manager)
         rig.io.ids[44] = "speakers"; rig.current = 44
         #expect(throws: (any Error).self) {
@@ -384,8 +404,7 @@ import Testing
             manager.recheckRecovery(observedPhysicalUID: "speakers")
             #expect(manager.recoveryOutcome == .needsAttention)
             let shown = try #require(manager.fallbackCandidate())
-            #expect(manager.acceptFallback(nil, enabled: { _ in true }) == nil)
-            #expect(manager.acceptFallback(shown, enabled: { _ in true }) == shown)
+            #expect(manager.followCurrentOutput() == shown)
             #expect(!manager.hasUnresolvedRecovery && manager.validateHandoff(shown))
             rig.current = 11
             #expect(!manager.validateHandoff(rig.dac))
@@ -394,18 +413,17 @@ import Testing
         }
     }
 
-    @Test func disabledFallbackRequiresUniquePhysicalDefaultButNoClick() throws {
+    @Test func followingRequiresAUniqueNonVirtualDefault() throws {
         let rig = Rig(), manager = rig.make()
         manager.requireOutputChoice()
-        rig.transport = kAudioDeviceTransportTypeVirtual
-        #expect(manager.acceptFallback(nil, enabled: { _ in false }) == nil)
-        rig.transport = kAudioDeviceTransportTypeBuiltIn
         rig.io.ids[44] = "DAC"
-        #expect(manager.fallbackCandidate() == nil)
+        #expect(manager.followCurrentOutput() == nil)
         rig.io.ids[44] = nil
-        #expect(manager.acceptFallback(nil, enabled: { _ in rig.current = 22; return false }) == nil)
+        rig.current = 22
+        #expect(manager.followCurrentOutput() == nil)
         rig.current = 11
-        #expect(manager.acceptFallback(nil, enabled: { _ in false }) == rig.dac)
+        rig.transport = kAudioDeviceTransportTypeAirPlay
+        #expect(manager.followCurrentOutput() == rig.dac && manager.validateHandoff(rig.dac))
         #expect(!manager.requiresOutputChoice && rig.changes.isEmpty && rig.activations == 0)
     }
 

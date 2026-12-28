@@ -7,6 +7,7 @@ final class AudioSystemMonitor {
     struct Callbacks {
         var onPhysicalDefaultObserved: (OutputDeviceInfo) -> Void = { _ in }
         var onPhysicalRemovalObserved: () -> Void = {}
+        var onJackRemoved: () -> Void = {}
         var onJackReconnected: (OutputDeviceInfo) -> Void = { _ in }
         var onDefaultOutputDeviceChanged: () -> Void = {}
         var onDeviceListChanged: () -> Void = {}
@@ -328,7 +329,7 @@ final class AudioSystemMonitor {
                    connected == 1, let output = try? CoreAudioHelpers.getOutputDeviceInfo(for: deviceID) {
                     self.callbacks.onJackReconnected(output)
                 } else {
-                    self.callbacks.onPhysicalRemovalObserved()
+                    self.callbacks.onJackRemoved()
                 }
             }
         }

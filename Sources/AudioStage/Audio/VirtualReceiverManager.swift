@@ -303,7 +303,10 @@ final class VirtualReceiverManager {
     private var seededLevel: Float?
     // Survives session revocation until the lease is retired, including a rejected restore.
     private var sliderReference: Float?
-    var onReductionFailure: () -> Void = {}
+    /// The user asked for silence and the DAC did not follow.
+    var onMuteFailure: () -> Void = {}
+    /// Playback continues; the caller retries a few times and then says so once.
+    var onVolumeFailure: () -> Void = {}
     private var listenerGeneration: UInt64 = 0
     private var awaitingPhysicalCheck = true
 
@@ -372,12 +375,31 @@ final class VirtualReceiverManager {
             devices.uniqueID(receiver.uid) == receiver.id && isCurrentReceiver(receiver) && matchesRoute(physical)
     }
 
-    /// Consent waives the level check, not a mute or reduction still awaiting delivery.
-    func allowsExplicitOutput(_ physical: OutputControls) -> Bool {
+    /// For a DAC whose level cannot be read or written. Its loudness is not ours to judge,
+    /// but a mute the user already asked for still counts.
+    func acceptUnverifiedOutput(_ physical: OutputControls) -> Bool {
         guard matchesRoute(physical) else { return false }
         guard let virtual = engagedVirtualDevice else { return !isEngaged }
-        return listenerRegistry.monitoredDeviceID == virtual.id &&
-            reconcile(physical, controls(virtual.id, virtual.uid)) && matchesRoute(physical)
+        let slider = controls(virtual.id, virtual.uid)
+        guard listenerRegistry.monitoredDeviceID == virtual.id, let muted = slider.value(.mute),
+              muted == 0 || physical.apply(.mute, 1, reductionsOnly: true),
+              let level = slider.value(.volume) else { return false }
+        _ = physical.apply(.volume, level, reductionsOnly: true)
+        sliderReference = level
+        return matchesRoute(physical)
+    }
+
+    /// Repeat a reduction the DAC did not follow. True once there is nothing left to do.
+    func retryReduction(giveUp: Bool = false) -> Bool {
+        guard isEngaged, let virtual = engagedVirtualDevice, let uid = savedPhysicalOutputUID,
+              let reference = sliderReference,
+              let level = controls(virtual.id, virtual.uid).value(.volume), level < reference else { return true }
+        let physical = controls(savedPhysicalOutputID, uid)
+        guard matchesRoute(physical) else { return true }
+        let done = physical.apply(.volume, awaitingPhysicalCheck ? min(level, 0.66) : level, reductionsOnly: true)
+        // Leaving a permanent debt here would block restoring the DAC as default output later.
+        if done || giveUp { sliderReference = level }
+        return done
     }
 
     func canReleaseToSelectedOutput(_ device: OutputDeviceInfo) -> Bool {
@@ -399,8 +421,7 @@ final class VirtualReceiverManager {
     /// Clock negotiation may change the rate, never the identity that was confirmed.
     func validateHandoff(_ device: OutputDeviceInfo?) -> Bool {
         guard let target = handoffTarget else { return true }
-        guard let device, device.id == target.id, device.uid == target.uid,
-              devices.hasPhysicalTransport(device.id), canReleaseToSelectedOutput(device) else {
+        guard let device, device.id == target.id, device.uid == target.uid, canReleaseToSelectedOutput(device) else {
             requireOutputChoice()
             return false
         }
@@ -412,19 +433,14 @@ final class VirtualReceiverManager {
     func fallbackCandidate() -> OutputDeviceInfo? {
         guard requiresOutputChoice || recoveryOutcome == .needsAttention, !isEngaged,
               let id = try? devices.defaultID(), let output = try? devices.output(id), output.id == id,
-              devices.hasPhysicalTransport(id), canReleaseToSelectedOutput(output) else { return nil }
+              canReleaseToSelectedOutput(output) else { return nil }
         return output
     }
 
-    /// Never accept an enabled fallback without a click on that exact menu snapshot.
-    /// A disabled device may only resume native passthrough, not a new volume session.
-    func acceptFallback(_ shown: OutputDeviceInfo?, enabled: (String) -> Bool) -> OutputDeviceInfo? {
-        guard let candidate = fallbackCandidate(),
-              enabled(candidate.uid) ? shown == candidate : shown == nil,
-              fallbackCandidate() == candidate else { return nil }
+    /// Follow the output macOS is using now. A lost DAC is held silent before this point.
+    func followCurrentOutput() -> OutputDeviceInfo? {
+        guard let candidate = fallbackCandidate() else { return nil }
         if hasUnresolvedRecovery {
-            // Only a named confirmation may withdraw an interrupted outstanding write.
-            guard shown != nil else { return nil }
             requireOutputChoice()
             disengageWithoutRestoringDefault()
             guard !hasUnresolvedRecovery, fallbackCandidate() == candidate else { return nil }
@@ -683,8 +699,12 @@ final class VirtualReceiverManager {
                 }
             }
         }
-        awaitingPhysicalCheck = true
-        onReductionFailure()
+        if control == .volume {
+            onVolumeFailure()
+        } else {
+            awaitingPhysicalCheck = true
+            onMuteFailure()
+        }
     }
 
     private func attachVolumeListeners(to virtualID: AudioDeviceID) {

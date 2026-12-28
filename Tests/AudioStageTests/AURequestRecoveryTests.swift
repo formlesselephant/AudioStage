@@ -208,6 +208,15 @@ private final class Signal: Sendable {
     func invalidateWindow(hide: Bool) {}
     func presentUnit(_ unit: any AUHostUnit, name: String, open: Bool) {}
     func refreshAUUI() { refreshes += 1; shown = pluginLoadError ?? "-" }
+    func pick(_ preset: HeadphonePreset) -> Bool {
+        pluginLoadError = nil
+        beginStoppedAUChange()
+        _ = activateStoppedProfile(pipeline.currentOutputDevice)
+        let ready = installPreset(preset)
+        syncStoppedAU(ready: ready, rate: targetRate)
+        syncPluginLifecycleForCurrentState()
+        return ready
+    }
 
     init(_ memory: Memory) {
         store = memory
@@ -276,6 +285,55 @@ private struct Reading {
 }
 
 @MainActor @Suite struct AURequestRecoveryTests {
+    private func preset(_ h: Host, _ name: String, _ plugin: String?, gain: Float) -> HeadphonePreset {
+        HeadphonePreset(id: UUID(), name: name, revision: UUID(),
+            settings: PresetSettings(h.preferences.currentSettingsProfile(selectedPluginID: plugin)),
+            pluginState: plugin == nil ? nil : ["gain": gain])
+    }
+
+    /// Same DAC throughout: EQ follows the preset, gains stay, and no outgoing edit leaks across.
+    @Test func presetsSwitchOnOneDeviceWithoutMixingEQ() async {
+        let h = await initial()
+        h.pluginManager.onEdited = { uid in
+            guard var link = h.preferences.presetLink(for: uid) else { return }
+            link.pluginEdited = true
+            h.preferences.setPresetLink(link, for: uid)
+        }
+        h.preferences.outputGainDB = -4
+        let one = preset(h, "One", "P", gain: 0.25), two = preset(h, "Two", "Q", gain: 0.75), dry = preset(h, "Dry", nil, gain: 0)
+        #expect(h.pick(one)); await h.drain()
+        #expect(h.snapshot("preset/one").matches("P", 0.0625))
+        #expect(h.preferences.presetLink(for: "A") == PresetLink(one))
+        #expect(h.pluginManager.saveCurrentStateNow() && h.preferences.presetLink(for: "A")?.isEdited == false)
+
+        h.instance?.fullState = ["gain": Float(1)] // An unsaved edit the user chose to give up.
+        #expect(h.pluginManager.saveCurrentStateNow() && h.preferences.presetLink(for: "A")?.pluginEdited == true)
+        #expect(h.pick(two)); await h.drain()
+        #expect(h.snapshot("preset/two").matches("Q", 0.1875))
+        #expect(h.preferences.presetLink(for: "A") == PresetLink(two), "outgoing edits must not mark the incoming preset")
+        #expect(h.pick(one)); await h.drain()
+        #expect(h.snapshot("preset/one-again").matches("P", 0.0625))
+        h.instance?.fullState = ["gain": Float(1)]
+        #expect(h.pick(one)); await h.drain()
+        #expect(h.snapshot("preset/reverted").matches("P", 0.0625))
+        #expect(h.pick(dry)); await h.drain()
+        #expect(h.snapshot("preset/dry").matches(nil, 0.25) && !h.pipeline.required)
+        #expect(h.preferences.outputGainDB == -4 && h.preferences.deviceProfile(for: "A")?.outputGainDB == -4)
+        h.reconnect("A"); await h.drain()
+        #expect(h.snapshot("preset/dry-reconnect").matches(nil, 0.25))
+        await h.close()
+    }
+
+    @Test func missingPresetPluginStaysMutedAndRecoverable() async {
+        let h = await initial()
+        #expect(!h.pick(preset(h, "Gone", "Missing", gain: 0.5))); await h.drain()
+        #expect(h.pluginLoadError != nil && h.pipeline.required)
+        #expect(h.snapshot("preset/missing").matches(nil, 0))
+        #expect(h.pick(preset(h, "One", "P", gain: 0.25))); await h.drain()
+        #expect(h.snapshot("preset/recovered").matches("P", 0.0625) && h.pluginLoadError == nil)
+        await h.close()
+    }
+
     private func initial(_ rate: Double = 96_000) async -> Host {
         let h = Host(Memory())
         h.targetRate = rate
