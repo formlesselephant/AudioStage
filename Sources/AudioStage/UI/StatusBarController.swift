@@ -140,6 +140,7 @@ private final class MenuStatusHeaderView: NSView {
         titleLabel.font = .systemFont(ofSize: 15, weight: .medium)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.allowsExpansionToolTips = true
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -216,9 +217,8 @@ private final class MenuStatusHeaderView: NSView {
 
     func update(title: String, subtitle: String, detail: String?, dotColor: NSColor, hasClip: Bool) {
         titleLabel.stringValue = title
-        titleLabel.toolTip = title
         subtitleLabel.stringValue = subtitle
-        subtitleLabel.toolTip = detail ?? subtitle
+        subtitleLabel.toolTip = detail // Only what the line itself does not say.
         dotView.contentTintColor = dotColor
         clipBadgeButton.isHidden = !hasClip
     }
@@ -330,10 +330,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         if let button = statusItem.button {
             button.alphaValue = newModel.visualState.iconAlpha
-            let baseTooltip = "\(newModel.outputDeviceSummary) — \(newModel.statusSummary)"
-            button.toolTip = newModel.canToggleBypass
-                ? "\(baseTooltip)\nRight-click to toggle Bypass"
-                : baseTooltip
             button.image?.accessibilityDescription = newModel.visualState.accessibilityDescription
         }
 
@@ -487,6 +483,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.delegate = self
         let button = NSPopUpButton(frame: .zero, pullsDown: true)
         button.setAccessibilityLabel(menu.title)
+        button.allowsExpansionToolTips = true // Only for a name that is cut short.
         button.menu = menu
         (button.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
         (button.cell as? NSPopUpButtonCell)?.altersStateOfSelectedItem = false
@@ -497,7 +494,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func setTitle(_ title: String, on button: NSPopUpButton) {
         button.menu?.insertItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""), at: 0)
         button.synchronizeTitleAndSelectedItem()
-        button.toolTip = title
     }
 
     private func buildPanel() -> NSView {

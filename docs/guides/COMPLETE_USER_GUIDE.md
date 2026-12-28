@@ -149,7 +149,7 @@ This layer documents **every single menu item, submenu, Signal Monitor indicator
 
 ## 3.1 Menu Bar Icon & Header Card
 
-- **Icon Opacity & Tooltip**: 100% opaque when active, 45% in Bypass / Standby / Passthrough, 35% when waiting or errored. Hover for device name, status summary, and right-click Bypass hint.
+- **Icon Opacity**: 100% opaque when active, 45% in Bypass / Standby / Passthrough, 35% when waiting or errored. Right-click toggles Bypass.
 - **Status Header Card**:
   - Top row shows the active physical output device; if the `-0.1 dBFS` hard safety backstop was ever tripped, an orange **`Clip`** badge appears on the right—click it to clear the counter.
   - Bottom row shows the **6-color status dot**:

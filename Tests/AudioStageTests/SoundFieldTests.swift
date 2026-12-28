@@ -133,4 +133,22 @@ struct SoundFieldTests {
         _ = slider.sendAction(slider.action, to: slider.target)
         #expect(sent.last?.0 == -4 && sent.last?.1 == true)
     }
+
+    @Test("Bass sinks between fast beats and holds a long note")
+    func bassFollowsBeats() {
+        var beat = SoundFieldView.BassBeat()
+        let dt = 1.0 / 30
+        var hit: [Double] = []
+        // Eighth notes at 140 bpm, each released over 120 ms as the engine does.
+        for frame in 0..<60 {
+            let since = (Double(frame) * dt).truncatingRemainder(dividingBy: 60 / 140.0 / 2)
+            hit.append(beat.level(rms: 0.25 * Float(exp(-since / 0.12)), dt: dt))
+        }
+        #expect(hit[20...].min()! < 0.45 * hit[20...].max()!)
+        #expect(hit[20...].max()! > 0.7)
+        var held = SoundFieldView.BassBeat()
+        let long = (0..<60).map { _ in held.level(rms: 0.1, dt: dt) }
+        #expect(long.min()! == long.max()!)
+        #expect(held.level(rms: 0, dt: dt) == 0)
+    }
 }

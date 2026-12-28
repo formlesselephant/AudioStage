@@ -53,6 +53,24 @@ final class SoundFieldView: NSView {
         }
     }
 
+    /// Bass has to show every beat. On the decibel scale a drum hit hardly sinks before the next one,
+    /// so the recent peak sets the size of the picture and the plain amplitude below it draws the beat.
+    /// A held note stays up, because it stays at its peak.
+    struct BassBeat {
+        /// How long a loud passage keeps the scale, in seconds.
+        static let memory = 1.5
+        /// Higher falls faster between two beats.
+        static let punch = 0.8
+        private var peak = 0.0
+
+        mutating func level(rms: Float, dt: Double) -> Double {
+            peak = max(Double(rms), peak * exp(-dt / Self.memory))
+            guard rms > 1e-6, peak > 1e-6 else { return 0 }
+            let level = Loudness.level(rms: Float(peak)) * pow(Double(rms) / peak, Self.punch)
+            return level < 0.005 ? 0 : level
+        }
+    }
+
     private static let ear = RoomGeometry.ear
     private static let bed = [
         Speaker(channel: 2, label: "C", azimuth: 0, position: Vector(0, ear, 1), stereoBit: 1 << 2),
@@ -100,6 +118,7 @@ final class SoundFieldView: NSView {
     private static let margin: CGFloat = 16
 
     private var picture = Picture()
+    private var bassBeat = BassBeat()
     private var holdSeconds = SIMD2<Double>()
     /// Past levels, so that pins and floor waves can lag behind their speakers.
     private var history = [(time: Double, levels: SIMD16<Double>)](repeating: (-.infinity, SIMD16()), count: 64)
@@ -174,7 +193,6 @@ final class SoundFieldView: NSView {
         guard chain != footer.chain || readings != footer.readings else { return }
         footer.chain = chain
         footer.readings = readings
-        footer.toolTip = fullChain
         footer.setAccessibilityLabel(([fullChain] + readings).joined(separator: ", "))
         footer.needsDisplay = true
     }
@@ -191,6 +209,7 @@ final class SoundFieldView: NSView {
             let target = isRunning && i < channelRMS.count ? Loudness.level(rms: channelRMS[i]) : 0
             next.levels[i] = Loudness.follow(next.levels[i], toward: target, dt: dt)
         }
+        next.levels[3] = bassBeat.level(rms: isRunning && channelRMS.count > 3 ? channelRMS[3] : 0, dt: dt)
         for i in 0..<2 {
             // Below the bars' -48 dB nothing shows.
             let peak = i == 0 ? peakL : peakR
@@ -243,6 +262,7 @@ final class SoundFieldView: NSView {
 
     func reset() {
         picture = Picture()
+        bassBeat = BassBeat()
         holdSeconds = SIMD2()
         history = history.map { _ in (-.infinity, SIMD16()) }
         past = past.map { _ in SIMD16() }

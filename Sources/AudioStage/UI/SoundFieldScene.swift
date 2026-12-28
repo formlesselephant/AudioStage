@@ -197,6 +197,13 @@ final class RoomScene {
     private var disc = [CGPoint](repeating: .zero, count: 24)
     private var row = [CGPoint](repeating: .zero, count: 57)
 
+    /// Shapes waiting to be drawn, sorted by strength. One path per shade costs far less than one per shape.
+    private static let shades = 12
+    private var stems = [[CGPoint]](repeating: [], count: shades)
+    private var tips = [[CGRect]](repeating: [], count: shades)
+    private static func shade(_ strength: Double) -> Int { min(shades - 1, Int(share(strength) * Double(shades))) }
+    private static func strength(_ shade: Int) -> Double { (Double(shade) + 0.5) / Double(shades) }
+
     /// `past[i]` holds the levels of i × 30 ms ago, which is how far the sound has travelled.
     /// `phase` moves the floor waves.
     func draw(_ brush: inout Brush, geometry g: RoomGeometry, colors: SoundFieldColors,
@@ -218,17 +225,36 @@ final class RoomScene {
             case let .pin(base, tip, value, fade):
                 let a = g.project(base), b = g.project(tip)
                 let air = share(0.92 - 0.16 * tip.z) * fade
-                brush.stroke(mix(colors.background, colors.bed, (0.12 + 0.2 * value) * air), width: 0.0065 * b.scale)
-                brush.line(a.point, b.point)
-                brush.fill(mix(colors.background, colors.bed, (0.25 + 0.75 * value) * air))
-                brush.circle(b.point, 0.17 * 0.19 * value.squareRoot() * b.scale)
+                let radius = 0.17 * 0.19 * value.squareRoot() * b.scale
+                stems[Self.shade((0.12 + 0.2 * value) * air / 0.32)] += [a.point, b.point]
+                tips[Self.shade((0.25 + 0.75 * value) * air)].append(
+                    CGRect(x: b.point.x - radius, y: b.point.y - radius, width: radius * 2, height: radius * 2))
             case let .speaker(index):
+                flushPins(&brush, g, colors)
                 drawSpeaker(&brush, g, colors, speakers[index], level: levels[speakers[index].channel])
             case .seat:
+                flushPins(&brush, g, colors)
                 let seat = g.project(Vector(0, RoomGeometry.seat, 0))
                 brush.fill(colors.point)
                 brush.circle(seat.point, 0.028 * seat.scale)
             }
+        }
+        flushPins(&brush, g, colors)
+    }
+
+    /// Draws the pins collected since the last speaker, so that speakers still cover what is behind them.
+    private func flushPins(_ brush: inout Brush, _ g: RoomGeometry, _ colors: SoundFieldColors) {
+        let width = 0.0065 * g.project(.zero).scale
+        for i in 0..<Self.shades where !stems[i].isEmpty {
+            brush.stroke(mix(colors.background, colors.bed, Self.strength(i) * 0.32), width: width)
+            brush.context.strokeLineSegments(between: stems[i])
+            stems[i].removeAll(keepingCapacity: true)
+        }
+        for i in 0..<Self.shades where !tips[i].isEmpty {
+            brush.fill(mix(colors.background, colors.bed, Self.strength(i)))
+            for rect in tips[i] { brush.context.addEllipse(in: rect) }
+            brush.context.fillPath()
+            tips[i].removeAll(keepingCapacity: true)
         }
     }
 
@@ -241,19 +267,17 @@ final class RoomScene {
         brush.context.strokePath()
 
         // The edges toward the listener fade out as they come closer.
-        let c = colors.line
-        guard let fade = CGGradient(colorSpace: Brush.space,
-                                    colorComponents: [c.x, c.y, c.z, 1, c.x, c.y, c.z, 0],
-                                    locations: [0, 1], count: 2) else { return }
+        let pieces = 16
         for (i, corner) in wall.enumerated() {
-            let near = g.project(Vector(corner.0, corner.1, -1)).point
-            brush.context.saveGState()
-            brush.context.move(to: corners[i])
-            brush.context.addLine(to: near)
-            brush.context.replacePathWithStrokedPath()
-            brush.context.clip()
-            brush.context.drawLinearGradient(fade, start: corners[i], end: near, options: [])
-            brush.context.restoreGState()
+            let far = corners[i], near = g.project(Vector(corner.0, corner.1, -1)).point
+            func along(_ share: Double) -> CGPoint {
+                CGPoint(x: far.x + (near.x - far.x) * share, y: far.y + (near.y - far.y) * share)
+            }
+            for k in 0..<pieces {
+                let from = Double(k) / Double(pieces), to = Double(k + 1) / Double(pieces)
+                brush.stroke(mix(colors.line, colors.background, (from + to) / 2), width: 0.9)
+                brush.line(along(from), along(to))
+            }
         }
     }
 
@@ -262,8 +286,6 @@ final class RoomScene {
                            past: [SIMD16<Double>], phase: Double) {
         guard past.contains(where: { $0[3] >= 0.02 }) else { return }
         let lines = 22, steps = row.count - 1
-        var stops = [CGFloat](repeating: 1, count: 29 * 4)
-        var places = [CGFloat](repeating: 0, count: 29)
         var values = [Double](repeating: 0, count: row.count)
         // The waves are round on the floor, but a very wide room still gets a broad patch of them.
         let span = min(1.2, max(0.6, 1.25 / g.xScale))
@@ -274,9 +296,11 @@ final class RoomScene {
             for k in 0...steps {
                 let x = (Double(k) / Double(steps) * 2 - 1) * half
                 let r = hypot(x, z)
-                let level = past[min(11, Int(r * 0.36 / 0.03))][3]
+                // Each beat leaves the center as one ring. Between two samples of the past it is blended.
+                let age = min(10.999, r * 0.36 / 0.03), whole = Int(age)
+                let level = past[whole][3] + (past[whole + 1][3] - past[whole][3]) * (age - Double(whole))
                 let envelope = exp(-r * r * 2.6)
-                let y = level * envelope * (0.085 + 0.085 * cos(r * 15 - phase * 8))
+                let y = level * envelope * (0.13 + 0.04 * cos(r * 15 - phase * 8))
                 values[k] = share(level * envelope * 1.5)
                 row[k] = g.project(Vector(x * span, max(0, y), z)).point
             }
@@ -287,25 +311,23 @@ final class RoomScene {
             brush.fill(colors.background)
             brush.context.fillPath()
 
-            for stop in 0..<29 {
-                let k = stop * 2
-                let edge = share(Double(min(k, steps - k)) / Double(steps) / 0.16)
-                let color = mix(colors.background, colors.bed, edge * share(values[k] * 1.05))
-                places[stop] = CGFloat(k) / CGFloat(steps)
-                stops[stop * 4] = color.x
-                stops[stop * 4 + 1] = color.y
-                stops[stop * 4 + 2] = color.z
+            // Neighbouring pieces of nearly the same strength share one stroke.
+            func strength(_ k: Int) -> Int {
+                let middle = Double(k) + 0.5
+                let edge = share(min(middle, Double(steps) - middle) / Double(steps) / 0.16)
+                return Int((edge * share((values[k] + values[k + 1]) / 2 * 1.05) * 12).rounded())
             }
-            guard let gradient = CGGradient(colorSpace: Brush.space, colorComponents: stops,
-                                            locations: places, count: 29) else { continue }
-            brush.context.saveGState()
-            brush.context.addLines(between: row)
-            brush.context.setLineWidth(0.0085 * g.project(Vector(0, 0, z)).scale)
-            brush.context.replacePathWithStrokedPath()
-            brush.context.clip()
-            brush.context.drawLinearGradient(gradient, start: CGPoint(x: left.x, y: 0),
-                                             end: CGPoint(x: right.x, y: 0), options: [])
-            brush.context.restoreGState()
+            let width = 0.0085 * g.project(Vector(0, 0, z)).scale
+            var start = 0
+            for k in 1...steps where k == steps || strength(k) != strength(start) {
+                let level = strength(start)
+                if level > 0 {
+                    brush.stroke(mix(colors.background, colors.bed, Double(level) / 12), width: width)
+                    brush.context.addLines(between: Array(row[start...k]))
+                    brush.context.strokePath()
+                }
+                start = k
+            }
         }
     }
 
