@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="244" viewBox="0 0 420 244" role="img" aria-labelledby="title desc" lang="en">
+<title id="title">Signal Monitor · 7.1.4 Receiver</title><desc id="desc">Illustrative snapshot: seven bed meters around the listener, four height indicators, independent LFE and stereo output peaks with hold markers. Trr is below the visible range. No live data.</desc>
+<style>
+svg{--bg:#fff;--ink:#1a3335;--muted:#465d61;--rail:#dce6e7;--bed:#087b6b;--height:#276ac5;--lfe:#6751bb;--alert:#984708;--pale:#fff0d9}
+@media(prefers-color-scheme:dark){svg{--bg:#1c282a;--ink:#ecf7f5;--muted:#b8cecf;--rail:#394d52;--bed:#63d5bb;--height:#83bbff;--lfe:#bdabff;--alert:#ffcc86;--pale:#49301c}}
+text{font:11px system-ui,sans-serif;fill:var(--ink);font-variant-numeric:tabular-nums}.small{font-size:10px;fill:var(--muted)}.bold{font-weight:600}.rail{fill:var(--rail)}.bed{fill:var(--bed)}.top{fill:var(--height)}.sub{fill:var(--lfe)}.center{text-anchor:middle}.right{text-anchor:end}.hold{stroke:var(--ink);stroke-width:1.6}
+</style>
+<rect width="420" height="244" fill="var(--bg)"/>
+<text x="12" y="16" class="bold">7.1.4 Receiver → Hall → EQ → DAC</text><text x="408" y="16" class="right small">96 kHz · Est. 6.0 ms</text>
+<g class="center"><g transform="translate(178 26)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="4" width="10" height="23" rx="3" class="bed"/><text y="39">C</text></g>
+<g transform="translate(85 44)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="8" width="10" height="19" rx="3" class="bed"/><text y="39">L</text></g>
+<g transform="translate(271 44)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="11" width="10" height="16" rx="3" class="bed"/><text y="39">R</text></g>
+<g transform="translate(36 87)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="14" width="10" height="13" rx="3" class="bed"/><text y="39">Ls</text></g>
+<g transform="translate(320 87)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="9" width="10" height="18" rx="3" class="bed"/><text y="39">Rs</text></g>
+<g transform="translate(85 139)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="20" width="10" height="7" rx="3" class="bed"/><text y="39">Lb</text></g>
+<g transform="translate(271 139)"><rect x="-5" width="10" height="27" rx="3" class="rail"/><rect x="-5" y="16" width="10" height="11" rx="3" class="bed"/><text y="39">Rb</text></g>
+<g transform="translate(134 75)"><circle r="9" class="rail"/><circle r="7" class="top"/><text y="22">Tfl</text></g><g transform="translate(222 75)"><circle r="9" class="rail"/><circle r="4" class="top"/><text y="22">Tfr</text></g>
+<g transform="translate(134 132)"><circle r="9" class="rail"/><circle r="5.5" class="top"/><text y="22">Trl</text></g><g transform="translate(222 132)"><circle r="9" class="rail"/><text y="22">Trr</text></g>
+<circle cx="178" cy="105" r="7" fill="none" stroke="var(--muted)"/><circle cx="178" cy="105" r="2.5" fill="var(--muted)"/>
+<path d="M353 49V162" stroke="var(--rail)"/><g transform="translate(382 65)"><text class="small">120 Hz</text><rect x="-6" y="10" width="12" height="56" rx="3" class="rail"/><rect x="-6" y="29" width="12" height="37" rx="3" class="sub"/><text y="81">LFE</text></g></g>
+<text x="12" y="195" class="small">L</text><text x="12" y="207" class="small">R</text><rect x="26" y="189" width="306" height="5" rx="2" class="rail"/><rect x="26" y="201" width="306" height="5" rx="2" class="rail"/><rect x="26" y="189" width="267.75" height="5" rx="2" class="bed"/><rect x="26" y="201" width="233" height="5" rx="2" class="bed"/><path d="M299 188V195M286 200V207" class="hold"/><text x="408" y="201" class="right bold">−6.0 dBFS</text>
+<text x="12" y="230">Gain Delta · −1.2 dB</text><rect x="162" y="216" width="96" height="20" rx="5" fill="var(--pale)"/><text x="210" y="230" class="center bold" style="fill:var(--alert)">Limit · −0.8 dB</text><text x="408" y="230" class="right">DSP Load · 12.6%</text></svg>

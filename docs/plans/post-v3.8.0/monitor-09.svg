@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="356" height="202" viewBox="0 0 356 202" role="img" aria-labelledby="title desc" lang="en">
+<title id="title">Signal Monitor · 7.1.4 · Hall</title><desc id="desc">Static example. Seven bed channels around the listener, four height dots, a separate LFE meter and two horizontal stereo output meters.</desc>
+<style>svg{--paper:#fff;--ink:#263434;--label:#526565;--rail:#e5eae9;--level:#427c75;--mark:#607673}@media(prefers-color-scheme:dark){svg{--paper:#1c282a;--ink:#eef4f3;--label:#bdcdcb;--rail:#344544;--level:#88bfb6;--mark:#b1c9c6}}text{font:11px system-ui,sans-serif;fill:var(--label)}.rail{stroke:var(--rail)}.live{stroke:var(--level)}.dot{fill:var(--level)}</style>
+<rect width="356" height="202" fill="var(--paper)"/>
+<text x="16" y="20" style="font-size:13px;font-weight:600;fill:var(--ink)">7.1.4 · Hall</text>
+<g stroke-linecap="round" stroke-width="8" fill="none">
+<path class="rail" d="M154 55V35 M79 72V52 M229 72V52 M42 108V88 M266 108V88 M79 148V128 M229 148V128 M319 114V70"/>
+<path class="live" d="M154 55V40 M79 72V59 M229 72V61 M42 108V100 M266 108V96 M79 148V144 M229 148V140 M319 114V88"/></g>
+<g fill="var(--rail)"><circle cx="119" cy="78" r="7"/><circle cx="189" cy="78" r="7"/><circle cx="119" cy="120" r="7"/><circle cx="189" cy="120" r="7"/></g>
+<g class="dot"><circle cx="119" cy="78" r="5.5"/><circle cx="189" cy="78" r="4"/><circle cx="119" cy="120" r="3"/></g>
+<circle cx="154" cy="99" r="6" fill="none" stroke="var(--mark)"/><circle cx="154" cy="99" r="1.8" fill="var(--mark)"/>
+<path d="M293 60V137" stroke="var(--rail)"/><text x="319" y="134" text-anchor="middle">LFE</text>
+<text x="16" y="176">L</text><text x="16" y="191">R</text>
+<g fill="none" stroke-width="4" stroke-linecap="round"><path class="rail" d="M33 172H338M33 187H338"/><path class="live" d="M33 172H277M33 187H259"/></g><path d="M288 168V176M276 183V191" stroke="var(--mark)" stroke-width="1.5"/>
+</svg>
