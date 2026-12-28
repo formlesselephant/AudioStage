@@ -14,7 +14,7 @@
 - **旧树资料**：`v3.9-dev` 有未提交的研究记录，含 `research/brir-rooms-review.md`，做 v3.11 前先读，不要清理。
 - **分工**：普通开发和测试交给便宜模型的子任务，主会话定方案、审结果，不把日志和细节读进主会话。不拆细步骤，不跑过量测试，不加过度防护。
 - **测试**：`Scripts/test-isolated.sh build`，出现 Build complete 后再 `run`。打包用新的 `APP_OUTPUT_DIR`。
-- **待问用户**：`~/Library/Preferences` 约有 95 个旧测试留下的 `AudioStageTests.*.plist`，尚未告知，未处理。
+- **待问用户**：`~/Library/Preferences` 有 100 个旧测试留下的 `AudioStageTests.*.plist`，已告知用户，未处理，删除须用户同意。
 
 **前一步 · 2026-12-28 · v3.10 第一块用户真机验收通过**：用户答「现在功能应该都是恢复了。测试都没有问题」。第二块未开工，等用户决定。用户说「备份并安装」。`22fbde0`，3.10.0 / 3100.0.3，ad-hoc，257 项通过。`/Applications/AudioStage.app` PID 78753，22:41 +08:00 启动，替换前旧应用未在运行。候选 `build/candidates/310-03/`，ZIP SHA256 `9ed74d08…c17`；备份 `build/backups/pre-310-03/` 含 RC 4、偏好和 PluginStates，均已比对。启动后按原设置接管 Atmos，未代调音量或试听。
 
