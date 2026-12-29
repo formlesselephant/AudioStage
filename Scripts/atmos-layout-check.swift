@@ -3,6 +3,7 @@
 // It only ever writes the preferred channel layout of BlackHole 16ch, and puts it back.
 // Before measuring: quit AudioStage, make BlackHole 16ch the default output by hand, and set Dolby Atmos to
 // Automatic in Music. Always On can mix down to two channels first, which would make the result worthless.
+// With --tag, Music drops channels and fills Lw and Ltm on one side only (2026-12-29). Do not read that as 9.1.6.
 
 import AVFoundation
 import AppKit
