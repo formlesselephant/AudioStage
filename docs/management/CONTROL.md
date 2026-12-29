@@ -1,6 +1,8 @@
 # AudioStage v3.11 · 主会话控制台
 
-**当前 · 2026-12-29 · v3.11 第二批试用通过，Hall - WDR 已换为 C1**：用户答「备份并安装」。3.11.0 / 3110.0.2，代码 `cb0506c`，ad-hoc，298 项隔离测试通过，仅版本号在测试后改动。旧版经 SIGTERM 正常退出，默认输出回到 AirPods，11:50 +08:00 启动 `/Applications/AudioStage.app` PID 71388。偏好、预设和房间未变；一份 AirPods 插件状态只有写入顺序不同，内容相等。未见崩溃，未代放音。启动时 Source 为 All System Audio，AirPods 监听按设计未启动。[现行规划](../plans/post-v3.8.0/v311-plan.md) · [界面稿](../plans/post-v3.8.0/interface-11.html)。测量和 BlackHole 实验未批。
+**当前 · 2026-12-29 · 3110.0.3 已安装，待试 AirPlay 与小球**：用户答「备份并安装 AirPlay 和小球这一批」。3.11.0 / 3110.0.3，ad-hoc，应用代码同 `37c0d2c`，299 项隔离测试通过，之后只改版本号。旧版 SIGTERM 正常退出，默认输出回到 AirPods；15:07 +08:00 启动 PID 81608，按原设置恢复 Atmos。偏好、预设和房间未变，AirPods 一份插件状态只有写入顺序不同。未见崩溃，未代放音。备份在 `build/backups/pre-311-03/`。待真机确认：AirPlay 下 44.1 kHz 锁定、切歌、断连、音量只在一处生效、R-02 不再现；小球活动范围。
+
+**前一批 · 2026-12-29 · v3.11 第二批试用通过，Hall - WDR 已换为 C1**：用户答「备份并安装」。3.11.0 / 3110.0.2，代码 `cb0506c`，ad-hoc，298 项隔离测试通过，仅版本号在测试后改动。旧版经 SIGTERM 正常退出，默认输出回到 AirPods，11:50 +08:00 启动 `/Applications/AudioStage.app` PID 71388。偏好、预设和房间未变；一份 AirPods 插件状态只有写入顺序不同，内容相等。未见崩溃，未代放音。启动时 Source 为 All System Audio，AirPods 监听按设计未启动。[现行规划](../plans/post-v3.8.0/v311-plan.md) · [界面稿](../plans/post-v3.8.0/interface-11.html)。测量和 BlackHole 实验未批。
 
 - **回退**：`build/backups/pre-311-02/` 有 3110.0.1 应用（`AudioStage.app.bak`，恢复时去掉 `.bak`）、偏好、插件状态、预设和 ZL 的 `ui.xml`；候选 `build/candidates/311-02/`。上一版 `build/backups/pre-311-01/` 有 3100.0.8 应用、偏好、插件状态、预设和 ZL 的 `ui.xml`；候选 `build/candidates/311-01/`。更早备份仍在，不可清理。
 - **3110.0.1 试用通过**：用户答「其他的没有什么问题了，这次的效果非常好啊」。未逐条确认，真实故障仍未验证；验收不等于发布。
@@ -37,7 +39,7 @@
 - **虚拟房间调研 · 完成**：[报告](../plans/post-v3.8.0/research/virtual-rooms.md)，主会话已核关键数字。继续自写脚本加 SADIE-II KU100。原型两处要改：反射和尾音不应随直达声镜像；`clean_pre_peak` 误切直达低频，校准时又把混响一起抬高。六个单因素试听文件在 `build/research/virtual-rooms/`，未放音，听感未验证。Ideal A、B 未改动。
 - **不用 BlackHole 的多声道取数 · 调研完成**：[报告](../plans/post-v3.8.0/research/blackhole-free.md)。没查到免装的公开办法：按设备流建立的 Tap 沿用该流格式（`CATapDescription.h` 已核），聚合设备造不出输出声道。唯一现实替代是自带「只收」的 AudioServerPlugIn，仍是虚拟声卡，要管理员安装。建议本版保留 BlackHole；虚拟房间与 9.1.6 不受影响，换接收端时渲染链不变。可选的收尾实验是用 Tap 读两声道 DAC，须另问。
 - **发布前加查**：离线安装包内含 BlackHole 安装器（GPL-3.0），核对许可文本与源码出处，或改为引导用户去官方下载。
-- **下一步停点**：虚拟房间听音实验，用户同意后已把 `Trial - Ideal A low`、`split`、`resid` 复制到个人房间，未覆盖任何文件，等用户听感；之后用 B 版比较房间大小，见规划；安装 AirPlay 与小球这一批前问用户；耗电等用户另说。
+- **下一步停点**：虚拟房间听音实验，用户同意后已把 `Trial - Ideal A low`、`split`、`resid` 复制到个人房间，未覆盖任何文件，等用户听感；之后用 B 版比较房间大小，见规划；耗电等用户另说。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 
 **前一步 · 2026-12-29 · v3.10 反馈收尾**：用户答「重启后没有撕拉声了」「这次修的很成功啊」，并指示「更新交接并结束」。日用版 3.10.0 / 3100.0.8，源码 `e7ea827`，ad-hoc，280 项通过，最低系统 macOS 27；用户 04:43 +08:00 自行重启后运行正常。原主会话已停派停写，无在途子任务。先读下方[交接](#交接--给下一任-as-lead-01)。

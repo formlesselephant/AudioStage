@@ -4,7 +4,7 @@
 
 ## 接力先读
 
-**当前：v3.11 界面已定稿并验收，重心转到虚拟房间；日用为 3.11.0 / 3110.0.2，见[现行规划](v311-plan.md)。** [RC 4 日用归档](v39-closeout.md) · [产品操作稿](phase0-profiles.md) · [路由可行性](phase0-routing.md)。以下 RC 2 交接仅作历史索引，实时状态见末条。
+**当前：v3.11 界面已定稿并验收，重心转到虚拟房间；日用为 3.11.0 / 3110.0.3，见[现行规划](v311-plan.md)。** [RC 4 日用归档](v39-closeout.md) · [产品操作稿](phase0-profiles.md) · [路由可行性](phase0-routing.md)。以下 RC 2 交接仅作历史索引，实时状态见末条。
 
 - **历史交接**：v3.9.0 RC 2 的源码及测试快照 `0a0d070`，应用基线 `c6fdce3`。后续文档提交不改变该快照。**独立审查者仅取本页末条，007 按任务书另查历史**；[主会话汇合协议](review.md) · [审核与验证结论](rc2-review.md) · [RC 3 计划](rc3903-plan.md) · [任务与准入](../../management/CONTROL.md) · [用户决策](decisions.md) · [问题与覆盖](risks.md) · [v3.10 Phase 0](phase0.md)。
 - **原审查基线**：`v3.8.0` → `6c419aa6ab853ae1a53ab5491a69a1f500645efe`。审查时 HEAD `340a75d` 的应用、资源与测试和 tag 一致。下次先核对 `git status -sb`、`git log -1 --oneline` 和相对 tag 的差异。行号均指该 tag，按符号重新定位，不依赖聊天记录或 `/tmp`。
