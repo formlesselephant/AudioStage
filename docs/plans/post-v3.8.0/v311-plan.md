@@ -29,7 +29,7 @@
 
 **第二部分的做法**
 
-- 多声道响度：用户试听 Atmos Gain +10 dB 上限后定值。够用就关闭 Match 与 Guard 专项，不够再研究。Monitor 细针长短同时定。
+- 多声道响度：**已定**，用户 2026-12-29 答 +10 dB「我觉得够了」，上限不变，Match 与 Guard 专项关闭。Monitor 细针长短同时定。
 - Hall - WDR：C1 与 C2 原始文件本机均有，用同一流程制作候选，放隔离目录，同响度对比后由用户决定新增、替换或不要。依据见[房间研究](research/brir-rooms-review.md)。
 - R-18：对照未接管、Stereo、Atmos，先分清播放器没暂停还是只是没声音，再定改不改。
 - 耗电：只读计数，分待机、Stereo、Atmos、加 EQ、开 Monitor。有明显问题才优化房间加载等处。用户听音时不运行 `sample`。
