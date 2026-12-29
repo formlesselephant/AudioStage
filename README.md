@@ -10,54 +10,39 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
   <img src="docs/assets/audiostage-demo.gif" alt="AudioStage Live 7.1.4 Signal Monitor & Bypass Demo" width="680" />
 </p>
 
-## Key Features (`v3.8.0`)
+## Features (`v3.11.0`, in development)
 
-- **Dual-Mode Audio Routing (`Source ▸`)**:
-  - **Stereo Capture** (`All System Audio` / `Selected Apps`) — zero virtual drivers via native Core Audio Process Tap, with optional `Exclude Calls` for conferencing apps.
-  - **Discrete Multichannel (`Atmos 7.1.4`)** — true 12-channel (`L, R, C, LFE, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`) discrete capture via a 16-channel Core Audio Process Tap on `BlackHole 16ch` (**zero microphone input permission, zero orange mic indicator**). Automatically detects Stereo vs. Multichannel tracks in real time (`0 ms` attack, `1.5 s` AutoMix tail hold, `40 ms` S-curve crossfade) so mixed Apple Music playlists switch seamlessly between Stereo and Atmos.
-- **Native Zero-Latency MIMO BRIR Convolver (`Stage ▸`)**:
-  - Powered by Apple Accelerate `vDSP_DFT_zrop` uniform partitioned overlap-save (UPOLS) convolution.
-  - Supports `4ch` (2.0), `7ch` / `14ch` (HeSuVi 7.1), and `22ch` (Atmos 7.1.4) `.wav`, `.aiff`, and `.caf` BRIR files with high-precision `AVAudioConverter` resampling, automatic Front-to-LFE direct-peak time alignment, and `-3.5 dB` transient headroom in `BRIR Auto Level`.
-  - **Load-Time Center `0°` Symmetrization & `5:3` `Center Focus`**: automatically removes residual `C→L/C→R` direct-sound ITD/ILD asymmetry and aligns polarity/phase to `FL+FR` at load time (zero RT CPU cost, preserving `> 15 ms` late-reverb decorrelation), paired with the upgraded `5:3` (`0.780 / 0.468`) `Center Focus` matrix for rock-solid centered vocals (`-0.03 dB` mean loudness delta) and wide stereo imaging.
-  - **3-Section `Engine` Menu**: cleanly separated into **`Built-in`**, **`BRIR Presets`** (9 objectively verified production rooms ordered from dry to spacious), and **`BRIR Personal`** (`BRIRs/Personal/` for your own personalized HRTF/BRIR imports).
-  - Independent **Stereo** and **Atmos 7.1.4** `Engine` and 5-tier time-scale `Room Tail` controls (`Min · 32 ms`, `Short · 100 ms`, `Medium · 220 ms`, `Long · 450 ms`, `Full · 1.0 s`).
-- **Transparent Lookahead Limiter & `Auto Clip Guard`**:
-  - **`2.0 ms` Lookahead, Stereo-Linked, Zero-Overshoot Peak Limiter** (`-1.0 dBFS` ISP-safe ceiling, `-0.1 dBFS` final backstop, `50–180 ms` adaptive release, bit-perfect pass-through below ceiling).
-  - **`Auto Clip Guard`** (default on under `Output Gain ▸`): when `Output Gain > 0.0 dB` and sustained dynamics drive limiter GR past `1.5 dB`, gently trims gain by `0.5–2.0 dB` (`600 ms` cooldown) down to a `0.0 dB` floor.
-- **Click-Free Zero-Stop Transitions & Ear-Safe Design**:
-  - `45 ms` lock-free true crossfade when switching BRIR rooms, `Room Tail`, or `BRIR Auto Level`; zero-stop mute-swap for `Built-in` / AU changes; `35 ms` S-curve fade-out + `30 ms` DMA drain on teardown.
-  - Zero-double-attenuation keyboard volume mirroring in `Atmos 7.1.4` and **`42%` safe initial volume** on newly seen output devices.
-- **Decoupled Audio Unit Slot (`Plugin ▸`)**:
-  - Run `None` (zero overhead) or any installed macOS `aufx` Audio Unit (recommended: **ZL Audio: ZL Equalizer 2** for minimum-phase B&K 5128 headphone calibration) with per-device `fullState` persistence, crash-invalidation auto-bypass, and a pinnable floating UI (`⌘E`).
-- **Gain Staging, Per-Device Profiles & Live `Signal Monitor` (`Settings ▸`)**:
-  - **Pre-EQ `Atmos Gain`** (`-6 dB` to `+4 dB`, default `0 dB`) and **Post-EQ `Output Gain`** (`-6.0 dB` to `+6.0 dB`, `0.0 dB` bit-perfect bypass) with hardened **`Match Dry Level`** (`3.5 s` window, `-3.5 dBFS` peak safety ceiling).
-  - **Live `Signal Monitor` (`⌘M`)**: freely resizable floating panel with a room view and a top view of the sound around you (**Atmos 7.1.4** and **Stereo**), the active DSP chain, sample rate and latency on hover, stereo peak meter with `1.5 s` peak hold, `Gain Delta`, `DSP Load`, and 3-state **`Clean` / `Limit · -X.X dB` / `Clip · N`** badge.
-  - **Per-Device Profiles & `Launch at Login`**: remembers AU plugin state, Stereo/Atmos Stage settings, `Atmos Gain`, and `Output Gain` independently per output device, plus native `SMAppService` login-item support, `Auto Sample Rate`, and `Auto Standby` (`0.0% CPU` after 30 s of silence).
+- **Source**: all system audio or selected apps with no virtual driver, or `Atmos 7.1.4` through BlackHole 16ch.
+- **Headphones**: save the plugin, its settings and the room setup as a preset; switch, import and export presets.
+- **Stage**: pick a room (built-in, the BRIR room pack or your own), with tail length, layout and `Center Focus`.
+- **Plugin**: one Audio Unit slot for headphone EQ or other effects.
+- **Gain**: `Output Gain` with loudness `Match`, a separate `Atmos Gain`, and a peak limiter.
+- **Signal Monitor**: a live view of the sound field, level and load.
+- **Safety**: a new output stays untouched until you enable it, and a disconnected DAC mutes the Mac instead of jumping to the speakers.
 
 ## Signal Chain
 
 ```mermaid
 flowchart LR
-    S1["Stereo Capture or Atmos 7.1.4"] --> R["Auto Stereo and Multichannel Router"]
-    R --> E1["Stereo Stage: Layout + 5:3 Center Focus + Engine + Room Tail"]
-    R --> E2["Atmos 7.1.4 Stage: Engine + Room Tail + Atmos Gain"]
-    E1 --> AU["Audio Unit Slot: None or aufx Plugin"]
-    E2 --> AU
-    AU --> OG["Output Gain: 0 dB Bypass / Trim / Auto Clip Guard"]
-    OG --> LIM["2.0 ms Lookahead Transparent Limiter (-1.0 dBFS ISP)"]
-    LIM --> OUT["Physical DAC / Headphones"]
+    S["Stereo capture or Atmos 7.1.4"] --> R["Stage room"]
+    R --> AU["Audio Unit plugin"]
+    AU --> OG["Output Gain"]
+    OG --> LIM["Peak limiter"]
+    LIM --> OUT["DAC or headphones"]
 ```
 
 ## Requirements
 
 - **Apple Silicon Mac (`arm64`)**
-- **macOS 15.0+** (built with Swift 6)
-- **Optional**: [BlackHole 16ch](https://existential.audio/blackhole/) (for `Atmos 7.1.4`) and **ZL Equalizer 2** (AU-only, for Layer 2 headphone calibration)
-- **Optional for building from source**: Xcode Command Line Tools (`xcode-select --install`)
+- **macOS 27.0 or later** (the public `v3.8.0` release runs on macOS 15.0+)
+- **Optional**: [BlackHole 16ch](https://existential.audio/blackhole/) for `Atmos 7.1.4`, and an Audio Unit EQ such as **ZL Equalizer 2**
+- **To build from source**: Xcode Command Line Tools (`xcode-select --install`)
 
 ## Quick Start
 
-For the full **3-layer walkthrough** (Layer 1: Rendering Architecture & Principles, Layer 2: Basic Setup, Layer 3: Advanced Operations & Complete Options Reference), see the **[Complete User Guide](docs/guides/COMPLETE_USER_GUIDE.md)**.
+The latest public release is `v3.8.0`; this text describes `v3.11.0`, which is still in development and has no download yet (build it from source).
+
+Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_GUIDE.md)**.
 
 ### 1. Install AudioStage
 
@@ -89,32 +74,19 @@ If you only use **Stereo Capture** without post-EQ, skip this step completely. O
 ./Scripts/install-deps.sh
 ```
 
-In **Apple Music**, open `Music ▸ Settings ▸ Playback` and set **Dolby Atmos** to **Automatic**. With **Always On**, Music can mix Atmos down to two channels for headphones before AudioStage receives it. AudioStage automatically configures `BlackHole 16ch` to 16-channel `Atmos 7.1.4`—no Audio MIDI Setup needed.
+Then choose `Source` → `Atmos 7.1.4`. In **Apple Music**, open `Music ▸ Settings ▸ Playback` and set **Dolby Atmos** to **Automatic**. With **Always On**, Music can mix Atmos down to two channels before AudioStage receives it.
 
-### 3. Install the 9 Production BRIR Presets (Optional)
+### 3. Add Rooms (Optional)
 
-The companion BRIR presets pack (`AudioStage-BRIR-Presets-v3.7.0.zip`, fully compatible with `v3.8.0` load-time Center `0°` calibration) includes 9 objectively verified production rooms ordered from dry to spacious:
+Open `Settings` → `Open Rooms Folder` and copy the BRIR room files there, or use `Import Room…` for your own. The [user guide](docs/guides/COMPLETE_USER_GUIDE.md) lists the nine pack rooms.
 
-| # | Preset File | Format / Length | Recommended Use |
-| :---: | :--- | :---: | :--- |
-| 1 | `Reference - Dry.wav` | `22ch / 32 ms` | Ultra-clean reference externalization with zero room tail |
-| 2 | `Studio - Calypso.wav` | `14ch / 500 ms` | Tight, musical studio room for everyday Stereo listening |
-| 3 | `Studio - BBC.wav` | `22ch / 336 ms` | True-3D reference control room for Atmos music & vocals |
-| 4 | `Studio - WDR.wav` | `14ch / 500 ms` | Airier broadcast control room for jazz, chamber, & rock |
-| 5 | `Studio - Salford.wav` | `14ch / 500 ms` | Widest, most open Studio room for natural spaciousness |
-| 6 | `Cinema - ASH Focus.wav` | `22ch / 500 ms` | Focused 7.1.4 cinema room for Atmos music & clear dialogue |
-| 7 | `Cinema - ASH Hall.wav` | `22ch / 500 ms` | Enveloping 7.1.4 theater room for immersive movies |
-| 8 | `Cinema - ASH Wide.wav` | `22ch / 500 ms` | Wide-screen 7.1.4 soundstage for large-scale cinema |
-| 9 | `Hall - WDR.wav` | `14ch / 800 ms` | Authentic 800 ms concert hall for orchestral & classical |
+### 4. First Run and Everyday Controls
 
-1. Click the **AudioStage** menu bar icon → `Stage ▸ Open BRIR Folder` (`~/Library/Application Support/AudioStage/BRIRs/`).
-2. Copy the 9 `.wav` files into that folder (personal HRTF/BRIR files go in `BRIRs/Personal/` or via `Import BRIR…`).
+1. Click the menu bar icon, then **Enable on This Device**, and allow audio capture.
+2. Pick a **Source**, a **Plugin** and a **Stage** room, then **Save as New Preset…** under **Headphones**.
 
-### 4. Everyday Controls
-
-- **`Option + Left-Click`** or **Right-Click** on the menu bar icon: instant **Bypass** A/B toggle.
-- Shortcuts: `⌘B` Bypass, `⌘E` Open Plugin UI, `⌘M` Signal Monitor, `⌘R` Reconnect, `⌘Q` Quit.
-- Status dot colors: **Green** (Stereo Active), **Teal** (Atmos Active), **Orange** (Bypassed), **Blue** (Standby), **Gray** (Passthrough / Waiting), **Red** (Error / Permission Required).
+- **Right-click** or **Option-click** the menu bar icon to switch **Bypass**.
+- With the panel open: `⌘B` Bypass, `⌘E` plugin window, `⌘M` Signal Monitor, `⌘R` Reconnect, `⌘,` Settings, `⌘Q` Quit.
 
 ## Documentation
 
