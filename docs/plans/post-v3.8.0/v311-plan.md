@@ -48,7 +48,7 @@
 | 2 · 9.1.6 小测 | 用 `Scripts/atmos-layout-check.swift` 比较 7.1.4 与 9.1.6 | 完成。Music 没有给出可用的 9.1.6，房间按 11 只音箱制作；音箱表写成数据，留出 15 只的余地 |
 | 3 · 虚拟房间调研 | 制作方法、音乐版与影院版参数、数据许可、头部追踪可行性，供 HRTF 项目复用 | 完成，见 [virtual-rooms](research/virtual-rooms.md) |
 | 4 · 听音实验 | 音乐版 `Trial - Ideal A center`、影院版 `Trial - Ideal B center` 均已由用户认可 | 完成 |
-| 5 · 正式制作 | 把两版整理成正式脚本和房间文件，声音与试听版一致 | 进行中；放入应用前问用户 |
+| 5 · 正式制作 | `Scripts/build-virtual-rooms.py` 生成 Studio - Ideal 与 Cinema - Ideal，声音与认可的试听版一致 | 文件已备；放入正式房间列表前问用户 |
 | 6 · 9.1.6 接入应用 | 搁置 | 系统或 Music 大更新后复测，证实有独立信号再立项 |
 
 **A 版前三项听感**（用户 2026-12-29，非盲听，样本不多）
