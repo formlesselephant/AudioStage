@@ -525,6 +525,7 @@ struct Options {
     var backup: String?
     var json: String?
     var allowRunning = false
+    var useTag = false
 
     init(_ arguments: [String]) throws {
         var rest = arguments[...]
@@ -540,6 +541,7 @@ struct Options {
             case "--backup": backup = try value(flag)
             case "--json": json = try value(flag)
             case "--allow-running": allowRunning = true
+            case "--tag": useTag = true  // name the system layout instead of listing the speakers
             default: throw Failure("Unknown option \(flag)")
             }
         }
@@ -614,7 +616,13 @@ func measure(_ options: Options) throws {
             guard !interrupt.raised else { throw Failure("Interrupted before any change") }
             var failure: Error?
             do {
-                try writeLayout(device, explicitLayout(target))
+                var wanted = explicitLayout(target)
+                if options.useTag {
+                    // Same size as a full list: the driver may refuse a shorter one.
+                    let tag = options.layout == "9.1.6" ? kAudioChannelLayoutTag_Atmos_9_1_6 : kAudioChannelLayoutTag_Atmos_7_1_4
+                    wanted.withUnsafeMutableBytes { $0.storeBytes(of: tag, toByteOffset: 0, as: UInt32.self) }
+                }
+                try writeLayout(device, wanted)
                 guard waitForLayout(device, { resolvedLabels($0) == target }) else {
                     throw Failure("The new layout did not read back")
                 }
