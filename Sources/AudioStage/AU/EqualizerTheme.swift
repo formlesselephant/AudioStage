@@ -1,8 +1,8 @@
 import AudioToolbox
 import Foundation
 
-/// Light and dark colours for ZL Equalizer 2. The plugin reads its settings file only while
-/// creating its editor, so call `apply` when no editor exists. Failures leave its colours alone.
+/// Light and dark colours, and the editor size, for ZL Equalizer 2. The plugin reads its settings file
+/// only while creating its editor, so call `apply` when no editor exists. Failures leave the file alone.
 struct EqualizerTheme {
     /// Shared with every other app that hosts the plugin.
     var settingsFile = URL.libraryDirectory.appending(path: "ZL Audio/ZL Equalizer 2/ui.xml")
@@ -30,26 +30,36 @@ struct EqualizerTheme {
         return result
     }
 
-    func apply(dark: Bool) {
+    func apply(dark: Bool, size: NSSize? = nil) {
         let file = settingsFile.resolvingSymlinksInPath()
-        guard var text = read(file) else { return }
-        let current = colours(in: text)
-        guard let isDark = Self.isDark(current) else { return }
+        guard let before = read(file) else { return }
         do {
-            // Keep what the file holds now, including edits made inside the plugin.
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if saved(dark: isDark) != current {
-                try Data(document(current).utf8).write(to: themeFile(dark: isDark), options: .atomic)
+            var wanted: [String: String] = [:]
+            let current = colours(in: before)
+            if let isDark = Self.isDark(current) {
+                // Keep what the file holds now, including edits made inside the plugin.
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                if saved(dark: isDark) != current {
+                    try Data(document(current).utf8).write(to: themeFile(dark: isDark), options: .atomic)
+                }
+                if isDark != dark {
+                    wanted = saved(dark: dark)
+                        ?? current.merging(dark ? Self.darkDefaults : Self.lightDefaults) { $1 }
+                }
             }
-            guard isDark != dark else { return }
+            if let size {
+                wanted["window_w"] = "\(Int(size.width.rounded()))"
+                wanted["window_h"] = "\(Int(size.height.rounded()))"
+            }
+            var text = before
+            for (id, value) in wanted {
+                if let range = valueRange(of: id, in: text) { text.replaceSubrange(range, with: value) }
+            }
+            guard text != before else { return }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let original = folder.appending(path: "ZL Equalizer 2 Original ui.xml")
             if !FileManager.default.fileExists(atPath: original.path) {
                 try FileManager.default.copyItem(at: file, to: original)
-            }
-            let wanted = saved(dark: dark)
-                ?? current.merging(dark ? Self.darkDefaults : Self.lightDefaults) { $1 }
-            for (id, value) in wanted {
-                if let range = valueRange(of: id, in: text) { text.replaceSubrange(range, with: value) }
             }
             try Data(text.utf8).write(to: file, options: .atomic)
         } catch {}

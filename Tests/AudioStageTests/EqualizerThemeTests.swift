@@ -82,4 +82,31 @@ struct EqualizerThemeTests {
             #expect(!FileManager.default.fileExists(atPath: theme.folder.path))
         }
     }
+
+    @Test("The editor size is written with and without a colour change, and nothing else moves")
+    func size() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = Self.userSettings.replacingOccurrences(
+            of: "</UISetting>", with: "  <PARAM id=\"window_h\" value=\"409\"/>\r\n</UISetting>")
+        try write(file)
+        theme.apply(dark: true, size: NSSize(width: 900, height: 560))
+        let resized = file.replacingOccurrences(of: "value=\"706\"", with: "value=\"900\"")
+            .replacingOccurrences(of: "value=\"409\"", with: "value=\"560\"")
+        #expect(text("ui.xml") == resized)
+        #expect(text("Themes/ZL Equalizer 2 Original ui.xml") == file)
+
+        theme.apply(dark: false, size: NSSize(width: 620, height: 620))
+        let both = try #require(text("ui.xml"))
+        #expect(both.contains("id=\"window_w\" value=\"620\"") && both.contains("id=\"window_h\" value=\"620\""))
+        #expect(both.contains("id=\"background_r\" value=\"246.0\""))
+
+        // Without colours to judge the size still counts, and without the size values nothing does.
+        let bare = Self.settings(["window_h": "400", "window_w": "700"])
+        try write(bare)
+        theme.apply(dark: true, size: NSSize(width: 800, height: 500))
+        #expect(text("ui.xml") == Self.settings(["window_h": "500", "window_w": "800"]))
+        try write("not xml")
+        theme.apply(dark: true, size: NSSize(width: 800, height: 500))
+        #expect(text("ui.xml") == "not xml")
+    }
 }

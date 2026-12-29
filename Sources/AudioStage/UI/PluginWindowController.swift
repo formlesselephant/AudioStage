@@ -38,29 +38,81 @@ private final class PluginHostWindow: NSWindow {
     }
 }
 
+/// The window's content view. It never resizes the plugin's view, which hangs at its top left.
+private final class PluginContainerView: NSView {
+    /// Keeps clicks from the plugin's own resize handle, which would fight the window's size.
+    var locksCorner = false
+    /// Stands in, stretched, while the window and the plugin differ in size.
+    var picture: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            guard let picture else { return }
+            picture.frame = bounds
+            addSubview(picture)
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        autoresizesSubviews = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    func host(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.autoresizingMask = []
+        view.setFrameOrigin(.zero)
+        addSubview(view, positioned: .below, relativeTo: picture)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        picture?.frame = bounds
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if locksCorner {
+            let local = convert(point, from: superview)
+            let side = max(16, bounds.width * 0.02)
+            if bounds.contains(local), local.x >= bounds.maxX - side, local.y >= bounds.maxY - side { return self }
+        }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+}
+
 @MainActor
 final class PluginWindowController: NSObject, NSWindowDelegate {
     private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStagePluginWindow")
 
-    private var window: PluginHostWindow?
+    private(set) var window: NSWindow?
+    private let container = PluginContainerView(frame: .zero)
     private let pin: WindowPin
     private var viewRequestTask: Task<Void, Never>?
 
     /// Cache the requested NSViewController per live AUAudioUnit instance.
     /// JUCE AUv2 bridges return `nil` on a second `requestViewController()` call for the same AU,
     /// so we keep the VC cached for the lifetime of that AU instance while detaching it from the
-    /// NSWindow (`contentViewController = nil`) on close to stop JUCE's 60fps CVDisplayLink repainting.
+    /// window on close to stop JUCE's 60fps CVDisplayLink repainting.
     private var cachedViewController: NSViewController?
     private var cachedUnitID: ObjectIdentifier?
-    /// The plugin's own size. The window may be smaller while it is stopped at a screen edge.
+    /// The plugin's own size. The window differs while it is stopped at a screen edge or being resized.
     private var cachedContentSize: NSSize?
     private var refitTask: Task<Void, Never>?
+    private var resizeTask: Task<Void, Never>?
+    /// The size the editor was last built for, so that one which cannot take it is not built again.
+    private var askedSize: NSSize?
 
     /// Set for a unit whose colours follow the system.
     var themedNode: (AUAudioUnit) -> AVAudioUnit? = { _ in nil }
     var theme = EqualizerTheme()
     private weak var themedUnit: AUAudioUnit?
     /// The appearance the cached view was built for. Nil for every other plugin.
+    /// A themed editor is built at any size, so its window is an ordinary resizable one.
     private var themedDark: Bool?
     /// An editor on its way out may still write the settings file.
     private weak var retiringView: NSView?
@@ -77,11 +129,19 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     var onShortcutToggleSignalMonitor: () -> Void = {}
     private var isAtDefaultPosition = false
 
+    // Replaced by the tests, which use stand-in editors and show no window.
+    var makeThemedEditor: (AVAudioUnit) -> NSViewController? = { PluginWindowController.cocoaViewController(for: $0.audioUnit) }
+    var requestEditor: @MainActor (AUAudioUnit) async -> NSViewController? = { await $0.requestViewController() }
+    var present: (NSWindow) -> Void = {
+        NSApp.activate(ignoringOtherApps: true)
+        $0.makeKeyAndOrderFront(nil)
+    }
+
     init(pin: WindowPin) {
         self.pin = pin
         super.init()
         appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
-            Task { @MainActor [weak self] in self?.appearanceChanged() }
+            Task { @MainActor [weak self] in self?.rebuildIfNeeded() }
         }
     }
 
@@ -95,24 +155,16 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         targetWindow.title = title
 
         if cachedUnitID == unitID, let cachedVC = cachedViewController, themedDark == nil || themedDark == isSystemDark {
-            cachedVC.view.isHidden = false
-            if targetWindow.contentViewController !== cachedVC {
-                targetWindow.contentViewController = cachedVC
-                if let size = cachedContentSize {
-                    setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: size)
-                }
-            }
-            installSizeObservers(for: cachedVC, window: targetWindow)
+            rehost(cachedVC, in: targetWindow)
         } else {
-            discardView()
+            discardView(keepingPicture: cachedUnitID == unitID)
             // The same plugin built again keeps its size.
             if cachedUnitID != unitID { cachedContentSize = nil }
             cachedUnitID = unitID
             attachViewController(for: audioUnit, to: targetWindow)
         }
 
-        NSApp.activate(ignoringOtherApps: true)
-        targetWindow.makeKeyAndOrderFront(nil)
+        present(targetWindow)
     }
 
     func refreshIfVisible(for audioUnit: AUAudioUnit, title: String) {
@@ -125,11 +177,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         }
         if cachedUnitID == unitID, let cachedVC = cachedViewController {
             targetWindow.title = title
-            cachedVC.view.isHidden = false
-            if targetWindow.contentViewController !== cachedVC {
-                targetWindow.contentViewController = cachedVC
-            }
-            installSizeObservers(for: cachedVC, window: targetWindow)
+            rehost(cachedVC, in: targetWindow)
             return
         }
         discardView()
@@ -140,35 +188,23 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
-        viewRequestTask?.cancel()
-        viewRequestTask = nil
-        clearSizeObservers()
-        cachedViewController?.view.isHidden = true
-        window?.contentViewController = nil
+        detachView()
         window?.orderOut(nil)
     }
 
     func invalidateLoadedUnit() {
         viewRequestTask?.cancel()
         viewRequestTask = nil
-        cachedViewController?.view.isHidden = true
         discardView()
         cachedUnitID = nil
         cachedContentSize = nil
-        window?.contentViewController = nil
     }
 
     // MARK: - NSWindowDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         onWillHideOrResign()
-        viewRequestTask?.cancel()
-        viewRequestTask = nil
-        clearSizeObservers()
-        // Detach from the window (keeping cachedViewController for instant reopen) so JUCE stops
-        // its 60fps CVDisplayLink repainting when the window is closed.
-        cachedViewController?.view.isHidden = true
-        sender.contentViewController = nil
+        detachView()
         sender.orderOut(nil)
         onDidHide()
         return false
@@ -178,15 +214,39 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         onWillHideOrResign()
     }
 
+    /// The editor is built again once a resize has ended. Outside a live resize, as when zooming or
+    /// tiling, that is when the size has stopped changing.
+    func windowDidResize(_ notification: Notification) {
+        guard !isSyncingSize, let window else { return }
+        askedSize = nil
+        guard themedDark != nil, let view = cachedViewController?.view else { return }
+        if container.picture == nil, Self.differ(view.frame.size, container.bounds.size) {
+            container.picture = Self.picture(of: view)
+        }
+        resizeTask?.cancel()
+        guard !window.inLiveResize else { return }
+        resizeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            self?.rebuildIfNeeded()
+        }
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        resizeTask?.cancel()
+        rebuildIfNeeded()
+    }
+
     /// A window stopped at a screen edge shows the rest once it has been moved somewhere roomier.
     func windowDidMove(_ notification: Notification) {
-        guard !isSyncingSize, refitTask == nil else { return }
+        guard !isSyncingSize, themedDark == nil, refitTask == nil else { return }
         refitTask = Task { @MainActor [weak self] in
             // Not during the title bar drag, which would disturb the system's snapping.
             while NSEvent.pressedMouseButtons & 1 != 0 { try? await Task.sleep(for: .milliseconds(100)) }
             guard let self else { return }
             self.refitTask = nil
-            if let window = self.window, window.contentViewController != nil, let size = self.cachedContentSize,
+            if self.themedDark == nil, let window = self.window, self.cachedViewController?.view.window === window,
+               let size = self.cachedContentSize,
                window.contentLayoutRect.size != size {
                 self.setWindowContentSizeKeepingTopLeft(window, contentSize: size, dragging: true)
             }
@@ -195,14 +255,14 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Private
 
-    private func ensureWindow(title: String) -> PluginHostWindow {
+    private func ensureWindow(title: String) -> NSWindow {
         if let existing = window {
             return existing
         }
 
-        // AUv2/JUCE plugins drive their own size (often with a locked aspect ratio) via their
+        // Most AUv2/JUCE plugins drive their own size (often with a locked aspect ratio) via their
         // internal corner resizer or UI scale menu and ignore external NSWindow border drags.
-        // The size is locked to the plugin's own, which prevents empty gray borders. The window is
+        // Their window is locked to that size, which prevents empty gray borders. It is
         // still marked resizable like Signal Monitor, whose drags do pause at other windows' edges.
         let newWindow = PluginHostWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
@@ -213,7 +273,6 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         newWindow.title = title
         newWindow.isReleasedWhenClosed = false
         newWindow.delegate = self
-        newWindow.collectionBehavior = [.moveToActiveSpace]
         newWindow.onCommandB = { [weak self] in
             self?.onShortcutToggleBypass()
         }
@@ -226,7 +285,8 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             isAtDefaultPosition = true
         }
         newWindow.setFrameAutosaveName(Self.frameAutosaveName)
-        newWindow.standardWindowButton(.zoomButton)?.isEnabled = false
+        newWindow.contentView = container
+        apply(windowSized: false, to: newWindow)
         newWindow.contentMinSize = newWindow.contentLayoutRect.size
         newWindow.contentMaxSize = newWindow.contentLayoutRect.size
 
@@ -236,16 +296,51 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         return newWindow
     }
 
-    /// Lets go of the cached view. A themed one also leaves the window, so that its editor is destroyed.
-    private func discardView(showing placeholder: NSView = NSView()) {
-        clearSizeObservers()
-        if themedDark != nil, let window {
-            cachedViewController?.view.isHidden = true
-            retiringView = cachedViewController?.view
-            window.makeFirstResponder(nil)
-            window.contentViewController = nil
-            window.contentView = placeholder
+    private func apply(windowSized: Bool, to window: NSWindow) {
+        container.locksCorner = windowSized
+        window.standardWindowButton(.zoomButton)?.isEnabled = windowSized
+        window.collectionBehavior = windowSized ? [.moveToActiveSpace, .fullScreenNone] : [.moveToActiveSpace]
+        if windowSized {
+            // The smallest size ZL Equalizer 2 opens at.
+            window.contentMinSize = NSSize(width: 600, height: 345)
+            window.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         }
+    }
+
+    private func rehost(_ controller: NSViewController, in window: NSWindow) {
+        controller.view.isHidden = false
+        if controller.view.superview !== container {
+            container.host(controller.view)
+            if themedDark == nil, let size = cachedContentSize {
+                setWindowContentSizeKeepingTopLeft(window, contentSize: size)
+            }
+        }
+        installSizeObservers(for: controller, window: window)
+        rebuildIfNeeded()
+    }
+
+    /// Takes the view out of the window but keeps it for the next opening.
+    private func detachView() {
+        viewRequestTask?.cancel()
+        viewRequestTask = nil
+        resizeTask?.cancel()
+        clearSizeObservers()
+        cachedViewController?.view.isHidden = true
+        cachedViewController?.view.removeFromSuperview()
+        container.picture = nil
+    }
+
+    /// Lets go of the cached view. A themed editor is destroyed by this.
+    private func discardView(keepingPicture: Bool = false) {
+        resizeTask?.cancel()
+        clearSizeObservers()
+        if let view = cachedViewController?.view {
+            view.isHidden = true
+            if themedDark != nil { retiringView = view }
+            if view.window != nil { window?.makeFirstResponder(nil) }
+            view.removeFromSuperview()
+        }
+        if !keepingPicture { container.picture = nil }
         cachedViewController = nil
         themedDark = nil
     }
@@ -254,36 +349,54 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
-    /// A themed editor only reads its colours when it is created, so it is built again.
-    private func appearanceChanged() {
-        // A running request looks at the appearance again when it is done.
-        guard viewRequestTask == nil, let themedDark, themedDark != isSystemDark,
-              let window, let view = cachedViewController?.view else { return }
-        guard window.contentViewController === cachedViewController else {
-            discardView()
+    private static func differ(_ a: NSSize, _ b: NSSize) -> Bool {
+        abs(a.width - b.width) >= 1 || abs(a.height - b.height) >= 1
+    }
+
+    private func isOutdated(_ view: NSView) -> Bool {
+        themedDark != isSystemDark
+            || Self.differ(view.frame.size, container.bounds.size)
+            && askedSize.map { Self.differ($0, container.bounds.size) } != false
+    }
+
+    /// A themed editor only reads its colours and size when it is created, so it is built again.
+    private func rebuildIfNeeded() {
+        // A running request looks again when it is done.
+        guard viewRequestTask == nil, let themedDark, let window, let view = cachedViewController?.view else { return }
+        guard view.window === window else {
+            if themedDark != isSystemDark { discardView() }
+            return
+        }
+        guard isOutdated(view) else {
+            container.picture = nil
             return
         }
         viewRequestTask = Task { @MainActor [weak self, weak window, weak view] in
-            while NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 || window?.inLiveResize == true {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
             guard let self, !Task.isCancelled else { return }
             self.viewRequestTask = nil
-            guard let window, let view, self.themedDark != self.isSystemDark,
+            guard let window, let view,
                   let unitID = self.cachedUnitID, let unit = self.themedUnit, ObjectIdentifier(unit) == unitID else { return }
+            guard self.isOutdated(view) else {
+                self.container.picture = nil
+                return
+            }
             let typing = (window.firstResponder as? NSView)?.isDescendant(of: view) == true
-            self.discardView(showing: Self.picture(of: view))
+            if self.container.picture == nil { self.container.picture = Self.picture(of: view) }
+            self.discardView(keepingPicture: true)
             self.attachViewController(for: unit, to: window, focus: typing)
         }
     }
 
-    /// Stands in while the editor is built again.
-    private static func picture(of view: NSView) -> NSView {
-        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return NSView() }
+    private static func picture(of view: NSView) -> NSView? {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: bitmap)
         let image = NSImage(size: view.bounds.size)
         image.addRepresentation(bitmap)
         let picture = NSImageView(image: image)
-        picture.imageAlignment = .alignTopLeft
-        picture.imageScaling = .scaleNone
+        picture.imageScaling = .scaleAxesIndependently
         return picture
     }
 
@@ -305,8 +418,6 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
                 .view(for: unit, size: NSSize(width: 640, height: 420)) else { return nil }
         let controller = NSViewController()
         controller.view = view
-        // Assigning it to the window resizes the view, so note the editor's own size first.
-        controller.preferredContentSize = view.frame.size
         return controller
     }
 
@@ -331,12 +442,20 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     private func installSizeObservers(for vc: NSViewController, window targetWindow: NSWindow) {
         clearSizeObservers()
 
+        // Followed in the same run loop pass as the plugin's own change.
         preferredSizeObservation = vc.observe(\.preferredContentSize, options: [.new]) { [weak self, weak targetWindow, weak vc] _, change in
             guard let newSize = change.newValue else { return }
-            let dragging = Self.isDragging()
-            Task { @MainActor [weak self, weak targetWindow, weak vc] in
+            // A remote editor may report from any thread.
+            guard Thread.isMainThread else {
+                Task { @MainActor [weak self, weak targetWindow, weak vc] in
+                    guard let self, let targetWindow, let vc else { return }
+                    self.handlePluginInitiatedResize(newSize, in: targetWindow, vc: vc)
+                }
+                return
+            }
+            MainActor.assumeIsolated {
                 guard let self, let targetWindow, let vc else { return }
-                self.handlePluginInitiatedResize(newSize, in: targetWindow, vc: vc, dragging: dragging)
+                self.handlePluginInitiatedResize(newSize, in: targetWindow, vc: vc)
             }
         }
 
@@ -347,14 +466,12 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             let token = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
                 object: observedView,
-                queue: .main
+                queue: nil
             ) { [weak self, weak targetWindow, weak vc, weak observedView] _ in
-                // Read now: our own resizing is not the plugin's, and the button may be up later.
-                guard MainActor.assumeIsolated({ self?.isSyncingSize == false }) else { return }
-                let dragging = MainActor.assumeIsolated { Self.isDragging() }
-                Task { @MainActor [weak self, weak targetWindow, weak vc, weak observedView] in
+                MainActor.assumeIsolated {
                     guard let self, let targetWindow, let vc, let observedView else { return }
-                    self.handlePluginInitiatedResize(observedView.frame.size, in: targetWindow, vc: vc, dragging: dragging)
+                    self.handlePluginInitiatedResize(observedView.frame.size, in: targetWindow, vc: vc,
+                                                     byItsViews: true)
                 }
             }
             frameObservers.append(token)
@@ -366,21 +483,18 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     }
 
     private func handlePluginInitiatedResize(_ requestedSize: NSSize, in targetWindow: NSWindow, vc: NSViewController,
-                                             dragging: Bool) {
+                                             byItsViews: Bool = false) {
+        // Compared with the plugin's last size, not the window's, which the user may be changing.
         guard !isSyncingSize,
-              targetWindow.contentViewController === vc,
+              cachedViewController === vc,
               requestedSize.width >= 100,
-              requestedSize.height >= 100 else {
+              requestedSize.height >= 100,
+              cachedContentSize.map({ Self.differ($0, requestedSize) }) != false else {
             return
         }
 
-        let currentSize = targetWindow.contentLayoutRect.size
-        guard abs(requestedSize.width - currentSize.width) > 1.0 ||
-              abs(requestedSize.height - currentSize.height) > 1.0 else {
-            return
-        }
-
-        setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: requestedSize, dragging: dragging)
+        setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: requestedSize, dragging: Self.isDragging(),
+                                           autoresizing: !byItsViews)
     }
 
     /// While the plugin's corner is dragged the window stops at the screen edges with its top left
@@ -400,7 +514,8 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         return frame
     }
 
-    private func setWindowContentSizeKeepingTopLeft(_ targetWindow: NSWindow, contentSize: NSSize, dragging: Bool = false) {
+    private func setWindowContentSizeKeepingTopLeft(_ targetWindow: NSWindow, contentSize: NSSize, dragging: Bool = false,
+                                                    autoresizing: Bool = true) {
         isSyncingSize = true
         defer { isSyncingSize = false }
 
@@ -415,12 +530,19 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         let shown = targetWindow.contentRect(forFrameRect: newFrame).size
 
         cachedContentSize = contentSize
-        targetWindow.contentMinSize = shown
-        targetWindow.contentMaxSize = shown
+        if themedDark == nil {
+            targetWindow.contentMinSize = shown
+            targetWindow.contentMaxSize = shown
+        }
         targetWindow.setFrame(newFrame, display: true, animate: false)
         // The plugin keeps its size and hangs from the top, so a stopped window cuts off the bottom.
-        cachedViewController?.view.frame = NSRect(x: 0, y: shown.height - contentSize.height,
-                                                  width: contentSize.width, height: contentSize.height)
+        if let view = cachedViewController?.view {
+            // A plugin that is resizing its own views places the inner ones itself.
+            let resizesSubviews = view.autoresizesSubviews
+            view.autoresizesSubviews = resizesSubviews && autoresizing
+            view.frame = NSRect(origin: .zero, size: contentSize)
+            view.autoresizesSubviews = resizesSubviews
+        }
     }
 
     private func attachViewController(for audioUnit: AUAudioUnit, to targetWindow: NSWindow, focus: Bool = false) {
@@ -430,23 +552,29 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
         viewRequestTask = Task { @MainActor [weak self, weak targetWindow] in
             let node = self?.themedNode(audioUnit)
             var dark: Bool?
+            /// Set only for a themed editor built again: it is to have the window's size.
+            var asked: NSSize?
             var customVC: NSViewController?
             if let node {
                 for _ in 0..<50 where self?.retiringView != nil { try? await Task.sleep(for: .milliseconds(20)) }
                 guard let self, !Task.isCancelled, self.cachedUnitID == expectedID else { return }
                 dark = self.isSystemDark
+                if self.cachedContentSize != nil { asked = self.container.bounds.size }
                 let stale = self.retiringView
                 if let stale, objc_getAssociatedObject(stale, &Self.nodeKey) as? AVAudioUnit === node {
-                    // Still held somewhere: show it again, in its old colours.
+                    // Still held somewhere: show it again, in its old colours and size.
                     customVC = NSViewController()
                     customVC?.view = stale
                 } else {
                     // Not while another editor is still alive and may write the file.
-                    if stale == nil { self.theme.apply(dark: self.isSystemDark) }
-                    customVC = Self.cocoaViewController(for: node.audioUnit)
+                    if stale == nil { self.theme.apply(dark: self.isSystemDark, size: asked) }
+                    customVC = self.makeThemedEditor(node)
                 }
             }
-            if customVC == nil { customVC = await audioUnit.requestViewController() }
+            if customVC == nil {
+                dark = nil
+                customVC = await self?.requestEditor(audioUnit)
+            }
             guard let self, let targetWindow, !Task.isCancelled, self.cachedUnitID == expectedID else {
                 return
             }
@@ -465,32 +593,19 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             if let node { objc_setAssociatedObject(resolvedVC.view, &Self.nodeKey, node, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
             self.cachedViewController = resolvedVC
             self.themedDark = dark
-            let frame = targetWindow.frame
-            self.isSyncingSize = true
-            targetWindow.contentViewController = resolvedVC
+            self.askedSize = asked
+            self.apply(windowSized: dark != nil, to: targetWindow)
+            self.container.host(resolvedVC.view)
 
-            var targetSize = resolvedVC.preferredContentSize
-            // Set only for a themed editor built again: the new view has the window's size, not the plugin's.
-            let kept = self.cachedContentSize
-            if let kept {
-                targetSize = kept
-            } else if targetSize.width < 100 || targetSize.height < 100 {
-                let fitting = resolvedVC.view.fittingSize
-                if fitting.width >= 100 && fitting.height >= 100 {
-                    targetSize = fitting
-                } else if resolvedVC.view.frame.width >= 100 && resolvedVC.view.frame.height >= 100 {
-                    targetSize = resolvedVC.view.frame.size
-                } else {
-                    targetSize = NSSize(width: 640, height: 420)
-                }
-            }
-            if kept != nil {
-                // Keep the window, also one stopped at a screen edge.
-                targetWindow.setFrame(frame, display: false)
-                self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: targetSize, dragging: true)
+            let size = dark == nil ? Self.openingSize(of: resolvedVC) : resolvedVC.view.frame.size
+            // A rebuilt editor of the right size leaves the window alone, also one that is tiled.
+            if asked == nil || dark == nil || Self.differ(size, self.container.bounds.size) {
+                self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: size)
             } else {
-                self.setWindowContentSizeKeepingTopLeft(targetWindow, contentSize: targetSize)
+                self.cachedContentSize = size
             }
+            // For a themed editor the call below decides, as the window may have changed again meanwhile.
+            if dark == nil { self.container.picture = nil }
             if focus { targetWindow.makeFirstResponder(resolvedVC.view) }
             // The plugin's real size is only known now.
             if self.isAtDefaultPosition {
@@ -499,7 +614,12 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             }
             self.installSizeObservers(for: resolvedVC, window: targetWindow)
             self.viewRequestTask = nil
-            self.appearanceChanged()
+            self.rebuildIfNeeded()
         }
+    }
+
+    private static func openingSize(of controller: NSViewController) -> NSSize {
+        [controller.preferredContentSize, controller.view.fittingSize, controller.view.frame.size]
+            .first { $0.width >= 100 && $0.height >= 100 } ?? NSSize(width: 640, height: 420)
     }
 }
