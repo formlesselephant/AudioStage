@@ -37,7 +37,8 @@ button,select{font:inherit;color:inherit}
 .panel hr+.row{margin-top:0}
 .row.in>span:first-child{padding-left:12px;color:var(--dim)}
 .row .val{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
-.row .now{padding:0 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gain{display:flex;justify-content:flex-end;align-items:center}.gain .val{width:56px}
+.reset{width:20px;height:20px;padding:0;border:0;border-radius:5px;background:none;color:var(--dim);cursor:pointer}.reset svg{display:block;margin:auto}.reset:hover{background:var(--line)}.reset[hidden]{display:none}
 .check{display:flex;align-items:center;gap:6px;white-space:nowrap;grid-column:2/4}.check input{margin:0;width:14px;height:14px;accent-color:var(--accent)}
 .seg{display:flex;height:24px;background:var(--line);border-radius:6px;padding:2px}
 .seg button{flex:1;border:0;background:none;border-radius:4px;padding:0;line-height:20px;cursor:pointer}.seg .on{background:var(--segon)}
@@ -73,12 +74,12 @@ td:first-child{min-width:118px}
   </div>
 </div>
 <h3 style="margin-top:22px">尺寸与对齐规则</h3>
-<p>三列固定：名称、内容、操作。所有下拉框同宽，Save、Edit、展开、Match 都在最右一列，同宽同高，出现或消失时其他东西不动。按钮只有一种样子，蓝底只留给出问题时那一个按钮。Stage 展开后各项沿用同一列，名称缩进一级，房间名不重复显示。底部三个按钮等宽。面板比现在宽 20 点，放得下较长的房间名。</p>
+<p>三列固定：名称、内容、操作。所有下拉框同宽，Save、Edit、展开、Match 都在最右一列，同宽同高，出现或消失时其他东西不动。按钮只有一种样子，蓝底只留给出问题时那一个按钮。Stage 与上面三行一样是下拉框，不展开就能换房间；右边的按钮展开尾长和布局，各项沿用同一列，名称缩进一级。Gain 不为 0 时，数字左边出现 Reset 图标，点一下回到 0 dB；为 0 时不显示，数字位置不动。底部三个按钮等宽。面板比现在宽 20 点，放得下较长的房间名。</p>
 
 <h2>二、比现在改了什么</h2>
 <div class="scroll"><table>
 <tr><th>操作</th><th>现在</th><th>改成</th></tr>
-<tr><td>改房间、尾长、布局</td><td>都在 Stage 的多层菜单里，选一项就关，下一项要重新展开</td><td>Stage 在面板内展开，几项并排，连续改不收起</td></tr>
+<tr><td>改房间、尾长、布局</td><td>都在 Stage 的多层菜单里，选一项就关，下一项要重新展开</td><td>Stage 直接选房间，尾长和布局在面板内展开，连续改不收起</td></tr>
 <tr><td>Atmos 时的两套房间</td><td>Stereo 和 Atmos 上下排在同一个长菜单里</td><td>一个切换，默认停在正在听的那套</td></tr>
 <tr><td>保存预设</td><td>显示 Edited，保存要进 Headphones 菜单里找</td><td>有改动时旁边直接出现 Save，没有就不显示</td></tr>
 <tr><td>出错</td><td>多数只有 Reconnect，有时与提示文字不一致</td><td>一句原因，加一个对症的按钮</td></tr>
@@ -93,7 +94,7 @@ td:first-child{min-width:118px}
 <tr><td>插件崩溃</td><td>静音，重新载入一次</td><td class="en">ZL Equalizer 2 stopped · Muted</td><td class="en">Reload Plugin</td></tr>
 <tr><td>插件没安装</td><td>不换成别的插件</td><td class="en">ZL Equalizer 2 is not installed · Muted</td><td class="en">Use No Plugin</td></tr>
 <tr><td>插件设置损坏或读不出</td><td>重读一次，保留原文件</td><td class="en">Plugin settings could not be read · Muted</td><td class="en">Use No Plugin</td></tr>
-<tr><td>房间载入失败</td><td>重试一次，能用旧房间就继续用</td><td class="en">Room did not load</td><td class="en">Choose Room，直接展开 Stage</td></tr>
+<tr><td>房间载入失败</td><td>重试一次，能用旧房间就继续用</td><td class="en">Room did not load</td><td class="en">Choose Room，直接打开房间列表</td></tr>
 <tr><td>设置没存上</td><td>重存一次</td><td class="en">Settings were not saved</td><td class="en">Try Again</td></tr>
 <tr><td>DAC 不支持 Atmos 采样率</td><td>依次试 96、48 kHz</td><td class="en">This DAC cannot run at 96 or 48 kHz</td><td class="en">Use Stereo</td></tr>
 <tr><td>没有录音权限</td><td>无</td><td class="en">Audio capture is not allowed</td><td class="en">Open Privacy Settings</td></tr>
@@ -114,7 +115,7 @@ td:first-child{min-width:118px}
 
 <h2>五、已定的三件事</h2>
 <ul>
-<li>Stage 在面板内展开，记住上次是否展开。</li>
+<li>Stage 直接选房间，其余选项在面板内展开，记住上次是否展开。</li>
 <li>有改动时，Save 出现在 Headphones 右边。</li>
 <li>导入房间与 Auto Level 移到设置。</li>
 </ul>
@@ -122,15 +123,15 @@ td:first-child{min-width:118px}
 <script>
 const rooms=['Built-in','Reference - Dry','Studio - BBC','Studio - Calypso','Studio - WDR','Studio - Salford','Cinema - ASH Focus','Cinema - ASH Hall','Cinema - ASH Wide','Hall - WDR'];
 const S={
- stereo:{g:'normal',n:'听 Stereo',dot:'green',st:'Stereo · 96 kHz',t:'平时',b:'与现在的四行布局一致。点 Stage 会在下面展开，改完一项不会收起。'},
- atmos:{g:'normal',n:'听 Atmos',atmos:1,dot:'teal',st:'Atmos 7.1.4 · 96 kHz',open:1,t:'Atmos',b:'Stage 展开后默认停在正在听的 Atmos 房间，也能切到 Stereo 那套先调好。Atmos Gain 只在这时出现。'},
+ stereo:{g:'normal',n:'听 Stereo',dot:'green',st:'Stereo · 96 kHz',t:'平时',b:'与现在的四行布局一致。Stage 直接选房间，右边的按钮展开尾长和布局，改完一项不会收起。'},
+ atmos:{g:'normal',n:'听 Atmos',atmos:1,dot:'teal',st:'Atmos 7.1.4 · 96 kHz',open:1,t:'Atmos',b:'Stage 显示正在听的 Atmos 房间。展开后可用 Mode 切到 Stereo 那套先调好，上面的房间会跟着换；收起后回到正在听的那套。Atmos Gain 只在这时出现。'},
  edited:{g:'normal',n:'改过没保存',dot:'green',st:'Stereo · 96 kHz',edited:1,open:1,t:'有未保存的改动',b:'Save 直接出现在耳机名旁边，点一下就存。另存、改名仍在下拉里。切到别的预设时照旧会问。'},
  sw:{g:'normal',n:'正在切换',dot:'gray',st:'Switching…',head:'IEM',t:'切换中',b:'只有超过约半秒才显示。此时耳机一栏写的是目标，状态行说明还没生效，成功后才变绿。'},
  by:{g:'normal',n:'Bypass',dot:'orange',st:'Bypassed · 96 kHz',off:1,t:'Bypass',b:'右上角开关关掉就是听原声，设置都还在。'},
  off:{g:'normal',n:'新 DAC 没启用',dot:'gray',st:'AudioStage is off for this device',off:1,lock:1,dis:1,btn:'Enable on This Device',t:'新 DAC',b:'保持系统原声，点一下启用。不猜你用哪副耳机，也不要求先建预设。'},
  crash:{g:'trouble',n:'插件崩溃',dot:'red',st:'ZL Equalizer 2 stopped · Muted',btn:'Reload Plugin',t:'插件崩溃',b:'已自动重新载入一次仍失败。静音是因为没有 EQ 时耳机可能突然变响；想先听声音，关掉右上角开关即可。'},
  miss:{g:'trouble',n:'插件没安装',dot:'red',st:'ZL Equalizer 2 is not installed · Muted',btn:'Use No Plugin',t:'插件没安装',b:'不会自动换成别的插件。装回来后会自动恢复原来的设置。'},
- room:{g:'trouble',n:'房间没载入',dot:'red',st:'Room did not load',btn:'Choose Room',go:'open',t:'房间没载入',b:'点按钮直接展开 Stage。现在是文字叫你去 Stage，按钮却是 Reconnect。'},
+ room:{g:'trouble',n:'房间没载入',dot:'red',st:'Room did not load',btn:'Choose Room',go:'open',t:'房间没载入',b:'点按钮直接打开 Stage 的房间列表。现在是文字叫你去 Stage，按钮却是 Reconnect。'},
  save:{g:'trouble',n:'设置没存上',dot:'red',st:'Settings were not saved',btn:'Try Again',t:'设置没存上',b:'声音不受影响，只重试保存，不重连。'},
  rate:{g:'trouble',n:'采样率不支持',atmos:1,dot:'red',st:'This DAC cannot run at 96 or 48 kHz',btn:'Use Stereo',t:'采样率不支持',b:'给出真正可行的下一步，不让你反复重连。'},
  perm:{g:'trouble',n:'没有权限',dot:'red',st:'Audio capture is not allowed',btn:'Open Privacy Settings',lock:1,off:1,t:'没有权限',b:'与现在相同。'},
@@ -143,14 +144,16 @@ const $=i=>document.getElementById(i),db=v=>(v>0?'+':'')+(+v).toFixed(1)+' dB';
 const pop=(id,label,a,v,d)=>`<select class="pop" data-v="${id}" aria-label="${label}"${d?' disabled':''}>${a.map(x=>`<option${x===v?' selected':''}>${x}</option>`).join('')}</select>`;
 const row=(name,mid,end='',cls='')=>`<div class="row ${cls}"><span>${name}</span>${mid}${end}</div>`;
 const chev=o=>`<svg width="12" height="8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${o?'M2 6l4-4 4 4':'M2 2l4 4 4-4'}"/></svg>`;
+const undo='<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.4A5 5 0 1 1 1.5 7M2 1.6v2.9h2.9"/></svg>';
 function pick(x){k=x;const s=S[x];open=!!s.open;side=s.atmos?'Atmos':'Stereo';off=!!s.off;edited=!!s.edited;val=fresh();
  if(s.atmos)val.src='Atmos 7.1.4';if(s.head)val.hp=s.head;if(s.edited)val.cf=true;if(s.dis){val.hp='No Preset';val.plug='None'}draw()}
 function draw(){
- const s=S[k],d=!!s.dis,by=off&&!s.lock&&k!=='by',dot=by?'orange':s.dot,st=by?'Bypassed · 96 kHz':s.st,v=val[side],live=val[s.atmos?'Atmos':'Stereo'];
+ const s=S[k],d=!!s.dis,by=off&&!s.lock&&k!=='by',dot=by?'orange':s.dot,st=by?'Bypassed · 96 kHz':s.st,v=val[side];
  const o=open&&!d,sur=val.layout.startsWith('Surround');
- const mid=o?(s.atmos?`<div class="seg">${['Stereo','Atmos'].map(x=>`<button data-side="${x}" class="${x===side?'on':''}">${x}</button>`).join('')}</div>`:'<span></span>'):`<span class="now">${d?'Off':live.room}</span>`;
+ const seg=`<div class="seg">${['Stereo','Atmos'].map(x=>`<button data-side="${x}" class="${x===side?'on':''}">${x}</button>`).join('')}</div>`;
+ const gain=(id,name,end='')=>row(name,`<span class="gain"><button class="reset" data-reset="${id}" id="r${id}" title="Reset to 0 dB" aria-label="Reset ${name} to 0 dB"${d?' disabled':''}${val[id]?'':' hidden'}>${undo}</button><span class="val" id="v${id}">${db(val[id])}</span></span>`,end);
  const check=(id,name)=>row('',`<label class="check"><input type="checkbox" data-v="${id}"${val[id]?' checked':''}>${name}</label>`);
- const sub=!o?'':row('Room',pop('room','Room',rooms,v.room),'','in')+row('Tail',pop('tail','Tail',['Min','Short','Medium','Long','Full'],v.tail),'','in')
+ const sub=!o?'':(s.atmos?row('Mode',seg,'','in'):'')+row('Tail',pop('tail','Tail',['Min','Short','Medium','Long','Full'],v.tail),'','in')
   +(side==='Atmos'?'':row('Layout',pop('layout','Layout',['Off','Nearfield','Surround 4.0','Surround 6.0'],val.layout),'','in')+check('cf','Center Focus')+(sur?check('we','Wide Envelopment'):''));
  const noEdit=d||k==='crash'||k==='miss'||val.plug==='None';
  $('panel').innerHTML=`<div class="head"><span>${s.title||'Desk DAC'}</span><button class="sw${off?'':' on'}" data-a="sw" aria-label="AudioStage processing"${s.lock?' disabled':''}></button></div>
@@ -159,19 +162,20 @@ function draw(){
  +row('Source',pop('src','Source',['All System Audio','Selected Apps','Atmos 7.1.4'],val.src,s.lock&&k!=='off'))
  +row('Headphones',pop('hp','Headphones',d?['No Preset']:['Open','IEM','No Preset'],val.hp,d),edited&&!d?'<button class="btn" data-a="save">Save</button>':'')
  +row('Plugin',pop('plug','Plugin',['None','ZL Equalizer 2'],val.plug,d),noEdit?'':'<button class="btn">Edit</button>')
- +row('Stage',mid,`<button class="btn" data-a="stage" aria-label="Stage options" aria-expanded="${o}"${d?' disabled':''}>${chev(o)}</button>`)+sub+'<hr>'
- +row('Output Gain',`<span class="val" id="vout">${db(val.out)}</span>`,`<button class="btn"${d?' disabled':''}>Match</button>`)
+ +row('Stage',pop('room','Stage room',d?['Off']:rooms,d?'Off':v.room,d),`<button class="btn" data-a="stage" aria-label="Stage options" aria-expanded="${o}"${d?' disabled':''}>${chev(o)}</button>`)+sub+'<hr>'
+ +gain('out','Output Gain',`<button class="btn"${d?' disabled':''}>Match</button>`)
  +`<input type="range" min="-12" max="12" step=".5" value="${val.out}" data-v="out" aria-label="Output Gain"${d?' disabled':''}>`
- +(s.atmos?row('Atmos Gain',`<span class="val" id="vatm">${db(val.atm)}</span>`)+`<input type="range" min="-6" max="10" step=".5" value="${val.atm}" data-v="atm" aria-label="Atmos Gain">`:'')
+ +(s.atmos?gain('atm','Atmos Gain')+`<input type="range" min="-6" max="10" step=".5" value="${val.atm}" data-v="atm" aria-label="Atmos Gain">`:'')
  +'<hr><div class="foot"><button class="btn">Monitor</button><button class="btn">Settings</button><button class="btn">Quit</button></div>';
  for(const g of['normal','trouble'])$(g).innerHTML=Object.entries(S).filter(([,v])=>v.g===g).map(([i,v])=>`<button data-k="${i}" class="${i===k?'on':''}">${v.n}</button>`).join('');
  $('nt').textContent=s.t;$('nb').textContent=s.b;
 }
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;
  if(b.dataset.k)pick(b.dataset.k);else if(b.dataset.side){side=b.dataset.side;draw()}
- else if(a==='stage'){open=!open;draw()}else if(a==='save'){edited=false;draw()}else if(a==='sw'){off=!off;if(k==='by'&&!off)return pick('stereo');draw()}
- else if(a==='fix'){if(S[k].go){open=true;draw()}else pick('stereo')}});
-document.addEventListener('input',e=>{const i=e.target.dataset.v;if(i==='out'||i==='atm'){val[i]=+e.target.value;$('v'+i).textContent=db(val[i])}});
+ else if(b.dataset.reset){val[b.dataset.reset]=0;draw()}
+ else if(a==='stage'){open=!open;if(!open)side=S[k].atmos?'Atmos':'Stereo';draw()}else if(a==='save'){edited=false;draw()}else if(a==='sw'){off=!off;if(k==='by'&&!off)return pick('stereo');draw()}
+ else if(a==='fix'){if(S[k].go)document.querySelector('[data-v=room]').showPicker?.();else pick('stereo')}});
+document.addEventListener('input',e=>{const i=e.target.dataset.v;if(i==='out'||i==='atm'){val[i]=+e.target.value;$('v'+i).textContent=db(val[i]);$('r'+i).hidden=!val[i]}});
 document.addEventListener('change',e=>{const t=e.target,i=t.dataset.v;if(!i||t.type==='range')return;
  if(i==='src'){pick(t.value==='Atmos 7.1.4'?'atmos':'stereo');val.src=t.value;return draw()}
  if(i==='room'||i==='tail')val[side][i]=t.value;else val[i]=t.type==='checkbox'?t.checked:t.value;
