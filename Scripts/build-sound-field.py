@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Builds a synthetic Atmos sound field (22ch 7.1.4 BRIR, two variants). It is not a room.
 
-Each speaker is the plain KU100 direct sound (bass level-matched only) plus an "environment": ten
+Each speaker is the KU100 direct sound as measured, without any tonal correction (only the left and
+right halves of the head are averaged), plus an "environment": ten
 early events from a balanced set of directions and a diffuse field, both fitted so that every ear
 of every speaker receives the same environment energy per octave. The two variants differ only in
-environment level and decay (and in the bass level that balances it); directions, seeds and event
-times are shared.
+environment level and decay; directions, seeds and event times are shared.
 
 Fixed seeds, so repeated runs give identical bytes. --verify rebuilds in memory, compares with the
 files on disk and prints the checks; it writes nothing. Head model, noise, filters, level rule and
@@ -39,8 +39,8 @@ SR, FRAMES, DIRECT, N_FFT = vr.SR, vr.FRAMES, vr.DIRECT, vr.N_FFT
 HEIGHT_ELEVATION = 35.3                                   # Height speakers (virtual rooms use 45).
 LEVEL_HZ = [250, 500, 1000, 2000, 4000, 8000]
 VARIANTS = {   # Environment energy per ear re. the mean direct energy per ear (dB), T60 at 1 kHz.
-    "Trial - Field Light": dict(level_db=[-10, -9, -9, -10, -12, -14], t60=.25),
-    "Trial - Field Full": dict(level_db=[-7, -6, -6.5, -8, -10, -12], t60=.35),
+    "Trial - Field Light raw": dict(level_db=[-10, -9, -9, -10, -12, -14], t60=.25),
+    "Trial - Field Full raw": dict(level_db=[-7, -6, -6.5, -8, -10, -12], t60=.35),
 }
 SLOPE_ABOVE_8K = -2.0                                     # dB per octave.
 T60_HZ, T60_SCALE = [250, 1000, 8000], [1.15, 1.0, .75]
@@ -59,8 +59,6 @@ EVENT_BURST_S = (.001, .003)
 EVENT_DECAY_DB_PER_S = 130.0
 DIFFUSE_FADE_S = (.020, .035)
 NOISE_SEED, EVENT_SEED = 5200, 5300                       # Plus the speaker index.
-BASS_FLAT_HZ, BASS_END_HZ, BASS_MAX_DB = 200.0, 350.0, 12.0
-COMMON_EQ = ([1000, 2000, 4000, 8000], [0.0, .8, 1.6, 1.6])
 
 OCTAVES = [125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 ENV_ONSET = DIRECT + int(EVENT_START_S * SR) - 96         # Before this the output is direct only.
@@ -73,9 +71,9 @@ https://zenodo.org/records/12092466), subject D1, Neumann KU100 HRIRs,
 licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0).
 
-The data has been modified: left/right symmetrization of the head responses, bass level
-matching per speaker, addition of a synthetic sound field (early events and diffuse noise;
-not a measured or simulated room), a common treble shelf and level normalization.
+The data has been modified: left/right symmetrization of the head responses, addition of a
+synthetic sound field (early events and diffuse noise; not a measured or simulated room) and
+level normalization.
 """
 
 
@@ -117,28 +115,15 @@ def sphere_power(head):
     return total / area.sum()
 
 
-def direct_sound(head, level_db):
-    """Bass is matched to the midrange INCLUDING the environment, which itself has no bass; matching
-    it to the direct sound alone would leave the steady-state bass 1 to 1.5 dB short."""
+def direct_sound(head):
+    """The measured responses, placed so that the front pair peaks at sample DIRECT."""
     peak = int(np.argmax(abs(head.pair(vr.direction(30.0, 0.0))[:, 0])))
-    mid = np.interp(LOGF, np.log2(LEVEL_HZ), 1 + 10 ** (np.array(level_db) / 10))
-    ref = np.mean([((abs(np.fft.rfft(head.pair(vr.direction(float(az), float(el))), N_FFT, axis=0)) ** 2)
-                    .sum(1) * mid)[(F >= 500) & (F <= 2000)].mean() for _, az, el in speakers()])
-    # 1 below BASS_FLAT_HZ, raised cosine in log f to 0 at BASS_END_HZ, and fading out below 20 Hz.
-    upper = np.clip((LOGF - np.log2(BASS_FLAT_HZ)) / np.log2(BASS_END_HZ / BASS_FLAT_HZ), 0, 1)
-    weight = np.cos(np.pi / 2 * upper) ** 2 * np.clip(LOGF - np.log2(10.0), 0, 1)
-    out, boosts = np.zeros((len(vr.SPEAKERS), FRAMES, 2)), []
+    out = np.zeros((len(vr.SPEAKERS), FRAMES, 2))
     for i, (_, az, el) in enumerate(speakers()):
-        h = head.pair(vr.direction(float(az), float(el)))
-        placed = np.zeros((FRAMES, 2))
+        part = head.pair(vr.direction(float(az), float(el)))[max(0, peak - DIRECT):]
         at = max(0, DIRECT - peak)
-        part = h[max(0, peak - DIRECT):]
-        placed[at:at + len(part)] = part
-        power = (abs(np.fft.rfft(h, N_FFT, axis=0)) ** 2).sum(1)
-        gain = np.minimum(db(ref / np.maximum(power, 1e-30)), BASS_MAX_DB) * weight
-        boosts.append(float(gain.max()))
-        out[i] = filt(placed, vr.min_phase(10 ** (gain / 20), N_FFT))
-    return out, boosts
+        out[i, at:at + len(part)] = part
+    return out
 
 
 # --- Environment -------------------------------------------------------------------------------
@@ -247,33 +232,21 @@ def environment(head, coherence, direct, variant):
 
 # --- Build -------------------------------------------------------------------------------------
 
-def common_response():
-    grid = np.arange(np.log2(20), np.log2(24000), 1 / 48)
-    curve = np.interp(grid, np.log2(COMMON_EQ[0]), COMMON_EQ[1])
-    width = 16                                             # Rounds the corners over 1/3 octave.
-    window = np.hanning(width + 1) / np.hanning(width + 1).sum()
-    curve = np.convolve(np.pad(curve, width // 2, "edge"), window, "valid")
-    return vr.min_phase(10 ** (np.interp(LOGF, grid, curve) / 20), N_FFT)
-
-
 def render():
     head = vr.Head()
     coherence = head.diffuse_coherence()
     d0 = sphere_power(head)
-    common = common_response()
-    results, boosts = {}, None
+    direct = direct_sound(head)
+    results = {}
     for name, variant in VARIANTS.items():
-        direct, boosts = direct_sound(head, variant["level_db"])
-        shared = np.array([filt(x, common) for x in direct])
         env, loudest, shares = environment(head, coherence, direct, variant)
-        env = np.array([filt(x, common) for x in env])
         env[:, :ENV_ONSET] = 0
-        mixed = np.concatenate(list(shared + env), axis=1)
+        mixed = np.concatenate(list(direct + env), axis=1)
         mixed = vr.fade_out(mixed)
         gain = vr.front_gain(mixed.astype(np.float32))
-        known = vr.fade_out(np.concatenate(list(shared), axis=1))
+        known = vr.fade_out(np.concatenate(list(direct), axis=1))
         results[name] = dict(y=vr.finish(mixed, gain), direct=known * gain, gain=gain, loudest=loudest, shares=shares)
-    return head, coherence, d0, boosts, results
+    return head, coherence, d0, results
 
 
 def build(out, overwrite):
@@ -284,7 +257,7 @@ def build(out, overwrite):
     if existing and not overwrite:
         raise SystemExit(f"Refusing to overwrite {existing[0]} (use --overwrite)")
     out.mkdir(parents=True, exist_ok=True)
-    results = render()[4]
+    results = render()[3]
     for name, result in results.items():
         path = out / f"{name}.wav"
         path.unlink(missing_ok=True)                       # The WAV writer only creates new files.
@@ -300,13 +273,13 @@ def row(label, values, fmt="{:+6.2f}"):
 
 
 def verify(out):
-    head, coherence, d0, boosts, results = render()
+    head, coherence, d0, results = render()
     print("Measured HRIR used (azimuth/elevation; second = mirror partner)")
-    for (name, az, el), boost in zip(speakers(), boosts):
+    for name, az, el in speakers():
         u = vr.direction(float(az), float(el))
         a = head.dirs[np.argmax(head.unit @ u)]
         b = head.dirs[np.argmax(head.unit @ (u * np.array([-1.0, 1.0, 1.0])))]
-        print(f"  {name:<4} want {az}/{el}: {a[0]:g}/{a[1]:g}, {b[0]:g}/{b[1]:g}; max bass boost {boost:.1f} dB")
+        print(f"  {name:<4} want {az}/{el}: {a[0]:g}/{a[1]:g}, {b[0]:g}/{b[1]:g}")
 
     d0_oct = np.array([d0[octave(fc)].mean() for fc in OCTAVES])
     rel = db(d0_oct / d0_oct[3])
@@ -359,13 +332,6 @@ def verify(out):
             values = db(np.array([m[octave(fc)].mean() for fc in OCTAVES[:7]]) / d0_oct[:7]) + tilt
             row(label + " re D0", values)
             row(label + " re D0, 1 kHz = 0", values - values[3])
-        low = [1000 * 2 ** (k / 3) for k in range(-13, -7)]          # 50-160 Hz
-        ref = d0[(F >= 500) & (F <= 2000)].mean() * res["gain"] ** 2
-        eq = abs(common_response()) ** 2
-        flat = [db(pd[i].sum(1)[octave(fc, 1 / 3)].mean() / (ref * eq[octave(fc, 1 / 3)].mean()))
-                for i in range(n) for fc in low]
-        print(f"  direct, 50-160 Hz per speaker re the D0 500-2000 Hz mean: {min(flat):+.2f} to {max(flat):+.2f} dB")
-
         print("  -- environment coherence              125    250    500     1k     2k     4k     8k")
         target = np.interp(F, coherence[0], coherence[1])
         target = np.where(F < 150, np.maximum(target, .97), target)
