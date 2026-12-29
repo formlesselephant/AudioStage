@@ -6,7 +6,7 @@ A minimalist native macOS menu bar spatial audio engine, MIMO BRIR room convolve
 
 Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) and zero third-party package dependencies.
 
-## Features (`v3.11.0`)
+## Features (`v3.11.1`)
 
 - **Source**: all system audio or selected apps with no virtual driver, or `Atmos 7.1.4` through BlackHole 16ch.
 - **Headphones**: save the plugin, its settings and the room setup as a preset; switch, import and export presets.
@@ -42,7 +42,7 @@ Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_G
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.11.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.11.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Remove the macOS quarantine flag once (ad-hoc signed open-source build):
    ```bash

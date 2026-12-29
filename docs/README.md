@@ -2,11 +2,11 @@
 
 English | [简体中文](#文档总导航)
 
-The guides describe the `v3.11.0` release. Development plans, candidate observations and engineering decisions below are not release announcements. Contributors: start with the [role-specific entry point](../AGENTS.md).
+The guides describe the `v3.11.1` release. Development plans, candidate observations and engineering decisions below are not release announcements. Contributors: start with the [role-specific entry point](../AGENTS.md).
 
 | Reader | Start here |
 |---|---|
-| Listener | [English guide](guides/COMPLETE_USER_GUIDE.md) · [中文指南](guides/COMPLETE_USER_GUIDE_CN.md) — v3.11.0 |
+| Listener | [English guide](guides/COMPLETE_USER_GUIDE.md) · [中文指南](guides/COMPLETE_USER_GUIDE_CN.md) — v3.11.1 |
 | Maintainer | [Design and evidence index](plans/README.md) · [Product decisions](plans/post-v3.8.0/decisions.md) · [Evidence gaps](plans/post-v3.8.0/risks.md) |
 | Project lead | [Control desk](management/CONTROL.md) for dispatch, recovery and holds |
 | Assigned worker | [Role-specific instructions](../AGENTS.md) first. Independent reviewers should not follow the history links below. |
@@ -49,7 +49,7 @@ The guides describe the `v3.11.0` release. Development plans, candidate observat
 
 ## 文档总导航
 
-使用指南描述正式版 v3.11.0；开发计划和候选观察不代表已发布功能。新会话先按 [AGENTS](../AGENTS.md) 选择阅读范围。
+使用指南描述正式版 v3.11.1；开发计划和候选观察不代表已发布功能。新会话先按 [AGENTS](../AGENTS.md) 选择阅读范围。
 
 - **主会话接手**：[控制台与任务索引](management/CONTROL.md) → [路线图最后一条](plans/post-v3.8.0/README.md)核对阶段许可 → [汇合与验收](plans/post-v3.8.0/review.md)。[文档适配与演练](management/DOCUMENTATION_PLAN.md)记录本次改造。
 - **受托执行者**：只按 [AGENTS](../AGENTS.md) 进入本人任务，按需选用[本项目的协作模板](standards/ai-sop/README.md)。独立审查者不从本页继续读历史结论。

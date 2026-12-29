@@ -2,7 +2,7 @@
 
 [English](COMPLETE_USER_GUIDE.md) | 简体中文 | [文档总导航](../README.md)
 
-本文描述 `v3.11.0`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
+本文描述 `v3.11.1`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
 
 ## 1. 工作方式
 
@@ -28,7 +28,7 @@ flowchart LR
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后拖入回车），按提示完成安装。
 
 **GitHub**：
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.11.0-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.11.1-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
 2. 首次打开前在终端执行一次解除隔离命令（ad-hoc 签名，未公证）：
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app

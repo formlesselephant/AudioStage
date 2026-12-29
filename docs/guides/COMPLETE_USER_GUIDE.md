@@ -2,7 +2,7 @@
 
 English | [简体中文](COMPLETE_USER_GUIDE_CN.md) | [Docs Hub](../README.md)
 
-This guide describes `v3.11.0`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
+This guide describes `v3.11.1`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
 
 ## 1. How It Works
 
@@ -23,7 +23,7 @@ The room handles space; headphone correction belongs in the plugin. Changing hea
 
 ### Download
 
-1. Download `AudioStage-v3.11.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
+1. Download `AudioStage-v3.11.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
 2. Remove the macOS quarantine flag once (ad-hoc signed, not notarized):
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
