@@ -39,6 +39,7 @@
 - **虚拟房间调研 · 完成**：[报告](../plans/post-v3.8.0/research/virtual-rooms.md)，主会话已核关键数字。继续自写脚本加 SADIE-II KU100。原型两处要改：反射和尾音不应随直达声镜像；`clean_pre_peak` 误切直达低频，校准时又把混响一起抬高。六个单因素试听文件在 `build/research/virtual-rooms/`，未放音，听感未验证。Ideal A、B 未改动。
 - **不用 BlackHole 的多声道取数 · 调研完成**：[报告](../plans/post-v3.8.0/research/blackhole-free.md)。没查到免装的公开办法：按设备流建立的 Tap 沿用该流格式（`CATapDescription.h` 已核），聚合设备造不出输出声道。唯一现实替代是自带「只收」的 AudioServerPlugIn，仍是虚拟声卡，要管理员安装。建议本版保留 BlackHole；虚拟房间与 9.1.6 不受影响，换接收端时渲染链不变。可选的收尾实验是用 Tap 读两声道 DAC，须另问。
 - **发布前加查**：离线安装包内含 BlackHole 安装器（GPL-3.0），核对许可文本与源码出处，或改为引导用户去官方下载。
+- **v3.11 收尾必做**：写一份给用户 audiostage research 项目的汇报，由用户转发，内容见[规划](../plans/post-v3.8.0/v311-plan.md)。
 - **下一步停点**：虚拟房间听音实验，用户同意后已把 `Trial - Ideal A low`、`split`、`resid` 复制到个人房间，未覆盖任何文件，用户已选定三项改动，以 `resid` 为基线；审核发现其左右低频不一致，正式版必须改；房间大小只留一间，听音点居中，音乐版定为 `Trial - Ideal A center`；影院版定为 `Trial - Ideal B center`；正在整理正式脚本，见规划；耗电等用户另说。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 
