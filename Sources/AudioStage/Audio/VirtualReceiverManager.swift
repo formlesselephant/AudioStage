@@ -120,7 +120,8 @@ protocol ReceiverListenerIO: AnyObject {
         case kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypePCI,
              kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypeThunderbolt,
              kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort,
-             kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return true
+             kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+             kAudioDeviceTransportTypeAirPlay: return true
         default: return false
         }
     }

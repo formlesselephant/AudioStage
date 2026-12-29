@@ -26,10 +26,10 @@
   - 没有逐个房间对照用户听到的方向。临时测试与中间文件已删除。主会话建议不改房间，等用户决定。
 - **R-17 关闭**：用户说明现在听到的是当初修正后的残余，最初的原版偏得更多。九个现有房间不改。
 - **虚拟录音棚试听中**：用户答「做吧，两版都做出来我试听一下」。`Scripts/build-ideal-studio.py` 用本机 SADIE-II KU100 生成 Studio - Ideal A（偏干，T20 约 0.18 秒）和 Ideal B（稍活，约 0.27 秒），22 通道、500 ms，已放进 `BRIRs/Personal/`，候选在 `build/candidates/studio-ideal/`（不入库）。成对音箱逐样本镜像，居中人声两耳相同，15 ms 内的反射比直达声低 16 dB 以上，低频和音色对齐现有房间。依据是 Dolby 公开的角度加 ITU-R BS.1116 的二手资料，**不是 Dolby 认证参数**。对照 Studio - WDR，两版都不更好就停，不继续调参。分发前核 SADIE 许可。
-- **待修 · AirPlay 不能用 Atmos**（用户 2026-12-29 报告，先记录，未改代码）：输出为 Walkman (Cinder)，经 AirPlay，44.1 kHz；面板报「This DAC cannot run at 96, 48 or 44.1 kHz」。读代码判断：`VirtualReceiverManager.hasPhysicalTransport` 的连接类型清单没有 AirPlay，`allowsClockChange` 因此拒绝，还没尝试 44.1 kHz；现场 BlackHole 停在 96 kHz，与此相符。提示文字说错了原因。**用户已定放行**，用途主要是听歌，不看视频。动手前要查 AirPlay 的延迟和时钟稳定性。
-- **虚拟录音棚初听结论**：用户答「我觉得很好（甚至比Apple自己的空间音频渲染都好啊）」，认为方向值得好好研究，但要先再感受。未说明偏好 A 还是 B，未决定是否转正。
-- **待改 · Monitor 小球活动范围**：用户要求再扩大一些，先记录。现在前墙和侧墙最长 0.24、顶面 0.19（`SoundFieldScene.addPins`，房间半宽为 1）。取代此前「细针长短不改」。
-- **下一步停点**：[下一步规划](../plans/post-v3.8.0/v311-plan.md#下一步规划--待用户开口)已写好，用户要求不直接开始。耗电等用户另说。
+- **AirPlay 不能用 Atmos（代码已改，待真机确认）**（用户 2026-12-29 报告，先记录，未改代码）：输出为 Walkman (Cinder)，经 AirPlay，44.1 kHz；面板报「This DAC cannot run at 96, 48 or 44.1 kHz」。读代码判断：`VirtualReceiverManager.hasPhysicalTransport` 的连接类型清单没有 AirPlay，`allowsClockChange` 因此拒绝，还没尝试 44.1 kHz；现场 BlackHole 停在 96 kHz，与此相符。提示文字说错了原因。**用户已定放行**，用途主要是听歌，不看视频。动手前要查 AirPlay 的延迟和时钟稳定性。
+- **虚拟录音棚方向确定为重点研究**：用户比较后认为 A、B 是两种风格，「直接认真听歌的话我会选A，A的低频更紧实，混响没有那么重」，B 是空间感方向，可能更适合看电影。A、B 只是原型，**不直接改**；先调研和实验，再正式制作。成果还要供用户的 HRTF 项目复用。用户另要求评估用 Apple 耳机陀螺仪做头部追踪，不要求一定实现。调研由子任务进行，报告写入 [virtual-rooms](../plans/post-v3.8.0/research/virtual-rooms.md)。
+- **第一批小改已完成，未安装**：AirPlay 加入可用 Atmos 的连接类型；Monitor 小球行程加大到 1.5 倍（墙面 0.36，顶面 0.28），离屏对比过 2 倍，顶面会挤成一团。299 项隔离测试全部通过。只有真机能确认：AirPlay 能否锁在 44.1 kHz、切歌和断连是否稳、音量是否只有一处生效、R-02 会不会再现。
+- **下一步停点**：安装这一批前问用户；9.1.6 小测是重要转折点，工具为 `Scripts/atmos-layout-check.swift`，运行会临时改 BlackHole 布局，须用户同意并配合放歌。耗电等用户另说。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 
 **前一步 · 2026-12-29 · v3.10 反馈收尾**：用户答「重启后没有撕拉声了」「这次修的很成功啊」，并指示「更新交接并结束」。日用版 3.10.0 / 3100.0.8，源码 `e7ea827`，ad-hoc，280 项通过，最低系统 macOS 27；用户 04:43 +08:00 自行重启后运行正常。原主会话已停派停写，无在途子任务。先读下方[交接](#交接--给下一任-as-lead-01)。

@@ -424,7 +424,7 @@ import Testing
 
     @Test func transportGatesOnlyAutomaticAtmosRouting() throws {
         let unsupported: [UInt32?] = [nil, kAudioDeviceTransportTypeUnknown, kAudioDeviceTransportTypeVirtual,
-                                      kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAirPlay]
+                                      kAudioDeviceTransportTypeAggregate]
         for transport in unsupported {
             try IsolatedFixture.withDirectory { root in
                 let rig = Rig(), file = root.appendingPathComponent("lease.json")
@@ -549,6 +549,18 @@ import Testing
             #expect(!manager.validateHandoff(rig.dac))
             #expect(manager.requiresOutputChoice && manager.fallbackCandidate() == rig.dac)
             #expect(rig.changes == [rig.receiver.uid, "DAC"])
+        }
+    }
+
+    @Test func airPlayRunsAtmosAndGetsTheMacBack() throws {
+        try IsolatedFixture.withDirectory { root in
+            let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            rig.transport = kAudioDeviceTransportTypeAirPlay
+            #expect(manager.allowsClockChange(rig.physical, receiver: rig.receiver))
+            try rig.engage(manager)
+            #expect(manager.isEngaged && manager.engagedBluetoothOutput == nil)
+            manager.restoreRealOutputIfEngaged()
+            #expect(manager.recoveryOutcome == .resolved && rig.changes == [rig.receiver.uid, "DAC"])
         }
     }
 

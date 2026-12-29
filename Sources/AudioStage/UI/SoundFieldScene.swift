@@ -308,7 +308,7 @@ final class RoomScene {
             if value < 0.02 { continue }
             let seed = pin.seed
             let back = seed.wall == .ceiling ? crowd * share((seed.base.z + 0.2) / 1.2) : 0
-            let length = (seed.wall == .ceiling ? 0.19 : 0.24) * value * (1 - 0.45 * back)
+            let length = (seed.wall == .ceiling ? 0.28 : 0.36) * value * (1 - 0.45 * back)
             var tip = seed.base
             switch seed.wall {
             case .front: tip.z -= length
