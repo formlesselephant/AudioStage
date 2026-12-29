@@ -34,7 +34,8 @@
   - 第一轮，《Hotel California》/ Eagles，逐声道列出 9.1.6：顶部四声道移到新布局的 11、12、15、16，说明 Music 会按布局摆放；Lw、Rw、Ltm、Rtm 全为零。
   - 第二轮，换了另一首歌（歌名待用户补），改用系统编号 `Atmos_9_1_6` 声明：Lw −41.9 dBFS、Ltm −57.4 dBFS，不是其他声道的固定混合；但 Rw、Rtm、Rls、Rrs、Vhl、Vhr、Rtr 全为零，左右不对称，可能是歌曲内容，也可能是声道摆错。
   - 歌曲与声明方式同时变了，不能归因。下一步同一首歌交叉测：两种声明方式加 7.1.4 对照。
-- **不用 BlackHole 的多声道取数**：用户要求开子任务简单研究，只查资料和读代码，报告为 [blackhole-free](../plans/post-v3.8.0/research/blackhole-free.md)。动手实验另问。
+- **不用 BlackHole 的多声道取数 · 调研完成**：[报告](../plans/post-v3.8.0/research/blackhole-free.md)。没查到免装的公开办法：按设备流建立的 Tap 沿用该流格式（`CATapDescription.h` 已核），聚合设备造不出输出声道。唯一现实替代是自带「只收」的 AudioServerPlugIn，仍是虚拟声卡，要管理员安装。建议本版保留 BlackHole；虚拟房间与 9.1.6 不受影响，换接收端时渲染链不变。可选的收尾实验是用 Tap 读两声道 DAC，须另问。
+- **发布前加查**：离线安装包内含 BlackHole 安装器（GPL-3.0），核对许可文本与源码出处，或改为引导用户去官方下载。
 - **下一步停点**：安装这一批前问用户；9.1.6 小测是重要转折点，工具为 `Scripts/atmos-layout-check.swift`，运行会临时改 BlackHole 布局，须用户同意并配合放歌。耗电等用户另说。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 
