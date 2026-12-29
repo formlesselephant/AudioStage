@@ -4,7 +4,7 @@ Builds and strictly verifies the 3 new candidate BRIRs into ~/Library/Applicatio
 using the Step-2-validated V2_GentleReg acoustic standard:
   1. Exp_Studio_Salford.wav   <- ASH R04_C1 (14ch HeSuVi 7.1,  500 ms, B&K 4100)
   2. Exp_Cinema_ASH_Wide.wav  <- ASH R35_C1 (22ch Atmos 7.1.4, 500 ms, KU100, E30 heights)
-  3. Exp_Hall_WDR.wav         <- ASH R11_C2 (14ch HeSuVi 7.1,  800 ms, KU100, RT60=0.70s)
+  3. Exp_Hall_WDR_C1.wav      <- ASH R11_C1 (14ch HeSuVi 7.1,  800 ms, KU100, RT60=0.39s)
 
 Runs full 8-check objective verification + all-speaker direct-onset polarity audit + tonal & bass ripple audit.
 """
@@ -438,7 +438,7 @@ def main() -> None:
     specs = [
         ("R04", "C1", "14ch", 500.0, 12.0, "Exp_Studio_Salford.wav", "Studio - Salford.wav", 2.5),
         ("R35", "C1", "22ch_E30", 500.0, 12.0, "Exp_Cinema_ASH_Wide.wav", "Cinema - ASH Wide.wav", 1.5),
-        ("R11", "C2", "14ch", 800.0, 20.0, "Exp_Hall_WDR.wav", "Hall - WDR.wav", 1.5),
+        ("R11", "C1", "14ch", 800.0, 20.0, "Exp_Hall_WDR_C1.wav", "Hall - WDR.wav", 1.5),
     ]
 
     print("=== Building & Verifying 3 New Candidate BRIRs (V2_GentleReg) ===")

@@ -108,7 +108,7 @@ flowchart LR
 | **`Cinema - ASH Focus.wav`** | `22ch / 500 ms` | `-190.9 dB` | `+0.00 dB` | `+0.00 dB` | `0 µs` | `-0.24 dB` | `0.01 dB` | ✅ PASS |
 | **`Cinema - ASH Hall.wav`** | `22ch / 500 ms` | `-189.4 dB` | `-0.00 dB` | `-0.00 dB` | `0 µs` | `-1.08 dB` | `0.01 dB` | ✅ PASS |
 | **`Cinema - ASH Wide.wav`** | `22ch / 500 ms` | `-188.7 dB` | `+0.00 dB` | `+0.00 dB` | `0 µs` | `-1.54 dB` | `0.08 dB` | ✅ PASS |
-| **`Hall - WDR.wav`** | `14ch / 800 ms` | `-188.5 dB` | `+0.00 dB` | `+0.00 dB` | `21 µs` | `-0.52 dB` | `0.44 dB` | ✅ PASS |
+| **`Hall - WDR.wav`** | `14ch / 800 ms` | `-189.5 dB` | `+0.00 dB` | `-0.00 dB` | `21 µs` | `-0.31 dB` | `0.09 dB` | ✅ PASS |
 
 > 所有文件均为 `48 kHz / 32-bit IEEE Float WAV`，`NaN/Inf = 0`，`AutoLevel` 残差 `0.00 dB`。
 
@@ -132,3 +132,4 @@ flowchart LR
 - **`v1.0.5-step1` (2026-12-16)**：完成首批 B&K 5128 原生 ZL Equalizer 2 JSON 预设与 `2.0 dB` ISP 防削波余量升级；完成 `APM2 ANC` 与 `APP2 ANC` 实耳对齐验收；新增 `HEADPHONE_EQ_AI_PROMPT_GUIDE.md`。
 - **`v1.1-final` (2026-12-17)**：完成 TMA-2 (`E08`/`E04`) 预设定版、Step 2 跨耳机单盲听测（4/4 全票一致结论）、Step 3 正式 6 套生产 BRIR 全量重构与 8 项客观校验通过（含 ASH 拆分双预设），以及 `AudioStage v3.6.1` 安全初始音量与 `-3.5 dB` AutoLevel 余量上线。
 - **`v1.2-final` (2026-12-17)**：扩充至 9 套正式 BRIR（新增 `Studio - Salford`、`Cinema - ASH Wide`、`Hall - WDR` 800 ms，按空间开阔度递增排序）；`Room Tail` 升级至 `1.0 s` 档位；Engine 菜单升级为 `Built-in` / `BRIR Presets` / `BRIR Personal` 三分区；Signal Monitor 升级为 Stereo 真实虚拟扬声器动态视图并扩展窗口尺寸限制（`348×216` 至 `820×460`）。
+- **2026-12-29**：`Hall - WDR` 的源由 ASH `R11 C2` 换为混响更短的 `R11 C1`，用户同响度试听后决定。制作流程和文件名不变。

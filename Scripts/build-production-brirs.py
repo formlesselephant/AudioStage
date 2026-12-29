@@ -13,7 +13,7 @@ Implements the cross-headphone validated Route B standard (Scheme A1 + T2):
    - Cinema - ASH Focus.wav  (22ch 7.1.4, 500 ms) : ASH R32 C1 KU100 focused/accurate
    - Cinema - ASH Hall.wav   (22ch 7.1.4, 500 ms) : ASH R32 C1 KU100 spacious hall (V2 GentleReg)
    - Cinema - ASH Wide.wav   (22ch 7.1.4, 500 ms) : ASH R35_C1 Studio C 4.0 m KU100 + E30 heights
-   - Hall - WDR.wav          (14ch HeSuVi, 800 ms): ASH R11_C2 WDR Small Broadcast Studio (17.3x11.1x6.2 m, KU100)
+   - Hall - WDR.wav          (14ch HeSuVi, 800 ms): ASH R11_C1 WDR Small Broadcast Studio (17.3x11.1x6.2 m, KU100)
 3. Runs all 8 objective acceptance checks on every written file from disk.
 """
 
@@ -271,7 +271,7 @@ def main() -> None:
         ("Cinema - ASH Focus.wav", BACKUP_DIR / "Atmos - ASH Cinema Room.wav", 0.50, 0.25),
         ("Cinema - ASH Hall.wav", EXP_DIR / "Exp_ASH_Cinema_V2_GentleReg.wav", 0.50, 0.25),
         ("Cinema - ASH Wide.wav", EXP_DIR / "Exp_Cinema_ASH_Wide.wav", 0.50, 0.25),
-        ("Hall - WDR.wav", EXP_DIR / "Exp_Hall_WDR.wav", 0.50, 0.25),
+        ("Hall - WDR.wav", EXP_DIR / "Exp_Hall_WDR_C1.wav", 0.50, 0.25),
     ]
 
     for _, path, _, _ in builds:

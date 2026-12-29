@@ -1,6 +1,6 @@
 # AudioStage v3.11 · 主会话控制台
 
-**当前 · 2026-12-29 · v3.11 第二批试用通过，C1 试听中**：用户答「备份并安装」。3.11.0 / 3110.0.2，代码 `cb0506c`，ad-hoc，298 项隔离测试通过，仅版本号在测试后改动。旧版经 SIGTERM 正常退出，默认输出回到 AirPods，11:50 +08:00 启动 `/Applications/AudioStage.app` PID 71388。偏好、预设和房间未变；一份 AirPods 插件状态只有写入顺序不同，内容相等。未见崩溃，未代放音。启动时 Source 为 All System Audio，AirPods 监听按设计未启动。[现行规划](../plans/post-v3.8.0/v311-plan.md) · [界面稿](../plans/post-v3.8.0/interface-11.html)。测量和 BlackHole 实验未批。
+**当前 · 2026-12-29 · v3.11 第二批试用通过，Hall - WDR 已换为 C1**：用户答「备份并安装」。3.11.0 / 3110.0.2，代码 `cb0506c`，ad-hoc，298 项隔离测试通过，仅版本号在测试后改动。旧版经 SIGTERM 正常退出，默认输出回到 AirPods，11:50 +08:00 启动 `/Applications/AudioStage.app` PID 71388。偏好、预设和房间未变；一份 AirPods 插件状态只有写入顺序不同，内容相等。未见崩溃，未代放音。启动时 Source 为 All System Audio，AirPods 监听按设计未启动。[现行规划](../plans/post-v3.8.0/v311-plan.md) · [界面稿](../plans/post-v3.8.0/interface-11.html)。测量和 BlackHole 实验未批。
 
 - **回退**：`build/backups/pre-311-02/` 有 3110.0.1 应用（`AudioStage.app.bak`，恢复时去掉 `.bak`）、偏好、插件状态、预设和 ZL 的 `ui.xml`；候选 `build/candidates/311-02/`。上一版 `build/backups/pre-311-01/` 有 3100.0.8 应用、偏好、插件状态、预设和 ZL 的 `ui.xml`；候选 `build/candidates/311-01/`。更早备份仍在，不可清理。
 - **3110.0.1 试用通过**：用户答「其他的没有什么问题了，这次的效果非常好啊」。未逐条确认，真实故障仍未验证；验收不等于发布。
@@ -18,8 +18,8 @@
   - README 与中英文用户指南已更新到 v3.11。发布前还要重录演示动图，改离线安装包脚本的提示文字，核对 HEADPHONE_AB_MATCHER_GUIDE 的系统版本。
   - Hall - WDR 候选在 `build/candidates/wdr-311/`（不入库）：C2 与已装版逐字节相同，C1 混响更短，T30 0.337 秒对 0.746 秒。试听只需比 C1 与现装版。
 - **3110.0.2 试用通过**：用户答「都正常」，对应 Gain 拖出面板、保存预设、切走输出再切回、Atmos 下摘戴 AirPods 四项。R-18 关闭。
-- **C1 试听中**：用户同意开始。C1 已复制到用户房间目录 `BRIRs/Personal/Hall - WDR C1.wav`，未覆盖任何文件；与现装 Hall - WDR（C2）对比，Tail 用 Full。不要时，删除该文件须用户同意。
-- **下一步停点**：等用户决定 C1 新增、替换或不要。
+- **Hall - WDR 换为 C1**：用户试听后答「C1替换现在这一版吧，现在这个混响太重了，C1好很多」。正式版按原流程制作，八项检查通过，与试听版只差 0.19 dB 整体增益，SHA-256 `0517baba…bd793`。旧版（C2）和试听用的 Personal 副本移到 `build/backups/pre-wdr-c1/`，两支制作脚本已改用 C1；试听脚本 `build-wdr-candidates.py` 用完移除，见提交 `5bd63b7`。没有预设或设备档案引用这个房间。GitHub 上的房间包仍是旧版，发布时更新。
+- **下一步停点**：第二部分只剩耗电、前方偏移 R-17 和 Monitor 细针长短，等用户说开始。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 
 **前一步 · 2026-12-29 · v3.10 反馈收尾**：用户答「重启后没有撕拉声了」「这次修的很成功啊」，并指示「更新交接并结束」。日用版 3.10.0 / 3100.0.8，源码 `e7ea827`，ad-hoc，280 项通过，最低系统 macOS 27；用户 04:43 +08:00 自行重启后运行正常。原主会话已停派停写，无在途子任务。先读下方[交接](#交接--给下一任-as-lead-01)。
