@@ -2,7 +2,7 @@
 
 [English](COMPLETE_USER_GUIDE.md) | 简体中文 | [文档总导航](../README.md)
 
-本文描述开发中的 `v3.11.0`，需要 macOS 27.0 或更高。目前最新的公开版本是 `v3.8.0`，菜单与本文不同。
+本文描述 `v3.11.0`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
 
 ## 1. 工作方式
 
@@ -23,15 +23,13 @@ flowchart LR
 
 ### 下载
 
-以下下载包是 `v3.8.0`（支持 macOS 15），不是本文描述的版本。
-
-**国内离线完整包**（约 16 MB，含应用、9 个房间、`BlackHole 16ch`、`ZL Equalizer 2` AU、离线文档和安装脚本）：
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.8.0-Offline-arm64.zip`。
+**国内离线完整包**（含应用、11 个房间、`ZL Equalizer 2` AU、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 Atmos 7.1.4 请从[官网](https://existential.audio/blackhole/)下载安装，安装脚本会给出并可打开这个页面）：
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.11.0-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后拖入回车），按提示完成安装。
 
 **GitHub**：
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.8.0-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
-2. 首次打开前在终端执行一次解除开源自签名隔离命令：
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.11.0-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
+2. 首次打开前在终端执行一次解除隔离命令（ad-hoc 签名，未公证）：
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
    ```
@@ -94,7 +92,7 @@ open /Applications/AudioStage.app
 
 ### Stage
 
-直接选房间：**Built-in**、**Rooms** 或 **Personal**。右侧箭头展开更多选项：
+直接选房间：**Built-in**、**Virtual**、**Rooms** 或 **Personal**。右侧箭头展开更多选项：
 
 - **Mode**（仅 Atmos 来源）：`Stereo` 或 `Atmos`，两套房间分别设置。
 - **Tail**：`Min`、`Short`、`Medium`、`Long`、`Full`。
@@ -159,14 +157,18 @@ open /Applications/AudioStage.app
 2. 选 **Source** → **Atmos 7.1.4**。AudioStage 会自动配置 BlackHole，运行时把系统输出切到它；键盘音量键仍控制你的 DAC。不需要麦克风权限。
 3. 在 Apple Music 的 `设置 ▸ 播放 ▸ 杜比全景声` 选 **自动**。选“始终打开”时，Music 可能先混成立体声。
 
+AirPlay 只能用于立体声来源，Atmos 7.1.4 不行。
+
 立体声和多声道曲目自动切换。AudioStage 依次尝试 96、48、44.1 kHz；DAC 都不支持时点 **Use Stereo**。
 
 ## 9. 房间
 
-从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 BRIR 房间包，打开 `Settings` → `Open Rooms Folder`（`~/Library/Application Support/AudioStage/BRIRs/`），把文件拷进去。
+从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.11.0.zip`，打开 `Settings` → `Open Rooms Folder`（`~/Library/Application Support/AudioStage/BRIRs/`），把文件拷进去，`Virtual` 子目录原样保留。
 
 | 房间 | 特点 |
 | :--- | :--- |
+| `Studio - Ideal · 7.1.4` | 虚拟房间，听音乐：清晰、混响少 |
+| `Cinema - Ideal · 7.1.4` | 虚拟房间，看电影：更开阔 |
 | `Reference - Dry · 7.1.4` | 干声，没有房间尾音 |
 | `Studio - Calypso · 7.1` | 紧凑录音室，日常听立体声 |
 | `Studio - BBC · 7.1.4` | 控制室，适合 Atmos 音乐和人声 |
@@ -176,6 +178,8 @@ open /Applications/AudioStage.app
 | `Cinema - ASH Hall · 7.1.4` | 包围感更强的影厅 |
 | `Cinema - ASH Wide · 7.1.4` | 宽大的影院 |
 | `Hall - WDR · 7.1` | 音乐厅 |
+
+两间 **Virtual** 房间由 SADIE-II KU100 人工头数据（Apache 2.0）计算生成。
 
 **Import Room…** 支持 4、7、14（HeSuVi）或 22（7.1.4）声道的 WAV、AIFF、CAF 脉冲响应，导入后归在 **Personal**。
 
@@ -190,10 +194,13 @@ open /Applications/AudioStage.app
 | 房间没载入 | **Choose Room** |
 | 设置没存上 | **Try Again** |
 | 采样率不支持（Atmos） | **Use Stereo** |
+| Atmos can't play over AirPlay | **Use Stereo** |
 | 没有录音权限 | **Open Privacy Settings** |
 | 其他启动或预设失败 | **Reconnect** |
 
 插件缺失或停止导致静音时，切到 Bypass 可以听原声。
+
+**大版本更新后旧设置不对劲**：直接重置。退出 AudioStage，在终端运行 `defaults delete io.github.formlesselephant.AudioStage`，再重新设置。已存的预设和房间文件会保留。
 
 **DAC 断开**：整机静音，不会改从扬声器播放。接回 DAC 自动恢复，或点 **Play on …** 改用别的输出。
 

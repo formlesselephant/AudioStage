@@ -1,0 +1,32 @@
+AudioStage rooms: sources and licenses
+======================================
+
+The rooms are separate from the AudioStage code (MIT). Each file keeps the license of its source data.
+All files were modified: channel layout, alignment, left/right balance, length and level.
+
+Apache License 2.0 (text in Apache-2.0.txt)
+  Reference - Dry.wav
+  Virtual/Studio - Ideal.wav
+  Virtual/Cinema - Ideal.wav
+    Source: SADIE II Database, University of York, subject D1 (Neumann KU100)
+    https://zenodo.org/records/12092466
+    The two Virtual rooms add computed reflections and reverberation, per-speaker equalization
+    and level normalization.
+
+Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0)
+https://creativecommons.org/licenses/by-sa/4.0/
+  Studio - BBC.wav
+    Source: BBC R&D BRIRs, https://github.com/bbc/bbcrd-brirs
+
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC BY-NC-SA 4.0)
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+NON-COMMERCIAL USE ONLY.
+  Studio - Calypso.wav
+  Studio - WDR.wav
+  Studio - Salford.wav
+  Cinema - ASH Focus.wav
+  Cinema - ASH Hall.wav
+  Cinema - ASH Wide.wav
+  Hall - WDR.wav
+    Source: ASH-Listening-Set by Shanon Pearce, derived from public datasets listed there
+    https://github.com/ShanonPearce/ASH-Listening-Set

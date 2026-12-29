@@ -6,18 +6,15 @@
 
 100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，零第三方依赖。
 
-<p align="center">
-  <img src="docs/assets/audiostage-demo.gif" alt="AudioStage Signal Monitor 实时 7.1.4 声场与 Bypass 对比演示" width="680" />
-</p>
-
-## 功能（`v3.11.0`，开发中）
+## 功能（`v3.11.0`）
 
 - **Source**：捕获全系统或指定应用（无需虚拟驱动），或经 BlackHole 16ch 使用 `Atmos 7.1.4`。
 - **Headphones**：把插件、插件参数和房间设置存成预设，可切换、导入、导出。
-- **Stage**：选房间（内置、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。
+- **Stage**：选房间（内置、两间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。
 - **Plugin**：一个 Audio Unit 插槽，用于耳机 EQ 或其他效果。
 - **增益**：`Output Gain`（带 `Match` 响度匹配）、独立的 `Atmos Gain`、峰值限制器。
 - **Signal Monitor**：实时查看声场、电平和负载。
+- **AirPlay**：立体声来源可用，`Atmos 7.1.4` 不行。
 - **安全**：新输出设备启用前保持原声；DAC 断开时整机静音，不会突然从扬声器放出来。
 
 ## 音频处理链路
@@ -34,25 +31,23 @@ flowchart LR
 ## 运行环境
 
 - **Apple Silicon Mac（`arm64`）**
-- **macOS 27.0 或更高**（公开版 `v3.8.0` 支持 macOS 15.0+）
+- **macOS 27.0 或更高**（macOS 15 至 26 请用旧版 `v3.8.0`）
 - **可选**：[BlackHole 16ch](https://existential.audio/blackhole/)（用于 `Atmos 7.1.4`）、Audio Unit EQ 插件（如 **ZL Equalizer 2**）
 - **从源码构建**：仅需 Xcode Command Line Tools（`xcode-select --install`）
 
 ## 快速开始
-
-目前最新的公开版本是 `v3.8.0`；本文描述仍在开发、尚无下载包的 `v3.11.0`（需从源码构建）。
 
 完整说明见 **[全流程使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)**。
 
 ### 一、安装 AudioStage
 
 #### 方式 1：国内高速离线完整包（免 GitHub / 零联网一键安装，推荐）
-内含已签名的 `AudioStage.app`、9 套正式 BRIR 预设、离线依赖（官方 `BlackHole 16ch` 安装包 + `ZL Equalizer 2` AU 插件）及全量离线文档库（总计仅 `16 MB`）：
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载最新版 `AudioStage-v3.8.0-Offline-arm64.zip`。
+内含已签名的 `AudioStage.app`、11 个房间、`ZL Equalizer 2` AU 插件、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 `Atmos 7.1.4` 请从[官网](https://existential.audio/blackhole/)下载安装（安装脚本会给出并可打开这个页面）。
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载最新版 `AudioStage-v3.11.0-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后将其拖入回车），按提示 30 秒完成全部安装并自动启动。
 
 #### 方式 2：从 GitHub Releases 下载单应用包
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.8.0-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.11.0-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 首次打开前在终端执行一次解除自签名隔离命令：
    ```bash
@@ -81,7 +76,7 @@ open /Applications/AudioStage.app
 
 ### 三、添加房间（可选）
 
-打开 `Settings` → `Open Rooms Folder`，把 BRIR 房间文件放进去；自己的文件用 `Import Room…` 导入。房间包里的 9 个房间见[使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)。
+从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.11.0.zip`。打开 `Settings` → `Open Rooms Folder`，把文件放进去，`Virtual` 子目录原样保留。自己的文件用 `Import Room…` 导入。房间包里的 11 个房间见[使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)。
 
 ### 四、首次使用与日常操作
 
@@ -98,4 +93,4 @@ open /Applications/AudioStage.app
 
 ## 开源协议
 
-基于 [MIT License](LICENSE) 开源。
+应用代码基于 [MIT License](LICENSE) 开源。房间文件各有自己的许可，见房间包内的 `ROOM_LICENSES.txt`（仓库 `Resources/licenses/ROOM_LICENSES.txt`）。其中七间源自 ASH-Listening-Set，仅限非商用。

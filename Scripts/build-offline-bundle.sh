@@ -3,11 +3,10 @@ set -euo pipefail
 
 # Build a self-contained offline macOS (arm64) bundle for AudioStage:
 #   - AudioStage.app (signed arm64 Release)
-#   - 9 production BRIR presets (excluding Personal/)
-#   - Offline third-party dependencies:
-#       * Official BlackHole16ch-*.pkg (preferred, auto-discovered from Homebrew Caskroom)
-#         or fallback BlackHole16ch.driver
+#   - The 11 approved rooms in Scripts/rooms.sha256, with their licenses
+#   - Offline third-party dependency:
 #       * ZL Equalizer 2.component (AU-only, arm64)
+#   BlackHole is not included: its official installer is all rights reserved, so the installer links to the official page.
 #   - Complete offline Docs/ library + THIRD_PARTY_LICENSES.txt
 #   - One-click offline installer (`安装 AudioStage.command`) + `离线安装说明.txt`
 #
@@ -20,14 +19,6 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 APP_SOURCE="${APP_SOURCE:-${PROJECT_DIR}/build/AudioStage.app}"
 BRIR_SOURCE_DIR="${BRIR_SOURCE_DIR:-${HOME}/Library/Application Support/AudioStage/BRIRs}"
-
-# Prefer official BlackHole 16ch .pkg installer (handles root:wheel + postinstall cleanly)
-if [[ -n "${BLACKHOLE_PKG_SOURCE:-}" && -f "${BLACKHOLE_PKG_SOURCE}" ]]; then
-    BH_PKG="${BLACKHOLE_PKG_SOURCE}"
-else
-    BH_PKG="$(find /opt/homebrew/Caskroom/blackhole-16ch /usr/local/Caskroom/blackhole-16ch -maxdepth 2 -type f -name 'BlackHole16ch*.pkg' 2>/dev/null | sort -V | tail -n 1 || true)"
-fi
-BH_DRIVER_FALLBACK="${BLACKHOLE_DRIVER_SOURCE:-/Library/Audio/Plug-Ins/HAL/BlackHole16ch.driver}"
 
 if [[ -n "${ZLEQ_SOURCE:-}" ]]; then
     ZLEQ_COMPONENT="${ZLEQ_SOURCE}"
@@ -60,11 +51,6 @@ if [[ ! -d "${BRIR_SOURCE_DIR}" ]]; then
     exit 1
 fi
 
-if [[ -z "${BH_PKG}" && ! -d "${BH_DRIVER_FALLBACK}" ]]; then
-    echo "Error: Neither BlackHole16ch*.pkg nor BlackHole16ch.driver was found." >&2
-    exit 1
-fi
-
 if [[ -z "${ZLEQ_COMPONENT}" || ! -d "${ZLEQ_COMPONENT}" ]]; then
     echo "Error: ZL Equalizer 2.component not found in system or user Components folder." >&2
     exit 1
@@ -84,28 +70,14 @@ mkdir -p \
 echo "==> Copying AudioStage.app (preserving signatures & permissions)..."
 ditto "${APP_SOURCE}" "${BUNDLE_DIR}/AudioStage.app"
 
-echo "==> Copying production BRIR presets (excluding Personal/)..."
-BRIR_COUNT=0
-while IFS= read -r -d '' wav_file; do
-    ditto "${wav_file}" "${BUNDLE_DIR}/BRIRs/$(basename "${wav_file}")"
-    BRIR_COUNT=$((BRIR_COUNT + 1))
-done < <(find "${BRIR_SOURCE_DIR}" -maxdepth 1 -type f -name "*.wav" -print0 | sort -z)
-
-if [[ "${BRIR_COUNT}" -eq 0 ]]; then
-    echo "Error: No .wav BRIR presets found in ${BRIR_SOURCE_DIR}" >&2
-    exit 1
-fi
-echo "    Copied ${BRIR_COUNT} BRIR presets."
+echo "==> Copying and checking the approved rooms..."
+mkdir -p "${BUNDLE_DIR}/BRIRs/Virtual"
+while IFS= read -r line; do
+    ditto "${BRIR_SOURCE_DIR}/${line:66}" "${BUNDLE_DIR}/BRIRs/${line:66}"
+done < "${PROJECT_DIR}/Scripts/rooms.sha256"
+(cd "${BUNDLE_DIR}/BRIRs" && shasum -a 256 -c "${PROJECT_DIR}/Scripts/rooms.sha256")
 
 echo "==> Copying offline dependencies..."
-if [[ -n "${BH_PKG}" && -f "${BH_PKG}" ]]; then
-    BH_BASENAME="$(basename "${BH_PKG}")"
-    ditto "${BH_PKG}" "${BUNDLE_DIR}/Dependencies/${BH_BASENAME}"
-    echo "    Included official BlackHole installer: ${BH_BASENAME}"
-else
-    ditto "${BH_DRIVER_FALLBACK}" "${BUNDLE_DIR}/Dependencies/BlackHole16ch.driver"
-    echo "    Included BlackHole16ch.driver (fallback)"
-fi
 ditto "${ZLEQ_COMPONENT}" "${BUNDLE_DIR}/Dependencies/ZL Equalizer 2.component"
 echo "    Included ZL Equalizer 2.component (AU-only)"
 
@@ -124,8 +96,7 @@ for f in \
 done
 
 for f in \
-    ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md \
-    BRIR_PRODUCTION_SPEC.md; do
+    ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md; do
     [[ -f "${PROJECT_DIR}/docs/standards/${f}" ]] && cp "${PROJECT_DIR}/docs/standards/${f}" "${BUNDLE_DIR}/Docs/standards/${f}"
 done
 
@@ -135,7 +106,10 @@ for f in \
     [[ -f "${PROJECT_DIR}/docs/reports/${f}" ]] && cp "${PROJECT_DIR}/docs/reports/${f}" "${BUNDLE_DIR}/Docs/reports/${f}"
 done
 
-cat > "${BUNDLE_DIR}/Docs/THIRD_PARTY_LICENSES.txt" << 'EOF'
+cp "${PROJECT_DIR}/Resources/licenses/"*.txt "${BUNDLE_DIR}/Docs/"
+ZLEQ_VERSION="$(plutil -extract CFBundleShortVersionString raw "${ZLEQ_COMPONENT}/Contents/Info.plist")"
+
+cat > "${BUNDLE_DIR}/Docs/THIRD_PARTY_LICENSES.txt" << EOF
 AudioStage Offline Bundle — Licenses & Third-Party Attributions
 ===============================================================
 
@@ -143,40 +117,28 @@ AudioStage Offline Bundle — Licenses & Third-Party Attributions
    - License: MIT License (see Docs/LICENSE)
    - Repository: https://github.com/formlesselephant/AudioStage
 
-2. BlackHole 16ch (bundled independently in Dependencies/)
-   - Author: Existential Audio Inc.
-   - License: GNU General Public License v3.0 (GPL-3.0)
-   - Source: https://github.com/ExistentialAudio/BlackHole
-   - Note: Distributed as an unmodified, standalone official installer package
-     for offline convenience (mere aggregation; not linked with AudioStage).
-
-3. ZL Equalizer 2 (bundled independently in Dependencies/ZL Equalizer 2.component)
+2. ZL Equalizer 2, version ${ZLEQ_VERSION} (Dependencies/ZL Equalizer 2.component)
    - Author: ZL Audio (Zutao Liu)
-   - License: GNU Affero General Public License v3.0 (AGPL-3.0)
-   - Source: https://github.com/ZL-Audio/ZLEqualizer
-   - Note: Distributed as an unmodified, standalone Audio Unit (.component) bundle
-     for offline convenience (mere aggregation; not linked with AudioStage).
+   - License: GNU Affero General Public License v3.0 (see Docs/AGPL-3.0.txt)
+   - Source code of this version: https://github.com/ZL-Audio/ZLEqualizer/tree/${ZLEQ_VERSION}
+   - Unmodified, separate from AudioStage and not linked with it.
 
-4. Production BRIR Presets (BRIRs/*.wav)
-   Derived from open academic acoustic datasets under their respective research
-   and Creative Commons / open-data terms:
-   - Reference - Dry.wav: SADIE-II Database (University of York, D1_KU100)
-   - Studio - Calypso.wav: TU Berlin (Audio Communication Group, Calypso KEMAR)
-   - Studio - BBC.wav: BBC R&D (ITU-R BS.1116 Reference Listening Room)
-   - Studio - WDR.wav & Hall - WDR.wav: TH Köln / WDR Broadcast Studios
-   - Studio - Salford.wav: University of Salford (ITU-R BS.1116 Listening Room)
-   - Cinema - ASH Focus / Hall / Wide.wav: ASH-IR-Dataset (ShanonPearce)
+3. Rooms (BRIRs/)
+   - See Docs/ROOM_LICENSES.txt. Seven rooms are for non-commercial use only.
+
+BlackHole 16ch is not included. Download it from https://existential.audio/blackhole/
 EOF
 
 cat > "${BUNDLE_DIR}/离线安装说明.txt" << EOF
 AudioStage v${VERSION} 离线完整版安装说明（Apple Silicon / macOS $(plutil -extract LSMinimumSystemVersion raw "${APP_SOURCE}/Contents/Info.plist")+）
 ========================================================================
 
-本离线包无需访问 GitHub、无需 Homebrew、全程零联网即可安装完毕，内含：
-  1. AudioStage.app（v${VERSION} 已签名正式版）
-  2. 9 套正式 BRIR 空间预设（BRIRs/）
-  3. 离线第三方依赖（官方 BlackHole 16ch 安装包 + ZL Equalizer 2 AU 耳机校准插件）
-  4. 全套离线文档库（Docs/，含三层教程、耳机 EQ AI 制作指南、声学标准与盲测报告）
+本离线包无需访问 GitHub、无需 Homebrew、立体声功能全程零联网即可安装完毕，内含：
+  1. AudioStage.app（v${VERSION} ad-hoc 签名，未公证）
+  2. 11 个房间（BRIRs/，其中 Virtual/ 是两间虚拟房间）
+  3. ZL Equalizer 2 AU 耳机均衡插件
+     （不含 BlackHole 16ch：官方安装包不允许转发，需要 Atmos 时请到官网下载）
+  4. 全套离线文档库（Docs/，含使用教程、耳机 EQ AI 制作指南、声学标准与盲测报告）
 
 【第一步：运行一键离线安装脚本】
 任选以下两种方式之一（推荐方式 B，零系统弹窗）：
@@ -190,15 +152,15 @@ AudioStage v${VERSION} 离线完整版安装说明（Apple Silicon / macOS $(plu
     （注意 bash 后面有一个空格），然后把「安装 AudioStage.command」拖进终端窗口并按回车。
 
 【第二步：按提示完成依赖安装】
-  - 脚本会自动安装 AudioStage.app 并解除系统隔离属性、导入 9 套 BRIR 预设。
-  - 随后会询问是否安装 ZL Equalizer 2（AU 插件，无需密码）和 BlackHole 16ch（Atmos 7.1.4 必需，调用官方 .pkg 安装包，仅此步需输入一次开机密码）。
-  - 如果只听立体声且不需要杜比全景声 7.1.4，BlackHole 16ch 可以选 n 跳过；之后随时也可手动双击 Dependencies/ 下的 BlackHole16ch*.pkg 安装。
+  - 脚本会自动安装 AudioStage.app 并解除系统隔离属性、导入 11 个房间。
+  - 随后会询问是否安装 ZL Equalizer 2（AU 插件，无需密码）。
+  - 需要杜比全景声 7.1.4 时，请从 https://existential.audio/blackhole/ 下载安装 BlackHole 16ch，然后重启电脑。只听立体声不需要它。
 
 【第三步：首次授权与上手】
-  1. 戴上耳机，点击菜单栏 AudioStage 图标 → 勾选「Enable on This Device」。
+  1. 戴上耳机，点击菜单栏 AudioStage 图标 → 点「Enable on This Device」。
   2. 在系统弹窗中允许「仅系统音频录制」权限（全程不需要麦克风权限）。
   3. 全量离线文档位于本目录下的 Docs/：
-     - Docs/guides/COMPLETE_USER_GUIDE_CN.md        （三层完整教程：原理 / 基础 / 全选项）
+     - Docs/guides/COMPLETE_USER_GUIDE_CN.md        （完整使用教程）
      - Docs/guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md  （为任意耳机生成 B&K 5128 EQ 预设）
      - Docs/guides/HEADPHONE_AB_MATCHER_GUIDE.md    （双耳机实时 A/B 校准指南）
      - Docs/standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md （声学与 BRIR 标准）
@@ -240,7 +202,7 @@ prompt_yes_no() {
 }
 
 echo "============================================================"
-echo "  AudioStage 离线一键安装程序（零联网）"
+echo "  AudioStage 离线一键安装程序"
 echo "============================================================"
 echo ""
 
@@ -290,17 +252,14 @@ codesign --verify --verbose=1 "/Applications/AudioStage.app" >/dev/null 2>&1 \
     && echo "      ✓ AudioStage.app 已安装并校验通过。" \
     || echo "      ⚠ AudioStage.app 已安装（若首次打开受阻，请在 系统设置 ▸ 隐私与安全性 中点击仍要打开）。"
 
-# 2. Install 9 production BRIR presets (preserving Personal/)
+# 2. Install the rooms (preserving Personal/)
 echo ""
-echo "[2/4] 导入 9 套正式 BRIR 房间预设..."
+echo "[2/4] 导入房间..."
 BRIR_DEST="${HOME}/Library/Application Support/AudioStage/BRIRs"
 mkdir -p "${BRIR_DEST}/Personal"
-COPIED_BRIRS=0
-while IFS= read -r -d '' wav_file; do
-    ditto "${wav_file}" "${BRIR_DEST}/$(basename "${wav_file}")"
-    COPIED_BRIRS=$((COPIED_BRIRS + 1))
-done < <(find "${BUNDLE_DIR}/BRIRs" -maxdepth 1 -type f -name "*.wav" -print0 | sort -z)
-echo "      ✓ 已导入 ${COPIED_BRIRS} 套正式 BRIR 预设（已保留 Personal/ 个人目录）。"
+ditto "${BUNDLE_DIR}/BRIRs" "${BRIR_DEST}"
+COPIED_BRIRS="$(find "${BUNDLE_DIR}/BRIRs" -type f -name "*.wav" | wc -l | tr -d " ")"
+echo "      ✓ 已导入 ${COPIED_BRIRS} 个房间（已保留 Personal/ 个人目录）。"
 
 # 3. Optional: Install ZL Equalizer 2 (AU-only, user scope, zero sudo)
 echo ""
@@ -340,42 +299,15 @@ if [[ -d "${ZLEQ_SRC}" ]]; then
     fi
 fi
 
-# 4. Optional: Install BlackHole 16ch (prefer official .pkg via macOS installer)
+# 4. Optional: BlackHole 16ch, from its official page only
 echo ""
-echo "[4/4] 可选依赖：BlackHole 16ch（原生 12 声道 Dolby Atmos 7.1.4 必需，需输入一次管理员密码）"
-BH_PKG="$(find "${BUNDLE_DIR}/Dependencies" -maxdepth 1 -type f -name 'BlackHole16ch*.pkg' | head -n 1 || true)"
-BH_DRV="${BUNDLE_DIR}/Dependencies/BlackHole16ch.driver"
-BH_DEST="/Library/Audio/Plug-Ins/HAL/BlackHole16ch.driver"
-BH_NEEDS_REBOOT=0
-
-if [[ -n "${BH_PKG}" || -d "${BH_DRV}" ]]; then
-    if [[ -d "${BH_DEST}" ]]; then
-        echo "      ✓ 已检测到 BlackHole 16ch 驱动（${BH_DEST}），无需重复安装。"
-    else
-        if prompt_yes_no "      是否安装 BlackHole 16ch 虚拟驱动以启用 Atmos 7.1.4？[Y/n]" "Y"; then
-            echo "      正在安装 BlackHole 16ch（输入开机密码时屏幕不显示字符，输完按回车即可）："
-            if [[ -n "${BH_PKG}" && -f "${BH_PKG}" ]]; then
-                xattr -d com.apple.quarantine "${BH_PKG}" 2>/dev/null || true
-                sudo installer -pkg "${BH_PKG}" -target /
-            else
-                sudo mkdir -p "/Library/Audio/Plug-Ins/HAL"
-                sudo rm -rf "${BH_DEST}"
-                sudo ditto "${BH_DRV}" "${BH_DEST}"
-                sudo chown -R root:wheel "${BH_DEST}"
-                sudo chmod -R 755 "${BH_DEST}"
-                sudo xattr -dr com.apple.quarantine "${BH_DEST}" 2>/dev/null || true
-                sudo killall -9 coreaudiod 2>/dev/null || true
-            fi
-            sleep 2
-            if system_profiler SPAudioDataType 2>/dev/null | grep -qi "BlackHole 16ch"; then
-                echo "      ✓ BlackHole 16ch 已成功加载，无需重启即可使用 Atmos 7.1.4！"
-            else
-                BH_NEEDS_REBOOT=1
-                echo "      ✓ BlackHole 16ch 已安装，请稍后重启一次 Mac 以完成驱动注册。"
-            fi
-        else
-            echo "      已跳过 BlackHole 16ch（可照常使用零驱动 Stereo 模式）。"
-        fi
+echo "[4/4] 可选依赖：BlackHole 16ch（仅 Dolby Atmos 7.1.4 需要）"
+if [[ -d "/Library/Audio/Plug-Ins/HAL/BlackHole16ch.driver" ]]; then
+    echo "      ✓ 已安装 BlackHole 16ch。"
+else
+    echo "      请从官网下载安装，完成后重启一次 Mac：https://existential.audio/blackhole/"
+    if [[ "${AUTO_YES}" -eq 0 ]] && prompt_yes_no "      现在打开官网吗？[y/N]" "N"; then
+        open "https://existential.audio/blackhole/"
     fi
 fi
 
@@ -387,10 +319,6 @@ echo "  常用操作速查："
 echo "  - 点击菜单栏三竖条图标 → Enable on This Device → 允许系统音频录制权限"
 echo "  - 右键 / Option+左键 图标：一键 Bypass 干湿对比 | ⌘M 监控 | ⌘E 插件"
 echo "  - 全套离线文档位于本离线包的 Docs/guides/COMPLETE_USER_GUIDE_CN.md"
-if [[ "${BH_NEEDS_REBOOT}" -eq 1 ]]; then
-    echo ""
-    echo "  ⚠ 提示：请重启一次 Mac，重启后菜单 Source ▸ 中即可看到 Atmos 7.1.4。"
-fi
 echo ""
 
 open "/Applications/AudioStage.app"

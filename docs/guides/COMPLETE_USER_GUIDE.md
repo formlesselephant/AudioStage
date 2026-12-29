@@ -2,7 +2,7 @@
 
 English | [简体中文](COMPLETE_USER_GUIDE_CN.md) | [Docs Hub](../README.md)
 
-This guide describes `v3.11.0` (in development) on macOS 27.0 or later. The latest public release is `v3.8.0`, whose menus differ.
+This guide describes `v3.11.0`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
 
 ## 1. How It Works
 
@@ -23,16 +23,14 @@ The room handles space; headphone correction belongs in the plugin. Changing hea
 
 ### Download
 
-The download below is `v3.8.0` (macOS 15), not the version this guide describes.
-
-1. Download `AudioStage-v3.8.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
-2. Remove the macOS quarantine flag once (ad-hoc signed open-source build):
+1. Download `AudioStage-v3.11.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
+2. Remove the macOS quarantine flag once (ad-hoc signed, not notarized):
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
    ```
 3. Launch **AudioStage** from `/Applications/` or Spotlight.
 
-> **Mainland China Offline Bundle (~16 MB)**: If GitHub is slow or blocked, download `AudioStage-v3.8.0-Offline-arm64.zip` (app + 9 BRIRs + offline `BlackHole 16ch` & `ZL Equalizer 2` AU + complete offline docs + one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**).
+> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download `AudioStage-v3.11.0-Offline-arm64.zip` (app, 11 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 ### Build from Source
 
@@ -91,7 +89,7 @@ For headphone EQ with `ZL Equalizer 2`: use minimum phase, leave dynamic EQ and 
 
 ### Stage
 
-Pick a room directly: **Built-in**, **Rooms**, or **Personal**. The arrow button opens more options:
+Pick a room directly: **Built-in**, **Virtual**, **Rooms**, or **Personal**. The arrow button opens more options:
 
 - **Mode** (Atmos source only): `Stereo` or `Atmos`, to set up the two rooms separately.
 - **Tail**: `Min`, `Short`, `Medium`, `Long`, `Full`.
@@ -156,14 +154,18 @@ Badges: **Clip** (click to clear), **High Load** (audio blocks ran late), **Limi
 2. Choose **Source** → **Atmos 7.1.4**. AudioStage configures BlackHole and switches the system output to it while running; your keyboard volume keys still control your DAC. No microphone permission is needed.
 3. In Apple Music, set `Settings ▸ Playback ▸ Dolby Atmos` to **Automatic**. With **Always On**, Music may mix down to stereo first.
 
+AirPlay works with stereo sources only, not with Atmos 7.1.4.
+
 Stereo and multichannel tracks switch automatically. AudioStage tries 96, 48, then 44.1 kHz; if your DAC accepts none, click **Use Stereo**.
 
 ## 9. Rooms
 
-Download the BRIR room pack from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), open `Settings` → `Open Rooms Folder` (`~/Library/Application Support/AudioStage/BRIRs/`) and copy the files in.
+Download `AudioStage-BRIR-Presets-v3.11.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), open `Settings` → `Open Rooms Folder` (`~/Library/Application Support/AudioStage/BRIRs/`) and copy the files in. Keep the `Virtual` subfolder as it is.
 
 | Room | Character |
 | :--- | :--- |
+| `Studio - Ideal · 7.1.4` | Virtual, for music: clear, little reverb |
+| `Cinema - Ideal · 7.1.4` | Virtual, for films: more open |
 | `Reference - Dry · 7.1.4` | Dry, no room tail |
 | `Studio - Calypso · 7.1` | Tight studio, good everyday stereo |
 | `Studio - BBC · 7.1.4` | Control room, Atmos music and vocals |
@@ -173,6 +175,8 @@ Download the BRIR room pack from [GitHub Releases](https://github.com/formlessel
 | `Cinema - ASH Hall · 7.1.4` | More enveloping theater |
 | `Cinema - ASH Wide · 7.1.4` | Wide, large-scale cinema |
 | `Hall - WDR · 7.1` | Concert hall |
+
+The two **Virtual** rooms are computed from SADIE-II KU100 dummy head data (Apache 2.0).
 
 **Import Room…** accepts WAV, AIFF or CAF impulse responses with 4, 7, 14 (HeSuVi) or 22 (7.1.4) channels, and files them under **Personal**.
 
@@ -187,10 +191,13 @@ AudioStage retries once by itself where that is safe. If it still fails, the pan
 | Room did not load | **Choose Room** |
 | Settings were not saved | **Try Again** |
 | Sample rate not supported (Atmos) | **Use Stereo** |
+| Atmos can't play over AirPlay | **Use Stereo** |
 | Audio capture is not allowed | **Open Privacy Settings** |
 | Other start or preset failures | **Reconnect** |
 
 When the sound is muted because the plugin is missing or stopped, switching to Bypass lets you hear the original.
+
+**Old settings act up after a major update**: just reset them. Quit AudioStage, run `defaults delete io.github.formlesselephant.AudioStage` in Terminal, and set it up again. Saved presets and room files stay.
 
 **DAC disconnected**: the whole Mac goes silent rather than playing through the speakers. Reconnect the DAC and it resumes, or click **Play on …** to use another output.
 
