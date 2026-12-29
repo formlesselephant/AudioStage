@@ -44,7 +44,7 @@
 
 | 步骤 | 内容 | 现状与停点 |
 |---|---|---|
-| 1 · 小改一批 | AirPlay 可用 Atmos；Monitor 小球行程 1.5 倍 | 已随 3110.0.3 安装，待用户真机确认 |
+| 1 · 小改一批 | AirPlay 可用 Atmos；Monitor 小球行程 1.5 倍 | 3110.0.3 已试：AirPlay 被系统断开，不可行；小球行程认可，遮挡待修 |
 | 2 · 9.1.6 小测 | 用 `Scripts/atmos-layout-check.swift` 比较 7.1.4 与 9.1.6 | 完成。Music 没有给出可用的 9.1.6，房间按 11 只音箱制作；音箱表写成数据，留出 15 只的余地 |
 | 3 · 虚拟房间调研 | 制作方法、音乐版与影院版参数、数据许可、头部追踪可行性，供 HRTF 项目复用 | 完成，见 [virtual-rooms](research/virtual-rooms.md) |
 | 4 · 听音实验 | 音乐版 `Trial - Ideal A center`、影院版 `Trial - Ideal B center` 均已由用户认可 | 完成 |
@@ -111,7 +111,7 @@
 
 | 步骤 | 内容 | 需要用户 |
 |---|---|---|
-| 1 · 第三批小改 | 房间菜单新增 `Virtual` 一组，排在真实房间之前，含 Studio - Ideal 与 Cinema - Ideal；并入 AirPlay 与小球的试用反馈 | 确认开工，试用后换房间、重存预设 apm2 |
+| 1 · 第三批小改 | 房间菜单新增 `Virtual` 一组，排在真实房间之前，含 Studio - Ideal 与 Cinema - Ideal；修正小球与音箱的遮挡；AirPlay 不能用 Atmos，改为启用前说明，见[控制台](../../management/CONTROL.md) | 确认开工，试用后换房间、重存预设 apm2 |
 | 2 · 清理试听文件 | 个人房间里 10 个试听与原型文件，先核对没有设置或预设引用 | 确认删除 |
 | 3 · 耗电检查 | 待机、Stereo、Atmos、加 EQ、开 Monitor 各测几分钟，只读计数 | 配合放歌 |
 | 4 · v3.11 收尾 | 全量测试、更新文档、写给 audiostage research 的汇报 | 转发汇报 |
