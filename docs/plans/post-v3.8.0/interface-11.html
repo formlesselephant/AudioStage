@@ -6,42 +6,46 @@
 <title>AudioStage v3.11 界面与流程稿 11</title>
 <style>
 :root{color-scheme:light dark;--bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--dim:#6e6e73;--line:#d9d9de;--accent:#0a6cff;
---panel:#f3f3f6;--ctl:#fff;--ctlline:#cfcfd6;--green:#28a745;--teal:#1a9bb0;--orange:#e07b00;--red:#d8332a;--gray:#a0a0a8;--desk:#c9d6e6}
+--panel:#f3f3f6;--ctl:#fff;--segon:#fff;--ctlline:#cfcfd6;--green:#28a745;--teal:#1a9bb0;--orange:#e07b00;--red:#d8332a;--gray:#a0a0a8;--desk:#c9d6e6;
+--updown:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E")}
 @media(prefers-color-scheme:dark){:root{--bg:#161618;--card:#222225;--text:#f2f2f4;--dim:#a1a1a8;--line:#3a3a40;--accent:#3b8cff;
---panel:#2b2b30;--ctl:#44444b;--ctlline:#55555d;--desk:#2a3442}}
+--panel:#2b2b30;--ctl:#44444b;--segon:#6a6a73;--ctlline:#55555d;--desk:#2a3442;
+--updown:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%23c8c8ce' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E")}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,"PingFang SC",sans-serif}
 main{max-width:1060px;margin:0 auto;padding:36px 20px 72px}
 h1{font-size:27px;margin:0 0 6px}h2{font-size:20px;margin:44px 0 6px}h3{font-size:15px;margin:0 0 6px}
 p{margin:6px 0 12px}.dim{color:var(--dim)}
-.demo{display:grid;grid-template-columns:400px 1fr;gap:24px;margin-top:16px;align-items:start}
+.demo{display:grid;grid-template-columns:388px 1fr;gap:24px;margin-top:16px;align-items:start}
 .desk{background:var(--desk);border-radius:12px;padding:0 24px 28px;min-height:480px}
 .bar{height:26px;margin:0 -24px;padding:0 34px;display:flex;align-items:center;gap:3px}
 .bar i{width:3px;border-radius:2px;background:var(--text)}
-.panel{width:320px;margin-top:2px;background:var(--panel);border-radius:13px;padding:16px 16px 12px;box-shadow:0 8px 28px #0004,0 0 0 .5px #0003;font-size:13px;line-height:1.35}
+.panel{width:340px;margin-top:2px;background:var(--panel);border-radius:13px;padding:16px;box-shadow:0 8px 28px #0004,0 0 0 .5px #0003;font-size:13px;line-height:1.35}
 .panel hr{border:0;border-top:1px solid var(--line);margin:12px 0}
 .head{display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:500}
-.status{display:flex;gap:6px;align-items:baseline;color:var(--dim);font-size:12px;margin-top:6px}
-.dot{flex:none;width:7px;height:7px;border-radius:50%}
-.fix{margin-top:10px}
+.status{display:flex;gap:7px;color:var(--dim);font-size:12px;line-height:16px;margin-top:4px}
+.dot{flex:none;width:7px;height:7px;border-radius:50%;margin-top:4.5px}
 button,select{font:inherit;color:inherit}
-.btn{background:var(--ctl);border:1px solid var(--ctlline);border-radius:6px;padding:3px 11px;cursor:pointer}
-.btn.wide{width:100%;padding:5px}.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
-.btn.sm{font-size:11px;padding:1px 8px}
-.btn:disabled,select:disabled{opacity:.45}
-.row{display:grid;grid-template-columns:80px 1fr auto;gap:8px;align-items:center;margin:8px 0}
-.row select{width:100%;min-width:0;background:var(--ctl);border:1px solid var(--ctlline);border-radius:6px;padding:3px 5px}
-.row>.two{grid-column:2/4}
-.sub{border-left:2px solid var(--line);margin:4px 0 10px 4px;padding-left:10px}
-.sub .row{grid-template-columns:66px 1fr;margin:7px 0}
-.seg{display:flex;background:var(--line);border-radius:7px;padding:2px;margin:4px 0 8px}
-.seg button{flex:1;border:0;background:none;border-radius:5px;padding:2px;cursor:pointer}.seg .on{background:var(--ctl)}
-.link{border:0;background:none;padding:0;cursor:pointer;text-align:left}
-.sw{width:38px;height:22px;border-radius:11px;border:0;background:var(--gray);position:relative;cursor:pointer}
+/* One height, one radius, three columns. Every control in the panel uses these. */
+.btn,.pop{display:block;width:100%;min-width:0;height:24px;margin:0;padding:0 8px;border:1px solid var(--ctlline);border-radius:6px;background:var(--ctl);line-height:22px;text-align:center;white-space:nowrap;cursor:pointer}
+.pop{appearance:none;-webkit-appearance:none;padding-right:22px;text-align:left;text-overflow:ellipsis;background-image:var(--updown);background-repeat:no-repeat;background-position:right 7px center}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;margin-top:12px}
+.btn{padding:0}
+.btn svg{display:block;margin:auto}
+.btn:disabled,.pop:disabled,.sw:disabled,input:disabled{opacity:.45;cursor:default}
+.row{display:grid;grid-template-columns:76px minmax(0,1fr) 52px;gap:0 8px;align-items:center;height:24px;margin-top:8px}
+.panel hr+.row{margin-top:0}
+.row.in>span:first-child{padding-left:12px;color:var(--dim)}
+.row .val{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
+.row .now{padding:0 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.check{display:flex;align-items:center;gap:6px;white-space:nowrap;grid-column:2/4}.check input{margin:0;width:14px;height:14px;accent-color:var(--accent)}
+.seg{display:flex;height:24px;background:var(--line);border-radius:6px;padding:2px}
+.seg button{flex:1;border:0;background:none;border-radius:4px;padding:0;line-height:20px;cursor:pointer}.seg .on{background:var(--segon)}
+.sw{flex:none;width:38px;height:22px;border-radius:11px;border:0;padding:0;background:var(--gray);position:relative;cursor:pointer}
 .sw:after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff}
-.sw.on{background:var(--accent)}.sw.on:after{left:18px}.sw:disabled{opacity:.45}
-.gain{display:flex;justify-content:space-between;align-items:center}.panel input[type=range]{width:100%;accent-color:var(--accent);margin:4px 0 8px}
-.foot{display:flex;justify-content:space-between}
+.sw.on{background:var(--accent)}.sw.on:after{left:18px}
+.panel input[type=range]{display:block;width:100%;height:16px;accent-color:var(--accent);margin:4px 0 0}
+.foot{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .picks{display:flex;flex-wrap:wrap;gap:7px;margin:6px 0 18px}
 .picks button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 11px;cursor:pointer;font-size:13px}
 .picks .on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
@@ -56,7 +60,7 @@ td:first-child{min-width:118px}
 </head>
 <body><main>
 <h1>AudioStage v3.11 界面与流程稿</h1>
-<p class="dim">第 11 稿 · 2026-12-29 · 待定稿。示意内容和层级，不代表最终材质。实现时全部用系统控件，房间名和设备名为示例。</p>
+<p class="dim">第 11 稿 · 2026-12-29 · 方向已同意，按钮与对齐已修订，细节待确认。示意内容和层级，不代表最终材质。实现时全部用系统控件，房间名和设备名为示例。</p>
 
 <h2>一、控制面板</h2>
 <p>左边可以点。右边切换不同情况，看面板怎么变。</p>
@@ -68,6 +72,8 @@ td:first-child{min-width:118px}
     <div class="note"><h3 id="nt"></h3><div id="nb"></div></div>
   </div>
 </div>
+<h3 style="margin-top:22px">尺寸与对齐规则</h3>
+<p>三列固定：名称、内容、操作。所有下拉框同宽，Save、Edit、展开、Match 都在最右一列，同宽同高，出现或消失时其他东西不动。按钮只有一种样子，蓝底只留给出问题时那一个按钮。Stage 展开后各项沿用同一列，名称缩进一级，房间名不重复显示。底部三个按钮等宽。面板比现在宽 20 点，放得下较长的房间名。</p>
 
 <h2>二、比现在改了什么</h2>
 <div class="scroll"><table>
@@ -106,13 +112,12 @@ td:first-child{min-width:118px}
 <div class="note"><h3>状态 · 只有一个来源</h3>切换中显示 <span class="en">Switching…</span>，真正生效才变成新名字；失败就退回原来的名字。很快完成的切换不闪提示。</div>
 </div>
 
-<h2>五、请你定三件事</h2>
-<div class="scroll"><table>
-<tr><th>问题</th><th>推荐</th><th>另一种</th></tr>
-<tr><td>1. Stage 怎么展开</td><td><b>在面板内展开</b>，记住上次是否展开。面板会变高</td><td>保留菜单，面板更短，但每改一项仍会关闭</td></tr>
-<tr><td>2. Save 放哪里</td><td><b>有改动时出现在 Headphones 右边</b></td><td>只留在下拉菜单里，画面更静，但不容易发现</td></tr>
-<tr><td>3. 导入房间与 Auto Level</td><td><b>移到设置</b></td><td>留在 Stage 展开区底部，少开一个窗口，但更长</td></tr>
-</table></div>
+<h2>五、已定的三件事</h2>
+<ul>
+<li>Stage 在面板内展开，记住上次是否展开。</li>
+<li>有改动时，Save 出现在 Headphones 右边。</li>
+<li>导入房间与 Auto Level 移到设置。</li>
+</ul>
 </main>
 <script>
 const rooms=['Built-in','Reference - Dry','Studio - BBC','Studio - Calypso','Studio - WDR','Studio - Salford','Cinema - ASH Focus','Cinema - ASH Hall','Cinema - ASH Wide','Hall - WDR'];
@@ -131,37 +136,46 @@ const S={
  perm:{g:'trouble',n:'没有权限',dot:'red',st:'Audio capture is not allowed',btn:'Open Privacy Settings',lock:1,off:1,t:'没有权限',b:'与现在相同。'},
  gone:{g:'trouble',n:'DAC 断开',title:'MacBook Air Speakers',dot:'red',st:'Muted · Desk DAC disconnected',btn:'Play on MacBook Air Speakers',lock:1,dis:1,off:1,t:'DAC 断开',b:'整台 Mac 静音，不会自己外放。接回 DAC 自动恢复，不需要点任何按钮。'}
 };
-let k='stereo',open=false,side='Stereo',off=false,saved=false;
-const $=i=>document.getElementById(i),opt=(a,v)=>a.map(x=>`<option${x===v?' selected':''}>${x}</option>`).join('');
-function pick(x){k=x;const s=S[x];open=!!s.open;side=s.atmos?'Atmos':'Stereo';off=!!s.off;saved=false;draw()}
+let k='stereo',open=false,side='Stereo',off=false,edited=false,val={};
+const fresh=()=>({src:'All System Audio',hp:'Open',plug:'ZL Equalizer 2',out:0,atm:6,
+ Stereo:{room:'Studio - BBC',tail:'Medium'},Atmos:{room:'Cinema - ASH Hall',tail:'Full'},layout:'Nearfield',cf:false,we:false});
+const $=i=>document.getElementById(i),db=v=>(v>0?'+':'')+(+v).toFixed(1)+' dB';
+const pop=(id,label,a,v,d)=>`<select class="pop" data-v="${id}" aria-label="${label}"${d?' disabled':''}>${a.map(x=>`<option${x===v?' selected':''}>${x}</option>`).join('')}</select>`;
+const row=(name,mid,end='',cls='')=>`<div class="row ${cls}"><span>${name}</span>${mid}${end}</div>`;
+const chev=o=>`<svg width="12" height="8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${o?'M2 6l4-4 4 4':'M2 2l4 4 4-4'}"/></svg>`;
+function pick(x){k=x;const s=S[x];open=!!s.open;side=s.atmos?'Atmos':'Stereo';off=!!s.off;edited=!!s.edited;val=fresh();
+ if(s.atmos)val.src='Atmos 7.1.4';if(s.head)val.hp=s.head;if(s.edited)val.cf=true;if(s.dis){val.hp='No Preset';val.plug='None'}draw()}
 function draw(){
- const s=S[k],d=s.dis?' disabled':'',ed=s.edited&&!saved;
- const by=off&&!s.lock&&k!=='by',dot=by?'orange':s.dot,st=by?'Bypassed · 96 kHz':s.st;
- const room=s.atmos?'Cinema - ASH Hall':'Studio - BBC';
- let sub='';
- if(open&&!s.dis){const a=s.atmos&&side==='Atmos';
-  sub=`<div class="sub">${s.atmos?`<div class="seg">${['Stereo','Atmos'].map(x=>`<button data-side="${x}" class="${x===side?'on':''}">${x}</button>`).join('')}</div>`:''}
-  <div class="row"><span>Room</span><select aria-label="Room">${opt(rooms,a?'Cinema - ASH Hall':'Studio - BBC')}</select></div>
-  <div class="row"><span>Tail</span><select aria-label="Tail">${opt(['Min','Short','Medium','Long','Full'],a?'Full':'Medium')}</select></div>
-  ${a?'':`<div class="row"><span>Layout</span><select aria-label="Layout">${opt(['Off','Nearfield','Surround 4.0','Surround 6.0'],'Nearfield')}</select></div>
-  <label><input type="checkbox"${ed?' checked':''}> Center Focus</label>`}</div>`}
+ const s=S[k],d=!!s.dis,by=off&&!s.lock&&k!=='by',dot=by?'orange':s.dot,st=by?'Bypassed · 96 kHz':s.st,v=val[side],live=val[s.atmos?'Atmos':'Stereo'];
+ const o=open&&!d,sur=val.layout.startsWith('Surround');
+ const mid=o?(s.atmos?`<div class="seg">${['Stereo','Atmos'].map(x=>`<button data-side="${x}" class="${x===side?'on':''}">${x}</button>`).join('')}</div>`:'<span></span>'):`<span class="now">${d?'Off':live.room}</span>`;
+ const check=(id,name)=>row('',`<label class="check"><input type="checkbox" data-v="${id}"${val[id]?' checked':''}>${name}</label>`);
+ const sub=!o?'':row('Room',pop('room','Room',rooms,v.room),'','in')+row('Tail',pop('tail','Tail',['Min','Short','Medium','Long','Full'],v.tail),'','in')
+  +(side==='Atmos'?'':row('Layout',pop('layout','Layout',['Off','Nearfield','Surround 4.0','Surround 6.0'],val.layout),'','in')+check('cf','Center Focus')+(sur?check('we','Wide Envelopment'):''));
+ const noEdit=d||k==='crash'||k==='miss'||val.plug==='None';
  $('panel').innerHTML=`<div class="head"><span>${s.title||'Desk DAC'}</span><button class="sw${off?'':' on'}" data-a="sw" aria-label="AudioStage processing"${s.lock?' disabled':''}></button></div>
  <div class="status"><span class="dot" style="background:var(--${dot})"></span><span>${st}</span></div>
- ${s.btn&&!by?`<div class="fix"><button class="btn wide pri" data-a="fix">${s.btn}</button></div>`:''}<hr>
- <div class="row"><span>Source</span><select class="two" aria-label="Source"${s.lock&&k!=='off'?' disabled':''}>${opt(['All System Audio','Selected Apps','Atmos 7.1.4'],s.atmos?'Atmos 7.1.4':'All System Audio')}</select></div>
- <div class="row"><span>Headphones</span><select aria-label="Headphones"${ed?'':' class="two"'}${d}>${opt(s.dis?['No Preset']:['Open','IEM','No Preset'],s.dis?'No Preset':s.head||'Open')}</select>${ed?'<button class="btn sm pri" data-a="save">Save</button>':''}</div>
- <div class="row"><span>Plugin</span><select aria-label="Plugin"${k==='crash'||k==='miss'||s.dis?' class="two"':''}${d}>${opt(['None','ZL Equalizer 2'],s.dis?'None':'ZL Equalizer 2')}</select>${k==='crash'||k==='miss'||s.dis?'':'<button class="btn sm">Edit</button>'}</div>
- <div class="row"><span>Stage</span><button class="btn two" style="text-align:left" data-a="stage" aria-expanded="${open}"${d}>${open?'▾':'▸'} ${s.dis?'Off':room}</button></div>${sub}<hr>
- <div class="gain"><span>Output Gain</span><span><button class="btn sm"${d}>Match</button> <span class="dim">0.0 dB</span></span></div><input type="range" min="-12" max="12" value="0" aria-label="Output Gain"${d}>
- ${s.atmos?'<div class="gain"><span>Atmos Gain</span><span class="dim">+6.0 dB</span></div><input type="range" min="-6" max="10" value="6" aria-label="Atmos Gain">':''}<hr>
- <div class="foot"><button class="btn">Monitor</button><button class="btn">Settings</button><button class="btn">Quit</button></div>`;
+ ${s.btn&&!by?`<button class="btn pri" data-a="fix">${s.btn}</button>`:''}<hr>`
+ +row('Source',pop('src','Source',['All System Audio','Selected Apps','Atmos 7.1.4'],val.src,s.lock&&k!=='off'))
+ +row('Headphones',pop('hp','Headphones',d?['No Preset']:['Open','IEM','No Preset'],val.hp,d),edited&&!d?'<button class="btn" data-a="save">Save</button>':'')
+ +row('Plugin',pop('plug','Plugin',['None','ZL Equalizer 2'],val.plug,d),noEdit?'':'<button class="btn">Edit</button>')
+ +row('Stage',mid,`<button class="btn" data-a="stage" aria-label="Stage options" aria-expanded="${o}"${d?' disabled':''}>${chev(o)}</button>`)+sub+'<hr>'
+ +row('Output Gain',`<span class="val" id="vout">${db(val.out)}</span>`,`<button class="btn"${d?' disabled':''}>Match</button>`)
+ +`<input type="range" min="-12" max="12" step=".5" value="${val.out}" data-v="out" aria-label="Output Gain"${d?' disabled':''}>`
+ +(s.atmos?row('Atmos Gain',`<span class="val" id="vatm">${db(val.atm)}</span>`)+`<input type="range" min="-6" max="10" step=".5" value="${val.atm}" data-v="atm" aria-label="Atmos Gain">`:'')
+ +'<hr><div class="foot"><button class="btn">Monitor</button><button class="btn">Settings</button><button class="btn">Quit</button></div>';
  for(const g of['normal','trouble'])$(g).innerHTML=Object.entries(S).filter(([,v])=>v.g===g).map(([i,v])=>`<button data-k="${i}" class="${i===k?'on':''}">${v.n}</button>`).join('');
  $('nt').textContent=s.t;$('nb').textContent=s.b;
 }
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;
  if(b.dataset.k)pick(b.dataset.k);else if(b.dataset.side){side=b.dataset.side;draw()}
- else if(a==='stage'){open=!open;draw()}else if(a==='save'){saved=true;draw()}else if(a==='sw'){off=!off;if(k==='by'&&!off)return pick('stereo');draw()}
+ else if(a==='stage'){open=!open;draw()}else if(a==='save'){edited=false;draw()}else if(a==='sw'){off=!off;if(k==='by'&&!off)return pick('stereo');draw()}
  else if(a==='fix'){if(S[k].go){open=true;draw()}else pick('stereo')}});
+document.addEventListener('input',e=>{const i=e.target.dataset.v;if(i==='out'||i==='atm'){val[i]=+e.target.value;$('v'+i).textContent=db(val[i])}});
+document.addEventListener('change',e=>{const t=e.target,i=t.dataset.v;if(!i||t.type==='range')return;
+ if(i==='src'){pick(t.value==='Atmos 7.1.4'?'atmos':'stereo');val.src=t.value;return draw()}
+ if(i==='room'||i==='tail')val[side][i]=t.value;else val[i]=t.type==='checkbox'?t.checked:t.value;
+ edited=i!=='hp'&&val.hp!=='No Preset';draw()});
 const h=location.hash.slice(1);pick(S[h]?h:'stereo');
 </script>
 </body></html>
