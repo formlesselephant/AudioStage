@@ -43,6 +43,7 @@
 - **3110.0.3 试用反馈 · 留到第三批，先不改**（用户 2026-12-29）：
   1. **AirPlay 下 Atmos 不能用**：点 Enable 后立刻变成「Muted · AirPlay disconnected」。系统日志两次一致（18:54:56、18:55:15）：应用把默认输出切到 BlackHole，2 到 4 毫秒后 `AirPlayXPCHelper` 强制移除 AirPlay 端点，约 90 毫秒后断开，应用随即退回 MacBook 扬声器并保持静音。此时应用已在 AirPlay 设备上启动音频，仍被移除；44.1 kHz 已锁定成功，不是采样率问题。推断：macOS 只在 AirPlay 是默认输出时保留它，而 Atmos 取声必须把默认输出让给 BlackHole，两者冲突。放行连接类型的改动（`37c0d2c`）因此无效，此前离线测试覆盖不到。建议改为启用前直接说明 AirPlay 只支持 Stereo，不切换输出、不断开。
   2. **Monitor 小球与音箱遮挡不对**：读代码，绘制先后只比一个深度值，小球取 `tip.z`，音箱取 `position.z - 0.3`，没有按两者实际前后判断；小球行程加长后更常重叠。拟按音箱箱体的实际位置判断，各布局离屏核对。用户：改掉「就完美了」。
+- **第三批已完成，未安装**：Virtual 分组（`BRIRs/Virtual/`，排在 Rooms 之前，空时不显示）；小球按箱体可见面判断前后；AirPlay 下 Atmos 在任何写入前停住，提示「Atmos can't play over AirPlay」并给 Use Stereo。301 项隔离测试通过，离屏对比在 `build/reports/311-04-occlusion/`。只有真机能确认：AirPlay 下启用和运行中改选 AirPlay 都不再断开。安装时把 Studio - Ideal、Cinema - Ideal 放进 `BRIRs/Virtual/`。A55 用 AirPlay 有轻微撕拉声，用户判断是播放器自身问题，不查。
 - **下一步停点**：虚拟房间听音实验，用户同意后已把 `Trial - Ideal A low`、`split`、`resid` 复制到个人房间，未覆盖任何文件，用户已选定三项改动，以 `resid` 为基线；审核发现其左右低频不一致，正式版必须改；房间大小只留一间，听音点居中，音乐版定为 `Trial - Ideal A center`；影院版定为 `Trial - Ideal B center`；正式脚本与文件已完成并核对，用户要求两者单独成组、不与真实房间混放，留到下一批应用改动一起做，现在不放文件；后续安排见规划：上混等研究成熟，9.1.6 与自带虚拟声卡搁置，两声道 Tap 实验不做，头部追踪拟由 GPT 在 Pi 里并行做原型；第三批与头部追踪都未开工，等用户确认。清理试听文件前，用户须先把当前房间和预设 apm2 从 `Trial - …` 换到正式名称；见规划；耗电等用户另说。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 

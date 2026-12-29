@@ -552,15 +552,15 @@ import Testing
         }
     }
 
-    @Test func airPlayRunsAtmosAndGetsTheMacBack() throws {
+    @Test func airPlayRefusesAtmosBeforeAnyWrite() throws {
         try IsolatedFixture.withDirectory { root in
             let rig = Rig(), manager = rig.make(journal: root.appendingPathComponent("lease.json"))
+            #expect(!manager.refusesAtmos(rig.dac.id))
             rig.transport = kAudioDeviceTransportTypeAirPlay
-            #expect(manager.allowsClockChange(rig.physical, receiver: rig.receiver))
-            try rig.engage(manager)
-            #expect(manager.isEngaged && manager.engagedBluetoothOutput == nil)
-            manager.restoreRealOutputIfEngaged()
-            #expect(manager.recoveryOutcome == .resolved && rig.changes == [rig.receiver.uid, "DAC"])
+            #expect(manager.refusesAtmos(rig.dac.id))
+            #expect(!manager.allowsClockChange(rig.physical, receiver: rig.receiver))
+            #expect(throws: (any Error).self) { try rig.engage(manager) }
+            #expect(rig.layouts.isEmpty && rig.changes.isEmpty && rig.activations == 0 && !manager.isEngaged)
         }
     }
 

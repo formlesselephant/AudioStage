@@ -33,6 +33,14 @@ struct SafetyTests {
             try #require(imported.url == destination)
             #expect(try Data(contentsOf: destination) == original)
             #expect(try library.importBRIR(from: destination).url == destination)
+            // A virtual room is scanned first and found again by its saved name, apart from imports.
+            try fm.copyItem(at: source, to: library.virtualDirectoryURL.appendingPathComponent("Cinema - Ideal.wav"))
+            try fm.copyItem(at: source, to: library.virtualDirectoryURL.appendingPathComponent("Studio - Ideal.wav"))
+            let scanned = library.scanPresets()
+            #expect(scanned.map(\.filename) == ["Virtual/Studio - Ideal.wav", "Virtual/Cinema - Ideal.wav",
+                                                "Personal/Fixture.wav"])
+            #expect(library.preset(forFilename: "Virtual/Studio - Ideal.wav")?.category == .virtual)
+            try fm.removeItem(at: library.virtualDirectoryURL)
             let previous = Data("must survive".utf8)
             try previous.write(to: destination)
             #expect(throws: (any Error).self) { try library.importBRIR(from: source) }

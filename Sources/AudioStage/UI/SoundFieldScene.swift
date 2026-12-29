@@ -141,6 +141,60 @@ struct Brush {
 
 // MARK: - Room view
 
+/// A speaker's box in the stretched room, where one unit is the same length in every direction.
+/// It is fixed to its wall and turned toward the listening point, the rear ones only partly.
+struct Cabinet {
+    let mid, right, up, facing: Vector
+    let a, b, d: Double
+    /// The planes of the faces the eye can see: normal and offset. Unused ones are never exceeded.
+    private var seen = (SIMD4<Double>(0, 0, 0, .infinity), SIMD4<Double>(0, 0, 0, .infinity),
+                        SIMD4<Double>(0, 0, 0, .infinity))
+
+    init(_ speaker: SoundFieldView.Speaker, geometry g: RoomGeometry) {
+        let place = speaker.position * Vector(g.xScale, 1, 1)
+        let wall: Vector = speaker.isOverhead ? Vector(0, -1, 0)
+            : abs(speaker.position.x) >= 1 ? Vector(place.x < 0 ? 1 : -1, 0, 0) : Vector(0, 0, -1)
+        // In a narrow room the cabinets shrink a little, or neighbours would cover each other.
+        let size = min(1, g.xScale)
+        mid = place + wall * (0.115 * size)
+        let toSeat = unit(Vector(-mid.x, RoomGeometry.seat - mid.y, -mid.z))
+        facing = unit(Vector(toSeat.x, toSeat.y, min(toSeat.z, 0.12)))
+        right = unit(cross3(speaker.isOverhead ? Vector(0, 0, 1) : Vector(0, 1, 0), facing))
+        up = cross3(facing, right)
+        a = 0.068 * size
+        b = (speaker.isOverhead ? 0.068 : 0.092) * size
+        d = 0.058 * size
+        var count = 0
+        for (axis, half) in [(facing, d), (right, a), (up, b)] {
+            for normal in [axis, -axis] where dot3(normal, g.eyePosition - mid) > half {
+                let plane = SIMD4(normal.x, normal.y, normal.z, dot3(normal, mid) + half)
+                if count == 0 { seen.0 = plane } else if count == 1 { seen.1 = plane } else { seen.2 = plane }
+                count += 1
+            }
+        }
+    }
+
+    func at(_ u: Double, _ v: Double, _ k: Double) -> Vector { mid + right * u + up * v + facing * k }
+
+    /// Which parts of the line from `start` to `end` the box cannot cover, because they lie on the
+    /// eye's side of a face: from the start up to `head`, and from `tail` to the end, as shares of
+    /// the line. All of it when `head >= tail`.
+    func uncovered(from start: Vector, to end: Vector) -> (head: Double, tail: Double) {
+        var head = 0.0, tail = 1.0
+        func cut(_ plane: SIMD4<Double>) {
+            let normal = Vector(plane.x, plane.y, plane.z)
+            let first = dot3(normal, start) - plane.w, last = dot3(normal, end) - plane.w
+            if first > 0 && last > 0 { head = 1 }
+            else if first > 0 { head = max(head, first / (first - last)) }
+            else if last > 0 { tail = min(tail, first / (first - last)) }
+        }
+        cut(seen.0)
+        cut(seen.1)
+        cut(seen.2)
+        return (head, tail)
+    }
+}
+
 /// The room. It keeps its buffers from frame to frame.
 @MainActor
 final class RoomScene {
@@ -175,16 +229,24 @@ final class RoomScene {
     }()
 
     private enum Item {
-        case pin(base: Vector, tip: Vector, value: Double, fade: Double)
+        case stem(Vector, Vector, color: Vector)
+        case head(Vector, radius: Double, color: Vector)
         case speaker(Int)
         case seat
     }
 
-    /// A pin that shows, and for each speaker that can reach it which entry of `powered` counts how much.
-    private struct Standing { let seed: Seed, links: Range<Int> }
+    /// A pin that shows, for each speaker that can reach it which entry of `powered` counts how much,
+    /// and in `near` the speakers whose cabinet it can meet on screen.
+    private struct Standing { let seed: Seed, links: Range<Int>, near: UInt16 }
     private struct Link { let key: Int, weight: Double }
 
-    private var items: [(depth: Double, item: Item)] = []
+    /// Drawn by layer, and by depth within one. A speaker or the seat closes its layer.
+    private var items: [(layer: Int, depth: Double, item: Item)] = []
+    private var cabinets: [Cabinet] = []
+    /// The depth of each speaker and of the seat, far to near: their layers.
+    private var barriers: [Double] = []
+    private var layers: [Int] = []
+    private var seatLayer = 0
     private var heads: [(point: CGPoint, radius: Double, color: Vector)] = []
     private var corners = [CGPoint](repeating: .zero, count: 4)
     private var disc = [CGPoint](repeating: .zero, count: 24)
@@ -205,27 +267,27 @@ final class RoomScene {
         drawEdges(&canvas, g, colors)
         if showsField { drawFloor(&canvas, g, colors, past: past, phase: phase) }
 
-        items.removeAll(keepingCapacity: true)
-        if showsField { addPins(g, speakers: speakers, past: past) }
-        for (index, speaker) in speakers.enumerated() {
-            items.append((speaker.position.z - 0.3, .speaker(index)))
+        if builtFor.xScale != g.xScale || !builtFor.speakers.elementsEqual(speakers, by: {
+            $0.channel == $1.channel && $0.position == $1.position }) {
+            place(g, speakers: speakers)
         }
-        items.append((0, .seat))
-        items.sort { $0.depth > $1.depth }
+        items.removeAll(keepingCapacity: true)
+        if showsField { addPins(g, colors, speakers: speakers, past: past) }
+        for index in speakers.indices { items.append((layers[index], -.infinity, .speaker(index))) }
+        items.append((seatLayer, -.infinity, .seat))
+        items.sort { $0.layer != $1.layer ? $0.layer < $1.layer : $0.depth > $1.depth }
 
         let stemWidth = 0.0065 * g.project(.zero).scale
-        for (_, item) in items {
+        for (_, _, item) in items {
             switch item {
-            case let .pin(base, tip, value, fade):
-                let a = g.project(base), b = g.project(tip)
-                let air = share(0.92 - 0.16 * tip.z) * fade
-                let stem = share((0.12 + 0.2 * value) * air / 0.32) * 0.32
-                canvas.line(a.point, b.point, width: stemWidth, color: mix(colors.background, colors.bed, stem))
-                heads.append((b.point, 0.17 * 0.19 * value.squareRoot() * b.scale,
-                              mix(colors.background, colors.bed, share((0.25 + 0.75 * value) * air))))
+            case let .stem(start, end, color):
+                canvas.line(g.project(start).point, g.project(end).point, width: stemWidth, color: color)
+            case let .head(tip, radius, color):
+                let p = g.project(tip)
+                heads.append((p.point, radius * p.scale, color))
             case let .speaker(index):
                 drawHeads(&canvas)
-                drawSpeaker(&canvas, g, colors, speakers[index], level: levels[speakers[index].channel])
+                drawSpeaker(&canvas, g, colors, speakers[index], cabinets[index], level: levels[speakers[index].channel])
             case .seat:
                 drawHeads(&canvas)
                 let seat = g.project(Vector(0, RoomGeometry.seat, 0))
@@ -279,11 +341,8 @@ final class RoomScene {
         }
     }
 
-    private func addPins(_ g: RoomGeometry, speakers: [SoundFieldView.Speaker], past: [SIMD16<Double>]) {
-        if builtFor.xScale != g.xScale || !builtFor.speakers.elementsEqual(speakers, by: {
-            $0.channel == $1.channel && $0.position == $1.position }) {
-            place(g, speakers: speakers)
-        }
+    private func addPins(_ g: RoomGeometry, _ colors: SoundFieldColors, speakers: [SoundFieldView.Speaker],
+                         past: [SIMD16<Double>]) {
         for lag in 0..<12 {
             for speaker in speakers {
                 let level = past[lag][speaker.channel]
@@ -309,14 +368,57 @@ final class RoomScene {
             let seed = pin.seed
             let back = seed.wall == .ceiling ? crowd * share((seed.base.z + 0.2) / 1.2) : 0
             let length = (seed.wall == .ceiling ? 0.28 : 0.36) * value * (1 - 0.45 * back)
-            var tip = seed.base
-            switch seed.wall {
-            case .front: tip.z -= length
-            case .side: tip.x -= (tip.x < 0 ? -1 : 1) * length / g.xScale
-            case .ceiling: tip.y -= length
-            }
-            items.append((tip.z, .pin(base: seed.base, tip: tip, value: value, fade: 1 - 0.45 * back)))
+            let tip = Self.tip(seed, length: length, g)
+            let air = share(0.92 - 0.16 * tip.z) * (1 - 0.45 * back)
+            let stem = share((0.12 + 0.2 * value) * air / 0.32) * 0.32
+            add(pin, tip: tip, g, stem: mix(colors.background, colors.bed, stem),
+                radius: Self.headRadius * value.squareRoot(),
+                head: mix(colors.background, colors.bed, share((0.25 + 0.75 * value) * air)))
         }
+    }
+
+    private static let headRadius = 0.17 * 0.19
+
+    private static func tip(_ seed: Seed, length: Double, _ g: RoomGeometry) -> Vector {
+        var tip = seed.base
+        switch seed.wall {
+        case .front: tip.z -= length
+        case .side: tip.x -= (tip.x < 0 ? -1 : 1) * length / g.xScale
+        case .ceiling: tip.y -= length
+        }
+        return tip
+    }
+
+    /// Puts a pin's stem and head before or after each cabinet they can meet. A stem that starts
+    /// behind one and reaches out in front of it is drawn whole before it and its front part again after.
+    private func add(_ pin: Standing, tip: Vector, _ g: RoomGeometry, stem: Vector, radius: Double,
+                     head: Vector) {
+        let base = pin.seed.base, stretch = Vector(g.xScale, 1, 1)
+        var byDepth = 0
+        while byDepth < barriers.count && barriers[byDepth] > tip.z { byDepth += 1 }
+        var stemMin = 0, stemMax = barriers.count, headMin = 0, headMax = barriers.count
+        var near = pin.near
+        while near != 0 {
+            let index = near.trailingZeroBitCount
+            near &= near - 1
+            let layer = layers[index]
+            let part = cabinets[index].uncovered(from: base * stretch, to: tip * stretch)
+            if part.head >= 1 || part.tail < 1 { headMin = max(headMin, layer + 1) }
+            else { headMax = min(headMax, layer) }
+            if part.head >= part.tail {
+                stemMin = max(stemMin, layer + 1)
+                continue
+            }
+            stemMax = min(stemMax, layer)
+            if part.head > 0 {
+                items.append((layer + 1, tip.z, .stem(base, mix(base, tip, part.head), color: stem)))
+            }
+            if part.tail < 1 {
+                items.append((layer + 1, tip.z, .stem(mix(base, tip, part.tail), tip, color: stem)))
+            }
+        }
+        items.append((max(stemMin, min(stemMax, byDepth)), tip.z, .stem(base, tip, color: stem)))
+        items.append((max(headMin, min(headMax, byDepth)), tip.z, .head(tip, radius: radius, color: head)))
     }
 
     /// Which pins stand clear of the cabinets and how much each speaker moves them. Only the
@@ -325,6 +427,27 @@ final class RoomScene {
         builtFor = (speakers.map { ($0.channel, $0.position) }, g.xScale)
         standing.removeAll(keepingCapacity: true)
         links.removeAll(keepingCapacity: true)
+        cabinets = speakers.map { Cabinet($0, geometry: g) }
+        let depths = speakers.map { $0.position.z - 0.3 } + [0]
+        let order = depths.indices.sorted { depths[$0] > depths[$1] }
+        barriers = order.map { depths[$0] }
+        layers = speakers.indices.map { order.firstIndex(of: $0)! }
+        seatLayer = order.firstIndex(of: speakers.count)!
+        // What each cabinet covers on screen, as the bounds of its corners.
+        func screen(_ p: Vector) -> SIMD2<Double> {
+            let q = g.project(Vector(p.x / g.xScale, p.y, p.z))
+            return SIMD2(Double(q.point.x), Double(q.point.y))
+        }
+        let outlines = cabinets.map { box in
+            var low = SIMD2(repeating: Double.infinity), high = -low
+            for corner in 0..<8 {
+                let p = screen(box.at(corner & 1 == 0 ? -box.a : box.a, corner & 2 == 0 ? -box.b : box.b,
+                                      corner & 4 == 0 ? -box.d : box.d))
+                low = pointwiseMin(low, p)
+                high = pointwiseMax(high, p)
+            }
+            return (low: low, high: high)
+        }
         let ear = Vector(0, RoomGeometry.ear, 0)
         let directions = speakers.map { unit($0.position - ear) }
         let stretch = Vector(g.xScale, 1, 1)
@@ -342,26 +465,28 @@ final class RoomScene {
                 links.append(Link(key: min(11, Int(angle / 60 * 0.2 / 0.03)) * 16 + speaker.channel,
                                   weight: exp(-(angle * angle) / (27 * 27))))
             }
-            standing.append(Standing(seed: seed, links: first..<links.count))
+            // The longest the pin gets, and its head around the end.
+            let tip = Self.tip(seed, length: seed.wall == .ceiling ? 0.28 : 0.36, g)
+            let from = screen(seed.base * stretch), to = screen(tip * stretch)
+            let margin = Self.headRadius * g.project(tip).scale
+            let low = pointwiseMin(from, to) - margin, high = pointwiseMax(from, to) + margin
+            var near: UInt16 = 0
+            for (index, box) in outlines.enumerated()
+            where all(low .<= box.high) && all(high .>= box.low) {
+                near |= 1 << index
+            }
+            standing.append(Standing(seed: seed, links: first..<links.count, near: near))
         }
     }
 
-    /// A small cabinet fixed to its wall and turned toward the listening point, the rear ones only
-    /// partly. Its sizes are measured in the room, so it keeps its shape when the room is stretched.
+    /// A small cabinet on its stub. Its sizes are measured in the room, so it keeps its shape when the
+    /// room is stretched.
     private func drawSpeaker(_ canvas: inout RoomCanvas, _ g: RoomGeometry, _ colors: SoundFieldColors,
-                             _ speaker: SoundFieldView.Speaker, level: Double) {
+                             _ speaker: SoundFieldView.Speaker, _ box: Cabinet, level: Double) {
         let place = speaker.position * Vector(g.xScale, 1, 1)
-        let wall: Vector = speaker.isOverhead ? Vector(0, -1, 0)
-            : abs(speaker.position.x) >= 1 ? Vector(place.x < 0 ? 1 : -1, 0, 0) : Vector(0, 0, -1)
-        // In a narrow room the cabinets shrink a little, or neighbours would cover each other.
         let size = min(1, g.xScale)
-        let mid = place + wall * (0.115 * size)
-        let toSeat = unit(Vector(-mid.x, RoomGeometry.seat - mid.y, -mid.z))
-        let facing = unit(Vector(toSeat.x, toSeat.y, min(toSeat.z, 0.12)))
-        let right = unit(cross3(speaker.isOverhead ? Vector(0, 0, 1) : Vector(0, 1, 0), facing))
-        let up = cross3(facing, right)
-        let a = 0.068 * size, b = (speaker.isOverhead ? 0.068 : 0.092) * size, d = 0.058 * size
-        func at(_ u: Double, _ v: Double, _ k: Double) -> Vector { mid + right * u + up * v + facing * k }
+        let (facing, right, up, a, b, d) = (box.facing, box.right, box.up, box.a, box.b, box.d)
+        func at(_ u: Double, _ v: Double, _ k: Double) -> Vector { box.at(u, v, k) }
         func project(_ p: Vector) -> (point: CGPoint, scale: Double) {
             g.project(Vector(p.x / g.xScale, p.y, p.z))
         }

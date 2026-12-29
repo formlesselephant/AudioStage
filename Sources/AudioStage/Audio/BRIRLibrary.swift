@@ -117,6 +117,7 @@ enum BRIRUsage: String, Sendable, Equatable {
 }
 
 enum BRIRCategory: String, Sendable, Equatable {
+    case virtual
     case preset
     case personal
 }
@@ -219,10 +220,20 @@ final class BRIRLibrary: @unchecked Sendable {
     private static let autoLevelHeadroomLinear: Double = 0.6683439175686146
 
     static let personalSubdirectoryName = "Personal"
+    static let virtualSubdirectoryName = "Virtual"
 
     let directoryURL: URL
     var personalDirectoryURL: URL {
         directoryURL.appendingPathComponent(Self.personalSubdirectoryName, isDirectory: true)
+    }
+    var virtualDirectoryURL: URL {
+        directoryURL.appendingPathComponent(Self.virtualSubdirectoryName, isDirectory: true)
+    }
+
+    private static func category(ofFilename filename: String) -> BRIRCategory {
+        if filename.hasPrefix("\(personalSubdirectoryName)/") { return .personal }
+        if filename.hasPrefix("\(virtualSubdirectoryName)/") { return .virtual }
+        return .preset
     }
 
     init(directoryURL: URL? = nil) {
@@ -240,6 +251,7 @@ final class BRIRLibrary: @unchecked Sendable {
     func ensureDirectoryExists() {
         try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: personalDirectoryURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: virtualDirectoryURL, withIntermediateDirectories: true)
     }
 
     func scanPresets() -> [BRIRPreset] {
@@ -273,11 +285,26 @@ final class BRIRLibrary: @unchecked Sendable {
             }
         }
 
+        if let virtualURLs = try? FileManager.default.contentsOfDirectory(
+            at: virtualDirectoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in virtualURLs {
+                guard Self.supportedExtensions.contains(url.pathExtension.lowercased()) else { continue }
+                let relName = "\(Self.virtualSubdirectoryName)/\(url.lastPathComponent)"
+                if let preset = try? inspectPreset(at: url, category: .virtual, relativeFilename: relName) {
+                    presets.append(preset)
+                }
+            }
+        }
+
+        let order: [BRIRCategory] = [.virtual, .preset, .personal]
         presets.sort { lhs, rhs in
             if lhs.category != rhs.category {
-                return lhs.category == .preset
+                return order.firstIndex(of: lhs.category)! < order.firstIndex(of: rhs.category)!
             }
-            if lhs.category == .preset {
+            if lhs.category != .personal {
                 let lr = Self.presetSortRank(lhs.displayName)
                 let rr = Self.presetSortRank(rhs.displayName)
                 if lr != rr { return lr < rr }
@@ -328,10 +355,9 @@ final class BRIRLibrary: @unchecked Sendable {
 
     func preset(forFilename filename: String?) -> BRIRPreset? {
         guard let filename, !filename.isEmpty else { return nil }
-        let isPersonal = filename.hasPrefix("\(Self.personalSubdirectoryName)/")
         let url = directoryURL.appendingPathComponent(filename)
         if FileManager.default.fileExists(atPath: url.path) {
-            return try? inspectPreset(at: url, category: isPersonal ? .personal : .preset, relativeFilename: filename)
+            return try? inspectPreset(at: url, category: Self.category(ofFilename: filename), relativeFilename: filename)
         }
         if let migrated = Self.legacyFilenameMap[filename] {
             let migratedURL = directoryURL.appendingPathComponent(migrated)

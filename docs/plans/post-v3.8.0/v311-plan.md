@@ -111,7 +111,7 @@
 
 | 步骤 | 内容 | 需要用户 |
 |---|---|---|
-| 1 · 第三批小改 | 房间菜单新增 `Virtual` 一组，排在真实房间之前，含 Studio - Ideal 与 Cinema - Ideal；修正小球与音箱的遮挡；AirPlay 不能用 Atmos，改为启用前说明，见[控制台](../../management/CONTROL.md) | 确认开工，试用后换房间、重存预设 apm2 |
+| 1 · 第三批小改 | 房间菜单新增 `Virtual` 一组，排在真实房间之前，含 Studio - Ideal 与 Cinema - Ideal；修正小球与音箱的遮挡；AirPlay 不能用 Atmos，改为启用前说明，见[控制台](../../management/CONTROL.md) | 代码已完成，等用户同意安装；试用后换房间、重存预设 apm2 |
 | 2 · 清理试听文件 | 个人房间里 10 个试听与原型文件，先核对没有设置或预设引用 | 确认删除 |
 | 3 · 耗电检查 | 待机、Stereo、Atmos、加 EQ、开 Monitor 各测几分钟，只读计数 | 配合放歌 |
 | 4 · v3.11 收尾 | 全量测试、更新文档、写给 audiostage research 的汇报 | 转发汇报 |

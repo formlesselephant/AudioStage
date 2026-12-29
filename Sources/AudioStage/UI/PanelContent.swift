@@ -587,6 +587,13 @@ final class PanelContent: NSObject, NSMenuDelegate {
         }
         add("Built-in", nil)
 
+        let virtual = presets.filter { $0.category == .virtual }
+        if !virtual.isEmpty {
+            targetMenu.addItem(.separator())
+            targetMenu.addItem(NSMenuItem.sectionHeader(title: "Virtual"))
+            for preset in virtual { add(preset.menuTitle, preset.filename) }
+        }
+
         let standard = presets.filter { $0.category == .preset }
         let personal = presets.filter { $0.category == .personal }
 

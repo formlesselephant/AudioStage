@@ -95,6 +95,22 @@ struct SoundFieldTests {
         }
     }
 
+    @Test("A cabinet covers what hangs on the wall beside it, not what reaches out in front of it")
+    func occlusion() throws {
+        let geometry = RoomGeometry(stage: SoundFieldView.stage(in: CGSize(width: 900, height: 560)))
+        let speakers = SoundFieldView.speakers(isMultichannel: true, roomMask: nil)
+        let side = try #require(speakers.first { $0.label == "Ls" })
+        let box = Cabinet(side, geometry: geometry)
+        // A stem from the wall level with the box and behind it: hidden at the wall, clear at its far end.
+        let wall = Vector(-geometry.xScale, side.position.y, side.position.z + 0.17)
+        let part = box.uncovered(from: wall, to: wall + Vector(0.36, 0, 0))
+        #expect(part.head == 0 && part.tail > 0 && part.tail < 1)
+        // In front of the box, nearer the eye, all of it shows.
+        let near = wall + Vector(0, 0, -0.34)
+        let clear = box.uncovered(from: near, to: near + Vector(0.36, 0, 0))
+        #expect(clear.head >= clear.tail)
+    }
+
     @Test("The chosen view is remembered")
     func rememberedView() {
         let values = MemoryTestValues()

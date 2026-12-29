@@ -20,6 +20,8 @@ struct FaultFacts {
     var roomFailed = false
     var atmosFold = false
     var clockFailed = false
+    /// Atmos is asked for while the output is AirPlay.
+    var airPlayAtmos = false
     var start: StartFailure? = nil
 
     /// The render engine holds back the sound only while a needed unit is absent or unusable.
@@ -29,11 +31,12 @@ struct FaultFacts {
 enum AutoRetryKind: Hashable { case plugin, room, save, start }
 
 enum Fault: Equatable {
-    case clock, notSaved, settingsUnread, captureDenied, roomFailed, settingsDamaged, presetFailed, startFailed
+    case airPlayAtmos, clock, notSaved, settingsUnread, captureDenied, roomFailed, settingsDamaged, presetFailed, startFailed
     case pluginMissing(String)
     case pluginStopped(String)
 
     static func detect(_ f: FaultFacts) -> Fault? {
+        if f.airPlayAtmos { return .airPlayAtmos }
         if f.clockFailed { return .clock }
         if f.issue == .saveFailed || f.profile == .write { return .notSaved }
         if f.profile == .read { return .settingsUnread }
@@ -61,6 +64,7 @@ enum Fault: Equatable {
     func summary(muted: Bool) -> String {
         let tail = muted ? " · Muted" : ""
         return switch self {
+        case .airPlayAtmos: "Atmos can't play over AirPlay"
         case .clock: "This DAC cannot run at 96, 48 or 44.1 kHz"
         case .notSaved: "Settings were not saved"
         case .settingsUnread: "Settings could not be read"
@@ -77,7 +81,7 @@ enum Fault: Equatable {
 
     var action: PanelAction {
         switch self {
-        case .clock: .useStereo
+        case .airPlayAtmos, .clock: .useStereo
         case .notSaved: .retrySave
         case .captureDenied: .openPrivacySettings
         case .roomFailed: .chooseRoom
@@ -94,7 +98,7 @@ enum Fault: Equatable {
         case .roomFailed: .room
         case .notSaved: .save
         case .startFailed: .start
-        case .clock, .settingsUnread, .captureDenied, .settingsDamaged, .presetFailed, .pluginMissing: nil
+        case .airPlayAtmos, .clock, .settingsUnread, .captureDenied, .settingsDamaged, .presetFailed, .pluginMissing: nil
         }
     }
 }

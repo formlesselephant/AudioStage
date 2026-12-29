@@ -120,8 +120,7 @@ protocol ReceiverListenerIO: AnyObject {
         case kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypePCI,
              kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypeThunderbolt,
              kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort,
-             kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
-             kAudioDeviceTransportTypeAirPlay: return true
+             kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return true
         default: return false
         }
     }
@@ -476,6 +475,12 @@ final class VirtualReceiverManager {
         guard isEngaged, let type = devices.transport(savedPhysicalOutputID),
               type == kAudioDeviceTransportTypeBluetooth || type == kAudioDeviceTransportTypeBluetoothLE else { return nil }
         return savedPhysicalOutputUID
+    }
+
+    /// macOS drops AirPlay as soon as it stops being the default output, and Atmos has to make the
+    /// receiver the default. So it must not even be tried there.
+    func refusesAtmos(_ id: AudioDeviceID) -> Bool {
+        devices.transport(id) == kAudioDeviceTransportTypeAirPlay
     }
 
     /// Cheap point check for callers holding a receiver across a clock or graph transition.

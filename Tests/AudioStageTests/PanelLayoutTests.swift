@@ -222,6 +222,17 @@ struct PanelLayoutTests {
         #expect(!(content.stageButton.menu?.items.map(\.title).contains("Personal") ?? true))
     }
 
+    @Test("Virtual rooms have their own group between Built-in and Rooms")
+    func virtualRooms() {
+        let content = PanelContent(actions: .init())
+        var model = Self.stereo()
+        model.availableBRIRPresets = [Self.room("Studio - Ideal", .virtual), Self.room("Studio - BBC")]
+        content.apply(model)
+        let titles = content.stageButton.menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+        #expect(titles.firstIndex(of: "Virtual") == titles.firstIndex(of: "Built-in").map { $0 + 1 })
+        #expect((titles.firstIndex(of: "Virtual") ?? .max) < (titles.firstIndex(of: "Rooms") ?? 0))
+    }
+
     @Test("Only a new overrun counts, and for a few seconds")
     func overruns() {
         var watch = OverrunWatch()

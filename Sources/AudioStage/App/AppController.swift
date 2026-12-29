@@ -2527,6 +2527,8 @@ extension AppController {
             return .running(.selectedProcesses(includedProcessIDs: included))
 
         case .atmos714:
+            // Before any clock, layout or default-output write: the Mac keeps playing as it is.
+            if let realDevice, virtualReceiver.refusesAtmos(realDevice.id) { return .paused }
             guard let realDevice, let virtualDevice = virtualReceiver.findVirtualReceiverDevice() else {
                 return .waitingForAudio
             }
@@ -2964,6 +2966,9 @@ extension AppController {
         facts.roomFailed = brirLoadError != nil
         facts.atmosFold = pipeline.isUsingAtmosFold && pipeline.isLiveMultichannelActive
         facts.clockFailed = failedClock != nil && preferences.sourceMode == .atmos714
+        if preferences.sourceMode == .atmos714, case .paused(let device) = pipeline.state {
+            facts.airPlayAtmos = preferences.isDeviceEnabled(device.uid) && virtualReceiver.refusesAtmos(device.id)
+        }
         return facts
     }
 

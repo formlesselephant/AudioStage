@@ -29,6 +29,8 @@ struct FaultStatusTests {
             ("save state", facts { $0.issue = .saveFailed }, "Settings were not saved", .retrySave),
             ("save profile", facts { $0.profile = .write }, "Settings were not saved", .retrySave),
             ("read profile", facts { $0.profile = .read; $0.awaitingPlugin = true }, "Settings could not be read", .reconnect),
+            ("airplay", facts { $0.running = false; $0.airPlayAtmos = true; $0.clockFailed = true },
+             "Atmos can't play over AirPlay", .useStereo),
             ("clock", facts { $0.running = false; $0.clockFailed = true },
              "This DAC cannot run at 96, 48 or 44.1 kHz", .useStereo),
             ("capture", facts { $0.running = false; $0.start = .captureDenied },
