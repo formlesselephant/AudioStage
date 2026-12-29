@@ -29,6 +29,7 @@
 - **AirPlay 不能用 Atmos（代码已改，待真机确认）**（用户 2026-12-29 报告，先记录，未改代码）：输出为 Walkman (Cinder)，经 AirPlay，44.1 kHz；面板报「This DAC cannot run at 96, 48 or 44.1 kHz」。读代码判断：`VirtualReceiverManager.hasPhysicalTransport` 的连接类型清单没有 AirPlay，`allowsClockChange` 因此拒绝，还没尝试 44.1 kHz；现场 BlackHole 停在 96 kHz，与此相符。提示文字说错了原因。**用户已定放行**，用途主要是听歌，不看视频。动手前要查 AirPlay 的延迟和时钟稳定性。
 - **虚拟录音棚方向确定为重点研究**：用户比较后认为 A、B 是两种风格，「直接认真听歌的话我会选A，A的低频更紧实，混响没有那么重」，B 是空间感方向，可能更适合看电影。A、B 只是原型，**不直接改**；先调研和实验，再正式制作。成果还要供用户的 HRTF 项目复用。用户另要求评估用 Apple 耳机陀螺仪做头部追踪，不要求一定实现。调研由子任务进行，报告写入 [virtual-rooms](../plans/post-v3.8.0/research/virtual-rooms.md)。
 - **第一批小改已完成，未安装**：AirPlay 加入可用 Atmos 的连接类型；Monitor 小球行程加大到 1.5 倍（墙面 0.36，顶面 0.28），离屏对比过 2 倍，顶面会挤成一团。299 项隔离测试全部通过。只有真机能确认：AirPlay 能否锁在 44.1 kHz、切歌和断连是否稳、音量是否只有一处生效、R-02 会不会再现。
+- **研究重心更改**：用户决定重心放在 Ideal 类虚拟房间，不再校正原有真实 BRIR；现有房间保持原样，只作对照。顺序见[规划](../plans/post-v3.8.0/v311-plan.md)。
 - **下一步停点**：安装这一批前问用户；9.1.6 小测是重要转折点，工具为 `Scripts/atmos-layout-check.swift`，运行会临时改 BlackHole 布局，须用户同意并配合放歌。耗电等用户另说。
 - **试用重点**：面板各行和 Stage 展开、Save、Reset、切换预设与 Source、设置 Rooms 栏、Monitor、插件窗口标题。真实故障（插件崩溃、DAC 断开）尚未在真机验证。
 
