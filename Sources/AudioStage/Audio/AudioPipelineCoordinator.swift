@@ -91,6 +91,7 @@ final class AudioPipelineCoordinator {
     func setOutputGainLinear(_ gain: Float) { renderEngine.setOutputGainLinear(gain); invalidateGainIntent() }
     var clipCount: UInt64 { renderEngine.clipCount }
     var hasAUOutputFault: Bool { renderEngine.hasAUOutputFault }
+    var isAwaitingAU: Bool { renderEngine.isAwaitingAU }
     var isUsingAtmosFold: Bool { renderEngine.isUsingAtmosFold }
     func resetClipCount() { renderEngine.resetClipCount() }
     func readTelemetrySnapshot() -> RenderTelemetrySnapshot { renderEngine.readTelemetrySnapshot() }

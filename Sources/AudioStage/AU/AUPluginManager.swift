@@ -222,6 +222,7 @@ final class AUPluginManager {
     private(set) var audioUnit: (any AUHostUnit)?
     private(set) var currentSampleRate: Double = 48_000
     var activeDeviceUID: String? { ownership.deviceUID }
+    var stateIssue: AUStateIssue? { ownership.issue }
     var stateError: String? { ownership.issue?.rawValue }
     var hasUnsavedState: Bool { ownership.hasUnsavedState }
     /// UI notification only; do not change the route from this callback.

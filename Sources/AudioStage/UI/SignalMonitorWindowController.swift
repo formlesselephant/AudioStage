@@ -12,6 +12,19 @@ struct SignalMonitorState: Sendable {
     var telemetry: RenderTelemetrySnapshot = RenderTelemetrySnapshot()
 }
 
+/// True for a few seconds after a block missed its time.
+struct OverrunWatch {
+    private var count: UInt64?
+    private var seen = -Double.infinity
+
+    mutating func isRecent(count new: UInt64, now: Double) -> Bool {
+        // The first reading may hold overruns from long ago.
+        if let count, new > count { seen = now }
+        count = new
+        return now - seen < 3
+    }
+}
+
 @MainActor
 private final class SignalMonitorPanel: NSPanel {
     var onCommandB: () -> Void = {}
@@ -71,6 +84,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     private var showsTopView: Bool
     var onTopViewChanged: (Bool) -> Void = { _ in }
     private var lastFrame: CFTimeInterval = 0
+    private var overruns = OverrunWatch()
     private let badge = NSButton(title: "", target: nil, action: nil)
 
     var stateProvider: () -> SignalMonitorState = { SignalMonitorState() }
@@ -110,6 +124,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     func hide() {
         stopTimer()
         fieldView.reset()
+        overruns = OverrunWatch()
         isHovering = false // No exit event arrives for a window that goes away.
         fieldView.showsNames = false
         fieldView.showsFooter = false
@@ -195,10 +210,12 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             if refreshInterval != interval { startTimer(every: interval) }
         }
 
+        // Read on every pass, so that a clip badge does not leave the count behind.
+        let overran = overruns.isRecent(count: t.overrunCount, now: now)
         if t.clipCount > 0 {
             showBadge("Clip · \(t.clipCount)", .systemOrange, "Click to clear")
-        } else if state.isRunning && t.dspLoadPercent >= 80 {
-            showBadge("High Load", .systemRed, "Processing is close to its time limit")
+        } else if overran && state.isRunning {
+            showBadge("High Load", .systemRed, "\(t.overrunCount) audio blocks took longer than their time")
         } else if state.isRunning && (!t.isBypassed || t.isDiscreteAtmos) && t.limiterGRdB <= -0.1 {
             showBadge("Limiting", .systemYellow, String(format: "Peaks reduced by %.1f dB", -t.limiterGRdB))
         } else {
@@ -258,7 +275,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         let delay = Double(frames) / max(8_000, t.sampleRate) * 1000
         let peak = max(t.outPeakL, t.outPeakR)
         var parts = [rate, String(format: "%.1f ms", delay),
-                     String(format: "Load %.0f%%", max(0, min(99.9, t.dspLoadPercent))),
+                     String(format: "Load %.0f%%", max(0, min(999, t.dspPeakLoadPercent))),
                      peak > 1e-5 ? String(format: "Peak %.1f dB", 20 * log10f(peak)) : "Peak -∞"]
         if let delta = t.gainDeltaDB {
             let rounded = (delta * 10).rounded() / 10

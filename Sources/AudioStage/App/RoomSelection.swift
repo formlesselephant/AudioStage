@@ -39,18 +39,35 @@ struct RoomRequest: Sendable {
 @MainActor
 final class RoomSelection {
     private var pending: Task<Void, Never>?
+    private var latest: UInt64 = 0
+    private(set) var isBusy = false
+    var onIdle: () -> Void = {}
 
     static func mode(_ current: SpatialMode, hasSurround: Bool) -> SpatialMode {
         return current.usesSurroundHRTF && !hasSurround ? .nearfield : current
     }
 
-    func cancel() { pending?.cancel() }
+    func cancel() {
+        pending?.cancel()
+        isBusy = false
+    }
+
+    func wait() async { await pending?.value }
 
     @discardableResult
     func submit(_ reconcile: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = pending
         previous?.cancel()
+        latest &+= 1
+        let ticket = latest
+        isBusy = true
         let next = Task { @MainActor in
+            defer {
+                if ticket == self.latest && self.isBusy {
+                    self.isBusy = false
+                    self.onIdle()
+                }
+            }
             // A published crossfade can still commit after cancellation. Compare the
             // desired pair with actual engines only after that commit has retired.
             await previous?.value

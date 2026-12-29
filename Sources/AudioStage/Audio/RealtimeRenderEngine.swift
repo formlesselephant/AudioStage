@@ -29,6 +29,10 @@ struct RenderTelemetrySnapshot: Sendable {
     var limiterLookaheadFrames: Int = 0
     var clipCount: UInt64 = 0
     var dspLoadPercent: Float = 0.0
+    /// Highest block load of about the last two seconds, which the average above hides.
+    var dspPeakLoadPercent: Float = 0.0
+    /// Blocks that took longer than the audio they made.
+    var overrunCount: UInt64 = 0
 }
 
 /// Result of a 3.5-second integrated `Match Dry Level` measurement, including pre-limiter wet peak.
@@ -118,6 +122,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let foldActive = Atomic<Bool>(false)
     var hasAUOutputFault: Bool { auFault.load(ordering: .acquiring) }
     var isUsingAtmosFold: Bool { foldActive.load(ordering: .acquiring) }
+    /// The render path outputs silence until a selected unit is back.
+    var isAwaitingAU: Bool {
+        auRevoked.load(ordering: .acquiring) || (!hasAURenderBlock && auRequired.load(ordering: .acquiring))
+    }
     func requireAU(_ required: Bool) {
         auRevoked.store(required, ordering: .releasing)
         auRequired.store(required, ordering: .releasing)
@@ -212,6 +220,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let dryRMSBits = Atomic<UInt32>(0)
     private let wetRMSBits = Atomic<UInt32>(0)
     private let dspLoadBits = Atomic<UInt32>(0)
+    private let dspPeakBits = Atomic<UInt32>(0)
+    private let overrunCountAtomic = Atomic<UInt64>(0)
     private let chRMS0Bits = Atomic<UInt32>(0)
     private let chRMS1Bits = Atomic<UInt32>(0)
     private let chRMS2Bits = Atomic<UInt32>(0)
@@ -366,6 +376,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private var rtDryPower: Double = 0.0
     private var rtWetPower: Double = 0.0
     private var rtDSPLoadPercent: Float = 0.0
+    private var rtDSPPeakPercent: Float = 0.0
     private var rtMeasureDrySumSq: Double = 0.0
     private var rtMeasureWetSumSq: Double = 0.0
     private var rtMeasureWetPeak: Float = 0.0
@@ -567,6 +578,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 wetRMSBits.store(0, ordering: .relaxed)
                 limiterGRdBBits.store(0, ordering: .relaxed)
                 dspLoadBits.store(0, ordering: .relaxed)
+                dspPeakBits.store(0, ordering: .relaxed)
+                overrunCountAtomic.store(0, ordering: .relaxed)
             }
         }
     }
@@ -639,7 +652,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             limiterGRdB: Float(bitPattern: limiterGRdBBits.load(ordering: .relaxed)),
             limiterLookaheadFrames: limiterLookaheadFramesAtomic.load(ordering: .relaxed),
             clipCount: clipCountAtomic.load(ordering: .relaxed),
-            dspLoadPercent: Float(bitPattern: dspLoadBits.load(ordering: .relaxed))
+            dspLoadPercent: Float(bitPattern: dspLoadBits.load(ordering: .relaxed)),
+            dspPeakLoadPercent: Float(bitPattern: dspPeakBits.load(ordering: .relaxed)),
+            overrunCount: overrunCountAtomic.load(ordering: .relaxed)
         )
     }
 
@@ -816,6 +831,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         rtDryPower = 0.0
         rtWetPower = 0.0
         rtDSPLoadPercent = 0.0
+        rtDSPPeakPercent = 0.0
+        dspPeakBits.store(0, ordering: .relaxed)
+        overrunCountAtomic.store(0, ordering: .relaxed)
         prepareForFadeIn(waitForSignal: false)
     }
 
@@ -1733,6 +1751,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let instantLoad = Float((elapsedNsec / budgetNsec) * 100.0)
         rtDSPLoadPercent += 0.15 * (instantLoad - rtDSPLoadPercent)
         dspLoadBits.store(rtDSPLoadPercent.bitPattern, ordering: .relaxed)
+        rtDSPPeakPercent = max(instantLoad, rtDSPPeakPercent * Float(exp(-blockSec / 0.7)))
+        dspPeakBits.store(rtDSPPeakPercent.bitPattern, ordering: .relaxed)
+        if instantLoad > 100 { overrunCountAtomic.wrappingAdd(1, ordering: .relaxed) }
     }
 
     /// Only while the IOProc is stopped: sets the coefficients and clears the history.

@@ -4,7 +4,7 @@ import AppKit
 /// choice, and a popover always draws an arrow, so this is a plain panel with system controls.
 @MainActor
 final class ControlPanel: NSPanel, NSWindowDelegate {
-    static let width: CGFloat = 320
+    static let width: CGFloat = 360
     /// Long names may widen it this far.
     static let maxWidth: CGFloat = 440
 
@@ -172,14 +172,15 @@ final class GainSlider: NSView {
     }
 
     private let slider = Slider()
+    var track: NSSlider { slider }
     private let nameLabel: NSTextField
-    private let valueLabel = NSTextField(labelWithString: "")
+    let valueLabel = NSTextField(labelWithString: "")
     let resetButton = NSButton()
     private var lastSent: Float?
     private var shown: Float?
     var onChange: (_ db: Float, _ finished: Bool) -> Void = { _, _ in }
 
-    /// `accessory` sits on the name's line, before the reset icon.
+    /// `accessory` sits on the name's line, in the panel's action column.
     init(range: ClosedRange<Float>, label: String, accessory: NSView? = nil) {
         nameLabel = NSTextField(labelWithString: label)
         super.init(frame: .zero)
@@ -212,24 +213,28 @@ final class GainSlider: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // The name's line is as tall as a button, with or without one.
+        let line = NSButton(title: "Match", target: nil, action: nil).intrinsicContentSize.height
         NSLayoutConstraint.activate([
-            nameLabel.topAnchor.constraint(equalTo: topAnchor),
+            nameLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: line / 2),
             nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor,
+                                                 constant: -(PanelColumns.action + PanelColumns.spacing)),
             valueLabel.firstBaselineAnchor.constraint(equalTo: nameLabel.firstBaselineAnchor),
             valueLabel.widthAnchor.constraint(equalToConstant: 66),
             resetButton.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
             resetButton.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
             resetButton.widthAnchor.constraint(equalToConstant: 16),
             resetButton.heightAnchor.constraint(equalToConstant: 16),
-            slider.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
+            slider.topAnchor.constraint(equalTo: topAnchor, constant: line + 4),
             slider.leadingAnchor.constraint(equalTo: leadingAnchor),
             slider.trailingAnchor.constraint(equalTo: trailingAnchor),
             slider.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
         if let accessory {
             NSLayoutConstraint.activate([
-                accessory.trailingAnchor.constraint(equalTo: resetButton.leadingAnchor, constant: -4),
+                accessory.trailingAnchor.constraint(equalTo: trailingAnchor),
+                accessory.widthAnchor.constraint(equalToConstant: PanelColumns.action),
                 accessory.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor)
             ])
         }

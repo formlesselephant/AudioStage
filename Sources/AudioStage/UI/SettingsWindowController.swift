@@ -10,6 +10,9 @@ final class SettingsWindowController: NSObject {
         var onToggleAutoClipGuard: () -> Void = {}
         var onSelectAtmosMode: (AtmosMode) -> Void = { _ in }
         var onToggleLaunchAtLogin: () -> Void = {}
+        var onToggleRoomLevel: () -> Void = {}
+        var onImportRoom: () -> Void = {}
+        var onOpenRoomsFolder: () -> Void = {}
         var onReconnect: () -> Void = {}
     }
 
@@ -21,6 +24,9 @@ final class SettingsWindowController: NSObject {
     private let atmosMode = NSPopUpButton(frame: .zero, pullsDown: false)
     private let launchAtLogin = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
     private let reconnect = NSButton(title: "Reconnect", target: nil, action: nil)
+    private let roomLevel = NSButton(checkboxWithTitle: "Match room loudness", target: nil, action: nil)
+    private let importRoom = NSButton(title: "Import Room…", target: nil, action: nil)
+    private let roomsFolder = NSButton(title: "Open Rooms Folder", target: nil, action: nil)
     private var window: NSWindow?
 
     init(actions: Actions) {
@@ -38,7 +44,10 @@ final class SettingsWindowController: NSObject {
     }
 
     func apply(_ model: MenuBarViewModel) {
-        guard isVisible else { return }
+        if isVisible { fill(model) }
+    }
+
+    func fill(_ model: MenuBarViewModel) {
         device.title = model.activeDeviceName.map { "Use AudioStage on \($0)" } ?? "Use AudioStage on This Device"
         device.isEnabled = model.canToggleDeviceTakeover
         device.state = model.isEnabledForDevice ? .on : .off
@@ -49,13 +58,16 @@ final class SettingsWindowController: NSObject {
         atmosMode.isEnabled = !model.isAtmos714Active
         atmosMode.selectItem(at: AtmosMode.allCases.firstIndex(of: model.atmosMode) ?? 0)
         launchAtLogin.state = model.isLaunchAtLoginEnabled ? .on : .off
-        reconnect.isEnabled = model.canReconnect && model.outputChoice == nil
+        reconnect.isEnabled = model.canReconnect
+        roomLevel.state = model.isBRIRAutoLevelEnabled ? .on : .off
     }
 
-    private func makeWindow() -> NSWindow {
+    func makeWindow() -> NSWindow {
         for (button, action) in [(device, #selector(toggleDevice)), (autoRate, #selector(toggleRate)),
                                  (autoStandby, #selector(toggleStandby)), (clipGuard, #selector(toggleGuard)),
-                                 (launchAtLogin, #selector(toggleLaunch)), (reconnect, #selector(reconnectNow))] {
+                                 (launchAtLogin, #selector(toggleLaunch)), (reconnect, #selector(reconnectNow)),
+                                 (roomLevel, #selector(toggleRoomLevel)), (importRoom, #selector(importRoomFile)),
+                                 (roomsFolder, #selector(openRoomsFolder))] {
             button.target = self
             button.action = action
         }
@@ -68,12 +80,15 @@ final class SettingsWindowController: NSObject {
 
         func label(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
         let empty = NSGridCell.emptyContentView
+        let roomButtons = NSStackView(views: [importRoom, roomsFolder])
         let grid = NSGridView(views: [
             [label("Device:"), device],
             [empty, reconnect],
             [label("Playback:"), autoRate],
             [empty, autoStandby],
             [empty, clipGuard],
+            [label("Rooms:"), roomLevel],
+            [empty, roomButtons],
             [label("Atmos in stereo:"), atmosMode],
             [label("General:"), launchAtLogin]
         ])
@@ -81,7 +96,7 @@ final class SettingsWindowController: NSObject {
         grid.columnSpacing = 10
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
-        for row in [2, 5, 6] { grid.row(at: row).topPadding = 10 }
+        for row in [2, 5, 7, 8] { grid.row(at: row).topPadding = 10 }
         grid.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
         content.addSubview(grid)
@@ -109,6 +124,9 @@ final class SettingsWindowController: NSObject {
     @objc private func toggleGuard() { actions.onToggleAutoClipGuard() }
     @objc private func toggleLaunch() { actions.onToggleLaunchAtLogin() }
     @objc private func reconnectNow() { actions.onReconnect() }
+    @objc private func toggleRoomLevel() { actions.onToggleRoomLevel() }
+    @objc private func importRoomFile() { actions.onImportRoom() }
+    @objc private func openRoomsFolder() { actions.onOpenRoomsFolder() }
     @objc private func selectMode() { actions.onSelectAtmosMode(AtmosMode.allCases[max(0, atmosMode.indexOfSelectedItem)]) }
 }
 

@@ -217,6 +217,7 @@ final class PreferencesStore {
     private let signalMonitorPinnedKey = "AudioStage.signalMonitorPinned"
     private let signalMonitorSoundFieldKey = "AudioStage.signalMonitorSoundField"
     private let signalMonitorTopViewKey = "AudioStage.signalMonitorTopView"
+    private let stageOptionsKey = "AudioStage.showsStageOptions"
     private let spatialModeKey = "AudioStage.spatialMode"
     private let wideEnvelopmentKey = "AudioStage.wideEnvelopmentEnabled"
     private let centerFocusKey = "AudioStage.centerFocusEnabled"
@@ -433,6 +434,25 @@ final class PreferencesStore {
     var showsMonitorTopView: Bool {
         get { defaults.bool(forKey: signalMonitorTopViewKey) }
         set { defaults.set(newValue, forKey: signalMonitorTopViewKey) }
+    }
+
+    private let pluginNamesKey = "AudioStage.pluginNames"
+
+    /// Kept so that an uninstalled plugin can still be named.
+    func pluginName(for id: String) -> String? {
+        (defaults.object(forKey: pluginNamesKey) as? [String: String])?[id]
+    }
+
+    func rememberPluginName(_ name: String, for id: String) {
+        var names = defaults.object(forKey: pluginNamesKey) as? [String: String] ?? [:]
+        guard names[id] != name else { return }
+        names[id] = name
+        defaults.set(names, forKey: pluginNamesKey)
+    }
+
+    var showsStageOptions: Bool {
+        get { defaults.bool(forKey: stageOptionsKey) }
+        set { defaults.set(newValue, forKey: stageOptionsKey) }
     }
 
     var isSignalMonitorPinned: Bool {
