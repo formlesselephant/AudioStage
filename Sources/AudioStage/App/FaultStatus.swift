@@ -61,7 +61,7 @@ enum Fault: Equatable {
     func summary(muted: Bool) -> String {
         let tail = muted ? " · Muted" : ""
         return switch self {
-        case .clock: "This DAC cannot run at 96 or 48 kHz"
+        case .clock: "This DAC cannot run at 96, 48 or 44.1 kHz"
         case .notSaved: "Settings were not saved"
         case .settingsUnread: "Settings could not be read"
         case .captureDenied: "Audio capture is not allowed"

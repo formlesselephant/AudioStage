@@ -159,3 +159,23 @@ import Testing
         #expect(stuck.uid == "BuiltInSpeakerDevice" && chosen.uid == "USB")
     }
 }
+
+@MainActor @Suite("Focus after a prompt") struct FocusReturnTests {
+    @Test func aFlowOfModalsReturnsOnceToTheAppBeforeTheFirst() {
+        var front = "Music"
+        var returned: [String] = []
+        let focus = FocusReturn {
+            let before = front
+            front = "AudioStage"
+            return { returned.append(before) }
+        }
+        focus {
+            _ = focus.modal { 1 }
+            focus { _ = focus.modal { 2 } }
+            #expect(returned.isEmpty)
+        }
+        #expect(returned == ["Music"])
+        focus {} // No modal, nothing to give back.
+        #expect(returned == ["Music"])
+    }
+}

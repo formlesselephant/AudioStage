@@ -178,6 +178,9 @@ final class AppController: AURequestHost {
         showsTopView: preferences.showsMonitorTopView
     )
     private let streamObserver = AppleMusicStreamObserver()
+    private lazy var earPause = EarPauseObserver(
+        output: { [weak self] in self?.earPauseOutput() },
+        isPlaying: { [weak self] in self?.pipeline.hasRecentInputSignal == true })
     private let sampleRateController = SampleRateController()
 
     private var statusBarController: StatusBarController?
@@ -550,6 +553,7 @@ final class AppController: AURequestHost {
         if stopped && pipeline.detachAU() && saved { pluginManager.unloadCurrentPlugin() }
         hold.end()
         hold.unmute()
+        earPause.stop() // Last: a refresh on the way out would start it again.
     }
 
     // MARK: - User Actions
@@ -1039,6 +1043,10 @@ extension AppController {
     }
 
     private func selectPreset(_ id: UUID) {
+        PresetPrompts.focus { switchPreset(to: id) }
+    }
+
+    private func switchPreset(to id: UUID) {
         guard let uid = editableProfileUID, !routeBlocked, let preset = presets.preset(id) else { return }
         let unsaved = unsavedPreset(for: uid)
         if unsaved == nil, pendingPreset == nil, let link = preferences.presetLink(for: uid),
@@ -1092,6 +1100,10 @@ extension AppController {
     }
 
     @discardableResult private func savePresetAs() -> Bool {
+        PresetPrompts.focus { saveAsNewPreset() }
+    }
+
+    private func saveAsNewPreset() -> Bool {
         guard pendingPreset == nil, let uid = editableProfileUID,
               let name = PresetPrompts.name(title: "Save as New Preset", initial: "", action: "Save"),
               pendingPreset == nil, editableProfileUID == uid else { return false }
@@ -1102,6 +1114,10 @@ extension AppController {
     }
 
     private func renamePreset() {
+        PresetPrompts.focus { askNewName() }
+    }
+
+    private func askNewName() {
         guard let uid = editableProfileUID, let preset = presets.preset(preferences.presetLink(for: uid)?.presetID),
               let name = PresetPrompts.name(title: "Rename Preset", initial: preset.name, action: "Rename") else { return }
         do { try presets.rename(preset.id, to: name) } catch { PresetPrompts.show(error) }
@@ -1109,6 +1125,10 @@ extension AppController {
     }
 
     private func deletePreset() {
+        PresetPrompts.focus { confirmAndDeletePreset() }
+    }
+
+    private func confirmAndDeletePreset() {
         guard let uid = editableProfileUID, let preset = presets.preset(preferences.presetLink(for: uid)?.presetID),
               PresetPrompts.confirmDelete(preset.name) else { return }
         do { try presets.delete(preset.id) } catch { PresetPrompts.show(error); return }
@@ -1119,20 +1139,26 @@ extension AppController {
     }
 
     private func exportPresets() {
-        NSApp.activate(ignoringOtherApps: true)
+        PresetPrompts.focus { writePresetArchive() }
+    }
+
+    private func writePresetArchive() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "AudioStage Presets"
         panel.allowedContentTypes = [.propertyList]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard PresetPrompts.focus.modal(panel.runModal) == .OK, let url = panel.url else { return }
         do { try presets.archive().write(to: url, options: .atomic) }
         catch { PresetPrompts.show(error, title: "Presets Not Exported") }
     }
 
     private func importPresets() {
-        NSApp.activate(ignoringOtherApps: true)
+        PresetPrompts.focus { readPresetArchive() }
+    }
+
+    private func readPresetArchive() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.propertyList]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard PresetPrompts.focus.modal(panel.runModal) == .OK, let url = panel.url else { return }
         do {
             let result = try presets.restore(Data(contentsOf: url))
             let rooms = Set(availableBRIRPresets.map(\.filename))
@@ -1165,6 +1191,7 @@ extension AppController {
             virtualReceiver.disengageWithoutRestoringDefault()
         }
         pipeline.stop()
+        earPause.stop()
         OutputHold.leaveReceiver()
         syncPluginLifecycleForCurrentState()
         return true
@@ -1459,7 +1486,10 @@ extension AppController {
     }
 
     private func importBRIRFile() {
-        NSApp.activate(ignoringOtherApps: true)
+        PresetPrompts.focus { chooseBRIRFile() }
+    }
+
+    private func chooseBRIRFile() {
         let panel = NSOpenPanel()
         panel.title = "Import BRIR"
         panel.message = "Select a 4ch, 7ch, 14ch HeSuVi, or 22ch Atmos 7.1.4 WAV, AIFF, or CAF impulse response."
@@ -1468,7 +1498,7 @@ extension AppController {
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.wav, .aiff, UTType(filenameExtension: "caf") ?? .audio]
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard PresetPrompts.focus.modal(panel.runModal) == .OK, let url = panel.url else { return }
 
         do {
             let imported = try brirLibrary.importBRIR(from: url)
@@ -1484,7 +1514,7 @@ extension AppController {
             alert.messageText = "Unable to Import BRIR"
             alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: "OK")
-            alert.runModal()
+            _ = PresetPrompts.focus.modal(alert.runModal)
         }
     }
 
@@ -1959,6 +1989,12 @@ extension AppController {
         }
     }
 
+    /// macOS pauses for a removed AirPod only while the headphones are its default output.
+    private func earPauseOutput() -> String? {
+        guard preferences.sourceMode == .atmos714, !isSystemSleeping, !hold.isActive else { return nil }
+        return virtualReceiver.engagedBluetoothOutput
+    }
+
     private func updateStreamObserverState() {
         guard !isSystemSleeping else {
             streamObserver.stop()
@@ -2382,6 +2418,7 @@ extension AppController {
         cancelAllBackgroundTasks()
 
         streamObserver.stop()
+        earPause.stop()
         _ = profiles.flush(preferences.saveDeviceProfile)
         _ = saveOwnedUnit()
         releaseVirtualReceiverIfEngaged()
@@ -3035,6 +3072,7 @@ extension AppController {
         let shouldRebuild = rebuildSubmenus ?? (statusBarController?.isOpen == true || settingsController?.isVisible == true)
 
         followUp()
+        earPause.update()
         if let descriptor = pluginManager.requestedDescriptor { preferences.rememberPluginName(descriptor.name, for: descriptor.id) }
         retitlePluginWindow()
 

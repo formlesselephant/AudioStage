@@ -239,7 +239,7 @@ final class AppleMusicStreamObserver {
 
 // MARK: - Background Process & Line Buffer Helper (nonisolated)
 
-private final class ProcessHolder: @unchecked Sendable {
+final class ProcessHolder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "io.github.formlesselephant.AudioStage.log-stream")
     private var process: Process?
     private var pipe: Pipe?

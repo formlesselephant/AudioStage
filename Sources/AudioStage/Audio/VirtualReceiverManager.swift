@@ -470,6 +470,13 @@ final class VirtualReceiverManager {
     private(set) var savedPhysicalOutputID: AudioDeviceID = kAudioObjectUnknown
     private(set) var engagedVirtualDevice: VirtualReceiverDevice?
 
+    /// The output behind the receiver when it is a Bluetooth one.
+    var engagedBluetoothOutput: String? {
+        guard isEngaged, let type = devices.transport(savedPhysicalOutputID),
+              type == kAudioDeviceTransportTypeBluetooth || type == kAudioDeviceTransportTypeBluetoothLE else { return nil }
+        return savedPhysicalOutputUID
+    }
+
     /// Cheap point check for callers holding a receiver across a clock or graph transition.
     func isCurrentReceiver(_ receiver: VirtualReceiverDevice) -> Bool {
         receiver.inputChannels == 16 && receiver.outputChannels == 16 && devices.isReceiver(receiver.id, receiver.uid)

@@ -95,6 +95,7 @@ final class AudioPipelineCoordinator {
     var isUsingAtmosFold: Bool { renderEngine.isUsingAtmosFold }
     func resetClipCount() { renderEngine.resetClipCount() }
     func readTelemetrySnapshot() -> RenderTelemetrySnapshot { renderEngine.readTelemetrySnapshot() }
+    var hasRecentInputSignal: Bool { renderEngine.hasRecentInputSignal }
 
     // The renderer owns publications; only the current host window owns the timer and UI.
     struct GainTarget: Equatable {

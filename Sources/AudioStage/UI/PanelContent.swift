@@ -12,7 +12,7 @@ enum PanelColumns {
     static let indent: CGFloat = 12
     static let name: CGFloat = ["Headphones", "Source", "Plugin", "Stage"]
         .map { NSTextField(labelWithString: $0).fittingSize.width }.max()!.rounded(.up)
-    static let action: CGFloat = ["Save", "Edit", "Match"]
+    static let action: CGFloat = ["Save", "Open", "Match"]
         .map { NSButton(title: $0, target: nil, action: nil).intrinsicContentSize.width }.max()!.rounded(.up)
 }
 
@@ -47,7 +47,7 @@ private final class MenuStatusHeaderView: NSView {
         dotView.translatesAutoresizingMaskIntoConstraints = false
 
         subtitleLabel.font = .systemFont(ofSize: 12)
-        subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.textColor = .labelColor
         subtitleLabel.lineBreakMode = .byWordWrapping
         subtitleLabel.maximumNumberOfLines = 2
         subtitleLabel.cell?.truncatesLastVisibleLine = true
@@ -151,7 +151,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
     private(set) lazy var tailButton = pullDown(tailMenu)
     private(set) lazy var layoutButton = pullDown(layoutMenu)
     let saveButton = NSButton(title: "Save", target: nil, action: nil)
-    let editButton = NSButton(title: "Edit", target: nil, action: nil)
+    let editButton = NSButton(title: "Open", target: nil, action: nil)
     let stageOptionsButton = NSButton(title: "", target: nil, action: nil)
     let modeControl = NSSegmentedControl(labels: ["Stereo", "Atmos"], trackingMode: .selectOne, target: nil, action: nil)
     let centerFocus = NSButton(checkboxWithTitle: "Center Focus", target: nil, action: nil)
@@ -428,7 +428,6 @@ final class PanelContent: NSObject, NSMenuDelegate {
             let label = NSTextField(labelWithString: name)
             var cell: NSView = label
             if indented {
-                label.textColor = .secondaryLabelColor
                 let inset = NSStackView(views: [label])
                 inset.edgeInsets.left = PanelColumns.indent
                 cell = inset

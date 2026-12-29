@@ -162,10 +162,21 @@ final class GainSlider: NSView {
     private final class Slider: NSSlider {
         var isTracking = false
         var onRelease: () -> Void = {}
+
+        /// Past the right edge the stock control has flipped between both ends on a real Mac,
+        /// so while the pointer drags, where it really is decides.
+        func pin() {
+            guard let window else { return }
+            let x = convert(window.mouseLocationOutsideOfEventStream, from: nil).x - bounds.minX
+            let value = GainSlider.pinned(doubleValue, pointer: x, width: bounds.width, range: minValue...maxValue)
+            if value != doubleValue { doubleValue = value }
+        }
+
         override func mouseDown(with event: NSEvent) {
             guard isEnabled else { return }
             isTracking = true
             super.mouseDown(with: event)
+            pin()
             isTracking = false
             onRelease()
         }
@@ -195,7 +206,7 @@ final class GainSlider: NSView {
         slider.setAccessibilityLabel(label)
         slider.onRelease = { [weak self] in self?.send(finished: true) }
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        valueLabel.textColor = .secondaryLabelColor
+        valueLabel.textColor = .labelColor
         valueLabel.alignment = .right
         resetButton.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: "Reset to 0 dB")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
@@ -273,7 +284,15 @@ final class GainSlider: NSView {
         slider.floatValue == shown ? slider.floatValue : (slider.floatValue * 2).rounded() / 2
     }
 
-    @objc private func changed() { send(finished: !slider.isTracking) }
+    nonisolated static func pinned(_ value: Double, pointer x: CGFloat, width: CGFloat,
+                                   range: ClosedRange<Double>) -> Double {
+        x > width ? range.upperBound : x < 0 ? range.lowerBound : value
+    }
+
+    @objc private func changed() {
+        if slider.isTracking { slider.pin() }
+        send(finished: !slider.isTracking)
+    }
 
     private func send(finished: Bool) {
         let db = stepped

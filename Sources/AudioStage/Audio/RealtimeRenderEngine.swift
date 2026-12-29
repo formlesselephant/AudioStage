@@ -33,6 +33,8 @@ struct RenderTelemetrySnapshot: Sendable {
     var dspPeakLoadPercent: Float = 0.0
     /// Blocks that took longer than the audio they made.
     var overrunCount: UInt64 = 0
+    /// Render callbacks measured so far. The levels keep their last values when it stands still.
+    var callbackCount: UInt64 = 0
 }
 
 /// Result of a 3.5-second integrated `Match Dry Level` measurement, including pre-limiter wet peak.
@@ -222,6 +224,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let dspLoadBits = Atomic<UInt32>(0)
     private let dspPeakBits = Atomic<UInt32>(0)
     private let overrunCountAtomic = Atomic<UInt64>(0)
+    private let callbackCountAtomic = Atomic<UInt64>(0)
+    /// When a discrete input last carried sound, in uptime nanoseconds.
+    private let lastInputSignalNanos = Atomic<UInt64>(0)
     private let chRMS0Bits = Atomic<UInt32>(0)
     private let chRMS1Bits = Atomic<UInt32>(0)
     private let chRMS2Bits = Atomic<UInt32>(0)
@@ -584,6 +589,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
     }
 
+    /// Sound within the last second on the discrete (Atmos) input, not merely a running player.
+    var hasRecentInputSignal: Bool {
+        let last = lastInputSignalNanos.load(ordering: .relaxed)
+        return last != 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - last < 1_000_000_000
+    }
+
     var clipCount: UInt64 {
         clipCountAtomic.load(ordering: .relaxed)
     }
@@ -654,7 +665,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             clipCount: clipCountAtomic.load(ordering: .relaxed),
             dspLoadPercent: Float(bitPattern: dspLoadBits.load(ordering: .relaxed)),
             dspPeakLoadPercent: Float(bitPattern: dspPeakBits.load(ordering: .relaxed)),
-            overrunCount: overrunCountAtomic.load(ordering: .relaxed)
+            overrunCount: overrunCountAtomic.load(ordering: .relaxed),
+            callbackCount: callbackCountAtomic.load(ordering: .relaxed)
         )
     }
 
@@ -987,6 +999,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         if isDiscreteAtmos {
             let hasCh2To11Activity = readDiscrete12Input(from: inBuffers, frameCount: frames)
             discreteSignal = hasCh2To11Activity
+            if hasCh2To11Activity || (0..<frames).contains(where: {
+                abs(discreteCh0[$0]) > Self.signalDetectThreshold || abs(discreteCh1[$0]) > Self.signalDetectThreshold
+            }) {
+                lastInputSignalNanos.store(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), ordering: .relaxed)
+            }
             if hasCh2To11Activity {
                 // 0 ms instant attack whenever any discrete center/LFE/surround/height channel has audio.
                 multichannelHoldRemaining = multichannelHoldFrames
@@ -1637,7 +1654,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         }
 
         guard telemetryEnabled else { return }
-
+        callbackCountAtomic.wrappingAdd(1, ordering: .relaxed)
 
         // Smooth output peak with instant attack and ~110 ms release for the 30 Hz monitor.
         let peakDecay = Float(exp(-blockSec / 0.110))

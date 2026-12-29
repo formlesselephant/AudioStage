@@ -153,6 +153,31 @@ struct SoundFieldTests {
         #expect(sent.last?.0 == -4 && sent.last?.1 == true)
     }
 
+    @Test("Past either end of the track the gain is that end, whatever the slider says")
+    func gainPinned() {
+        let range = -6.0...10.0
+        func pinned(_ value: Double, _ x: CGFloat) -> Double { GainSlider.pinned(value, pointer: x, width: 200, range: range) }
+        #expect(pinned(-6, 260) == 10) // Flipped past the right edge.
+        #expect(pinned(10, -40) == -6)
+        #expect(pinned(3, 0) == 3 && pinned(3, 100) == 3 && pinned(3, 200) == 3)
+    }
+
+    @Test("Levels go silent once render callbacks stop, and return with them")
+    func staleTelemetry() {
+        var watch = CallbackWatch()
+        let readings: [(UInt64, Double)] = [(5, 0), (6, 0.03), (6, 0.2), (6, 0.4), (7, 5)]
+        let stale = readings.map { watch.isStale(count: $0.0, now: $0.1) }
+        #expect(stale == [true, false, false, true, false])
+        var t = RenderTelemetrySnapshot()
+        t.channelRMS[0] = 0.5
+        t.outPeakL = 0.5
+        t.limiterGRdB = -2
+        t.dspPeakLoadPercent = 40
+        let silent = CallbackWatch.silenced(t)
+        #expect(silent.channelRMS == Array(repeating: 0, count: 12))
+        #expect(silent.outPeakL == 0 && silent.limiterGRdB == 0 && silent.dspPeakLoadPercent == 0)
+    }
+
     /// Plays 20 blocks of a sine on both channels, or opposite on the two, and returns what came out and was measured.
     private func play(_ frequency: Double, telemetry: Bool, opposite: Bool = false, stage: SpatialMode = .off)
         -> (output: [Float], bass: Float) {

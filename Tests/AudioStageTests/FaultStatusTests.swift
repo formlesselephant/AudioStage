@@ -30,7 +30,7 @@ struct FaultStatusTests {
             ("save profile", facts { $0.profile = .write }, "Settings were not saved", .retrySave),
             ("read profile", facts { $0.profile = .read; $0.awaitingPlugin = true }, "Settings could not be read", .reconnect),
             ("clock", facts { $0.running = false; $0.clockFailed = true },
-             "This DAC cannot run at 96 or 48 kHz", .useStereo),
+             "This DAC cannot run at 96, 48 or 44.1 kHz", .useStereo),
             ("capture", facts { $0.running = false; $0.start = .captureDenied },
              "Audio capture is not allowed", .openPrivacySettings),
             ("preset", facts { $0.load = .preset; $0.awaitingPlugin = true }, "Preset did not load", .reconnect),

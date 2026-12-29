@@ -31,7 +31,7 @@ struct AtmosClock: Equatable {
             return (p, v)
         }
         guard let initial = pair() else { return nil }
-        let targets = entry ? [96_000.0, 48_000.0] : [initial.0.sampleRate]
+        let targets = entry ? [96_000.0, 48_000.0, 44_100.0] : [initial.0.sampleRate]
         for target in targets {
             guard let (physical, virtual) = pair() else { return nil }
             guard target.isFinite, target > 0,

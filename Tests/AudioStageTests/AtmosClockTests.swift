@@ -49,7 +49,7 @@ import Testing
 
     @Test func intersectionNeverChoosesNearestOrHighRate() async {
         let rig = Rig()
-        rig.supported[12] = [44100,192000]
+        rig.rates[12] = 88200; rig.supported[12] = [88200,192000]
         #expect(await rig.run() == nil)
         #expect(rig.writes.isEmpty)
         rig.supported[12] = [44100,48000]
@@ -67,7 +67,20 @@ import Testing
         let rejected = Rig()
         rejected.onWrite = { _, _ in throw CoreAudioError.invalidPropertyData("rejected") }
         #expect(await rejected.run() == nil)
-        #expect(rejected.writes == ["11:96000", "11:48000"])
+        #expect(rejected.writes == ["11:96000", "11:48000", "11:44100"])
+    }
+
+    @Test func fortyFourIsTheLastResort() async {
+        let only = Rig()
+        only.supported[11] = [44100]
+        only.rates[12] = 48000
+        #expect(await only.run() == 44100)
+        #expect(only.writes == ["12:44100"])
+        // A DAC that manages 48 kHz still gets it.
+        let better = Rig()
+        better.supported[11] = [44100,48000]
+        #expect(await better.run() == 48000)
+        #expect(better.writes == ["11:48000", "12:48000"])
     }
 
     @Test func retiredSessionAndReusedIDsCannotWriteSecondDevice() async {

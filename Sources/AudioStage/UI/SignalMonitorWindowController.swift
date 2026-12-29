@@ -25,6 +25,31 @@ struct OverrunWatch {
     }
 }
 
+/// A paused player stops the render callbacks, and the engine then holds its last levels.
+struct CallbackWatch {
+    private var count: UInt64?
+    private var moved = -Double.infinity
+
+    mutating func isStale(count new: UInt64, now: Double) -> Bool {
+        // The first reading says nothing about whether callbacks still come.
+        if let count, new != count { moved = now }
+        count = new
+        return now - moved >= 0.3
+    }
+
+    static func silenced(_ telemetry: RenderTelemetrySnapshot) -> RenderTelemetrySnapshot {
+        var t = telemetry
+        t.channelRMS = t.channelRMS.map { _ in 0 }
+        t.outPeakL = 0
+        t.outPeakR = 0
+        t.gainDeltaDB = nil
+        t.limiterGRdB = 0
+        t.dspLoadPercent = 0
+        t.dspPeakLoadPercent = 0
+        return t
+    }
+}
+
 @MainActor
 private final class SignalMonitorPanel: NSPanel {
     var onCommandB: () -> Void = {}
@@ -85,6 +110,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     var onTopViewChanged: (Bool) -> Void = { _ in }
     private var lastFrame: CFTimeInterval = 0
     private var overruns = OverrunWatch()
+    private var callbacks = CallbackWatch()
     private let badge = NSButton(title: "", target: nil, action: nil)
 
     var stateProvider: () -> SignalMonitorState = { SignalMonitorState() }
@@ -125,6 +151,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         stopTimer()
         fieldView.reset()
         overruns = OverrunWatch()
+        callbacks = CallbackWatch()
         isHovering = false // No exit event arrives for a window that goes away.
         fieldView.showsNames = false
         fieldView.showsFooter = false
@@ -175,7 +202,9 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
 
     private func pollAndRender() {
         let state = stateProvider()
-        let t = state.telemetry
+        let now = CACurrentMediaTime()
+        let stale = callbacks.isStale(count: state.telemetry.callbackCount, now: now)
+        let t = stale ? CallbackWatch.silenced(state.telemetry) : state.telemetry
 
         // Without a running chain the reason belongs on screen: empty meters are not silence.
         let showsText = isHovering || !state.isRunning
@@ -192,7 +221,6 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         if panel?.title != state.title { panel?.title = state.title }
 
         let multichannel = state.isRunning && t.isDiscreteAtmos && t.isLiveMultichannel
-        let now = CACurrentMediaTime()
         // After a pause the first step is an ordinary one, not the whole pause.
         let dt = max(1.0 / 120, min(1.0 / 15, now - lastFrame))
         lastFrame = now
@@ -214,7 +242,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         let overran = overruns.isRecent(count: t.overrunCount, now: now)
         if t.clipCount > 0 {
             showBadge("Clip · \(t.clipCount)", .systemOrange, "Click to clear")
-        } else if overran && state.isRunning {
+        } else if overran && state.isRunning && !stale {
             showBadge("High Load", .systemRed, "\(t.overrunCount) audio blocks took longer than their time")
         } else if state.isRunning && (!t.isBypassed || t.isDiscreteAtmos) && t.limiterGRdB <= -0.1 {
             showBadge("Limiting", .systemYellow, String(format: "Peaks reduced by %.1f dB", -t.limiterGRdB))
