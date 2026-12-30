@@ -78,6 +78,19 @@ struct UpmixTests {
             let peak = output[0].indices.max { abs(output[0][$0]) < abs(output[0][$1]) }
             #expect(peak == Int(frames) + 16)
         }
+        // Low headset rates keep sounding on every speaker, without diverging.
+        for rate: Double in [16000, 22050, 24000, 32000] {
+            var state: UInt32 = 7
+            let noise = (0..<Int(rate)).map { _ -> Float in
+                state = state &* 1664525 &+ 1013904223
+                return Float(Int32(bitPattern: state)) * 0x1p-34
+            }
+            let output = try render(noise, noise.reversed(), true, rate: rate, sizes: [512]).1
+            for speaker in output {
+                let level = speaker.suffix(4096).map { abs($0) }.max()!
+                #expect(level > 0.001 && level < 1)
+            }
+        }
     }
 
     static func room(_ format: BRIRChannelFormat = .atmos714_22ch, rate: Double = 48000, tap: Float = 0.1) throws -> MIMOConvolverEngine {

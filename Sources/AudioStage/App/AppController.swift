@@ -826,10 +826,16 @@ final class AppController: AURequestHost {
         refreshUI()
     }
 
+    /// The loaded room knows which speakers it really has. Otherwise only the file's layout is known.
+    private func supportsSurround(_ preset: BRIRPreset?) -> Bool {
+        preset?.filename == pipeline.activeMusicBRIRPreset?.filename
+            ? pipeline.activeRoomSupportsSurround : preset?.format.hasSurroundChannels == true
+    }
+
     private func toggleCenterFocus() {
         guard editableProfileUID != nil, let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
               preset.format.hasCenterChannel,
-              RoomSelection.mode(preferences.spatialMode, hasSurround: preset.format.hasSurroundChannels) == .nearfield
+              RoomSelection.mode(preferences.spatialMode, hasSurround: supportsSurround(preset)) == .nearfield
         else {
             return
         }
@@ -1542,7 +1548,8 @@ extension AppController {
         } catch {
             brirLoadError = error.localizedDescription
             return installedRoomUID != nil && installedRoomUID == activeProfileDeviceUID &&
-                pipeline.canKeepRooms(for: request, mode: preferences.spatialMode)
+                pipeline.canKeepRooms(for: request, mode: RoomSelection.mode(preferences.spatialMode,
+                    hasSurround: pipeline.activeRoomSupportsSurround))
         }
     }
 
@@ -2856,10 +2863,14 @@ extension AppController {
     private func buildSignalMonitorState() -> SignalMonitorState {
         let telemetry = pipeline.readTelemetrySnapshot()
         // The monitor keeps the room's speakers through silence; only Stage Off and Bypass remove them.
+        // Standby unloads the room, so fall back to the chosen one.
+        let monitored = pipeline.activeMusicBRIRPreset ?? availableBRIRPresets.first { $0.filename == preferences.musicBRIRFilename }
+        let layout = pipeline.effectiveSpatialMode == .off ? .off
+            : RoomSelection.mode(preferences.spatialMode, hasSurround: supportsSurround(monitored))
         let roomMask = pipeline.isBypassed ? nil : SignalMonitorWindowController.roomMask(
-            for: pipeline.effectiveSpatialMode,
+            for: layout,
             hasCenter: pipeline.isCenterFocusEnabled && pipeline.activeMusicBRIRPreset?.format.hasCenterChannel == true,
-            hasHeights: pipeline.activeMusicBRIRPreset?.format == .atmos714_22ch,
+            hasHeights: monitored?.format == .atmos714_22ch,
             engine: telemetry.isStereoSpatialized ? telemetry.stereoSpeakerMask :
                 (pipeline.effectiveSpatialMode.isSurround ? pipeline.activeSurroundMask : nil))
         let status = panelStatus()
@@ -3105,8 +3116,7 @@ extension AppController {
                 if preferences.sourceMode == .atmos714 { atmosPreset = pipeline.activeAtmosBRIRPreset }
             }
 
-            let supported = musicPreset?.filename == pipeline.activeMusicBRIRPreset?.filename
-                ? pipeline.activeRoomSupportsSurround : musicPreset?.format.hasSurroundChannels == true
+            let supported = supportsSurround(musicPreset)
             model.spatialMode = RoomSelection.mode(preferences.spatialMode, hasSurround: supported)
             model.surroundSound = preferences.surroundSound
             model.isCenterFocusEnabled = preferences.isCenterFocusEnabled

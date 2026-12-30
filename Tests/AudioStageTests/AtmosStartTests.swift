@@ -42,10 +42,11 @@ import Testing
         let graph = Graph(), pipeline = AudioPipelineCoordinator(renderEngine: graph.rt, hardware: graph)
         var layoutErrors = 0
         pipeline.onInvalidLayout { layoutErrors += 1 }
-        for rate in [48000.0, 96000, 48000] {
+        // 16 and 24 kHz: a headset in call mode. A kept tap is what a rate switch uses.
+        for (rate, keepTap) in [(48000.0, false), (96000, true), (24000, true), (16000, false), (32000, true), (44100, false)] {
             let dac = OutputDeviceInfo(id: 7, uid: "dac", name: "Offline", sampleRate: rate, availableSampleRates: [])
             let receiver = VirtualReceiverDevice(id: 8, uid: "receiver", name: "Offline", inputChannels: 16, outputChannels: 16)
-            #expect(pipeline.stopForConfiguration(preserveTap: false, keepBRIRs: false))
+            #expect(pipeline.stopForConfiguration(preserveTap: keepTap, keepBRIRs: false))
             if room {
                 pipeline.setMusicBRIREngineWhileStopped(try UpmixTests.room(rate: rate))
                 pipeline.setAtmosBRIREngineWhileStopped(try UpmixTests.room(rate: rate))

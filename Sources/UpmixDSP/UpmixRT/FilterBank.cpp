@@ -1,12 +1,15 @@
 #include <UpmixRT/FilterBank.h>
+#include <algorithm>
 
 namespace audio_plugin {
 
 void FilterBank::prepare(double sampleRate) {
     sampleRate_ = sampleRate;
     for (int i = 0; i < kNumCrossovers; ++i) {
-        auto lpCoeffs = juce::dsp::IIR::Coefficients<float>::makeLowPass(sampleRate, kCrossoverFreqs[i], 0.5f);
-        auto hpCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass(sampleRate, kCrossoverFreqs[i], 0.5f);
+        // AudioStage: a headset in call mode runs at 16 or 24 kHz. Above Nyquist the filter diverges.
+        const float hz = std::min(kCrossoverFreqs[i], static_cast<float>(sampleRate * 0.45));
+        auto lpCoeffs = juce::dsp::IIR::Coefficients<float>::makeLowPass(sampleRate, hz, 0.5f);
+        auto hpCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass(sampleRate, hz, 0.5f);
 
         stages_[i].lpL.coefficients = lpCoeffs;
         stages_[i].hpL.coefficients = hpCoeffs;
