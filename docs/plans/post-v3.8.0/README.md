@@ -301,3 +301,5 @@
 **2026-12-30 · 立体声上混审阅与分工**：研究方案 06 复算后等同固定矩阵，停止推进。用户确认由 GPT 做逐频段分离环境声的离线原型，主会话审核。应用未改，见[审阅回执](research/upmix-research-review.md)。
 
 **2026-12-30 · 立体声上混纠偏**：主会话误让 GPT 自写算法，用户要求纠偏。目标为完整 7.1.4，现有三个方向：自写、Spatial Audio Upmixer、UpmixRT，用户觉得后两者差不多，UpmixRT 可能略好。用户已确认以 UpmixRT 作底、借用自写版做法、Spatial 作对照，见[审阅回执](research/upmix-research-review.md)第 15 节。
+
+**2026-12-30 · 立体声上混定稿**：经 R6 至 R10 五轮试听，用户定 F，并批准做实时版。新模式 Surround 7.1.4 替换 Surround 4.0、6.0，见[任务书](../../tasks/AS-312-DEV-001/BRIEF.md)。
