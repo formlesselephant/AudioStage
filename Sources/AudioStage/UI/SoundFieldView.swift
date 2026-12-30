@@ -53,6 +53,21 @@ final class SoundFieldView: NSView {
         }
     }
 
+    /// The output bars, in dBFS. The engine's peak jumps up at once and falls by about 79 dB a second,
+    /// which flickers on every beat. The bar eases both ways; the dot keeps the true peak.
+    enum LevelBar {
+        static let floor = -48.0
+        static let riseSeconds = 0.03
+        static let fallPerSecond = 20.0
+
+        static func follow(_ level: Double, toward peak: Float, dt: Double) -> Double {
+            let target = peak > 0.004 ? max(floor, min(0, 20 * log10(Double(peak)))) : floor
+            let next = target > level ? level + (target - level) * (1 - exp(-dt / riseSeconds))
+                : max(target, level - fallPerSecond * dt)
+            return abs(target - next) < 0.1 ? target : next
+        }
+    }
+
     /// Bass has to show every beat. On the decibel scale a drum hit hardly sinks before the next one,
     /// so the recent peak sets the size of the picture and the plain amplitude below it draws the beat.
     /// A held note stays up, because it stays at its peak.
@@ -106,7 +121,7 @@ final class SoundFieldView: NSView {
         /// The room's stereo speakers, in the bits of `RenderTelemetrySnapshot.stereoSpeakerMask`.
         var roomMask: UInt16?
         var levels = SIMD16<Double>()
-        var peaks = SIMD2<Float>()
+        var bars = SIMD2<Double>(repeating: LevelBar.floor)
         var holds = SIMD2<Float>()
         var reducesMotion = false
     }
@@ -219,13 +234,14 @@ final class SoundFieldView: NSView {
         next.levels[3] = bassBeat.level(rms: isRunning && channelRMS.count > 3 ? channelRMS[3] : 0, dt: dt)
         for i in 0..<2 {
             // Below the bars' -48 dB nothing shows.
-            let peak = i == 0 ? peakL : peakR
-            next.peaks[i] = isRunning && peak > 0.004 ? peak : 0
+            let output = i == 0 ? peakL : peakR
+            let peak = isRunning && output > 0.004 ? output : 0
+            next.bars[i] = LevelBar.follow(next.bars[i], toward: peak, dt: dt)
             if !isRunning {
                 next.holds[i] = 0
                 holdSeconds[i] = 0
-            } else if next.peaks[i] >= next.holds[i] {
-                next.holds[i] = next.peaks[i]
+            } else if peak >= next.holds[i] {
+                next.holds[i] = peak
                 holdSeconds[i] = 1.5
             } else if holdSeconds[i] > 0 {
                 holdSeconds[i] -= dt
@@ -257,7 +273,7 @@ final class SoundFieldView: NSView {
         if !reducesMotion && showsField && !showsTopView && past.contains(where: { $0[3] >= 0.02 }) {
             changed = true
         }
-        isSettled = next.levels == SIMD16() && next.peaks == SIMD2() && next.holds == SIMD2()
+        isSettled = next.levels == SIMD16() && next.bars == SIMD2(repeating: LevelBar.floor) && next.holds == SIMD2()
             && past.allSatisfy { $0 == SIMD16() }
 
         if (next.isMultichannel, next.roomMask) != (picture.isMultichannel, picture.roomMask) {
@@ -278,6 +294,9 @@ final class SoundFieldView: NSView {
         redraw(synchronized: true)
         names.needsDisplay = true
     }
+
+    /// The left output bar, in dBFS, and the peak its dot holds, as drawn.
+    var outputBar: (level: Double, hold: Float) { (picture.bars[0], picture.holds[0]) }
 
     /// The smoothed level of a channel, as drawn.
     func level(of channel: Int) -> Double { picture.levels[channel] }
@@ -395,23 +414,22 @@ final class SoundFieldView: NSView {
     /// Left and right output, -48 to 0 dBFS, with the held peak as a dot: shapes with round ends,
     /// from back to front.
     private var levelBars: [(rect: CGRect, color: Vector)] {
-        func position(_ linear: Float) -> CGFloat {
-            linear > 1e-5 ? max(0, min(1, (CGFloat(20 * log10f(linear)) + 48) / 48)) : 0
-        }
+        func position(_ dB: Double) -> CGFloat { max(0, min(1, CGFloat(1 - dB / LevelBar.floor))) }
         let colors = colors, width = footerWidth
         let red = Vector(1, 0.27, 0.23), orange = Vector(1, 0.62, 0.04)
         var shapes: [(rect: CGRect, color: Vector)] = []
         for i in 0..<2 {
             let y = bounds.height - 24 + CGFloat(i) * 11
-            let peak = picture.peaks[i], hold = picture.holds[i]
+            let level = picture.bars[i], hold = picture.holds[i]
+            let held = hold > 0 ? position(20 * log10(Double(hold))) : 0
             shapes.append((CGRect(x: Self.margin, y: y, width: width, height: 4), colors.bar))
-            if position(peak) > 0.005 {
+            if position(level) > 0.005 {
                 // Red above -0.5 dBFS, orange above -6 dBFS.
-                shapes.append((CGRect(x: Self.margin, y: y, width: max(4, width * position(peak)), height: 4),
-                               peak >= 0.94 ? red : peak >= 0.50 ? orange : colors.bed))
+                shapes.append((CGRect(x: Self.margin, y: y, width: max(4, width * position(level)), height: 4),
+                               level >= -0.5 ? red : level >= -6 ? orange : colors.bed))
             }
-            if position(hold) > 0.01 {
-                let x = Self.margin + min(width - 2, max(2, width * position(hold)))
+            if held > 0.01 {
+                let x = Self.margin + min(width - 2, max(2, width * held))
                 shapes.append((CGRect(x: x - 2, y: y, width: 4, height: 4), hold >= 0.94 ? red : colors.text))
             }
         }

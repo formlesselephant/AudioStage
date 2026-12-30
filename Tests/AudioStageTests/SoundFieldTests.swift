@@ -61,6 +61,29 @@ struct SoundFieldTests {
         #expect(view.isSettled && view.level(of: 0) == 0)
     }
 
+    @Test("The output bars ease up and down while the dot keeps the true peak", arguments: [30.0, 60.0])
+    func outputBars(rate: Double) {
+        let view = SoundFieldView(frame: NSRect(x: 0, y: 0, width: 340, height: 284))
+        func run(_ seconds: Double, _ peak: Float, running: Bool = true) -> [Double] {
+            (0..<Int((seconds * rate).rounded())).map { _ in
+                view.update(isRunning: running, isMultichannel: false, roomMask: nil,
+                            channelRMS: Array(repeating: 0, count: 12), peakL: peak, peakR: peak, dt: 1 / rate)
+                return view.outputBar.level
+            }
+        }
+        let rise = run(0.2, 0.5) // -6 dBFS
+        #expect(rise[0] < -12 && rise.last! > -6.2 && rise == rise.sorted())
+        #expect(view.outputBar.hold == 0.5, "the dot is there at once")
+        // A tenth of a second between two hits loses 2 dB, not the whole bar.
+        let gap = run(0.1, 0)
+        #expect(abs(gap.last! - rise.last! + 2) < 0.01 && view.outputBar.hold == 0.5)
+        // Stopping lets the bar run out instead of dropping it.
+        let stop = run(0.5, 0, running: false)
+        #expect(abs(stop.last! - gap.last! + 10) < 0.01 && view.outputBar.hold == 0 && !view.isSettled)
+        _ = run(2, 0, running: false)
+        #expect(view.outputBar.level == -48 && view.isSettled)
+    }
+
     @Test("The room is drawn with its sound, and nothing is drawn anew while nothing changes")
     func roomFrame() throws {
         let view = SoundFieldView(frame: NSRect(x: 0, y: 0, width: 340, height: 284))
