@@ -84,6 +84,33 @@ struct SoundFieldTests {
         #expect(view.outputBar.level == -48 && view.isSettled)
     }
 
+    @Test("The monitor returns to its last place without the tiling it had")
+    func monitorFrame() throws {
+        let suite = "monitor-frame-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func window() -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 284),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+        let screen = try #require(NSScreen.main).visibleFrame
+        let place = NSRect(x: screen.minX + 40, y: screen.minY + 60, width: 420, height: 380)
+        let first = window(), second = window(), third = window()
+        first.setFrame(place, display: false)
+        SignalMonitorWindowController.saveFrame(of: first, in: defaults)
+        SignalMonitorWindowController.restoreFrame(of: second, in: defaults)
+        #expect(second.frame == place)
+
+        // As AppKit's autosave left it for a tiled window.
+        let saved = try #require(defaults.string(forKey: SignalMonitorWindowController.frameKey))
+        defaults.set(saved + #"{"tilingState":{"tilingPosition":9,"normalizedSize":1}}"#,
+                     forKey: SignalMonitorWindowController.frameKey)
+        SignalMonitorWindowController.restoreFrame(of: third, in: defaults)
+        #expect(third.frame == place && !third.frameDescriptor.contains("tilingState"))
+    }
+
     @Test("The room is drawn with its sound, and nothing is drawn anew while nothing changes")
     func roomFrame() throws {
         let view = SoundFieldView(frame: NSRect(x: 0, y: 0, width: 340, height: 284))

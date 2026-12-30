@@ -87,7 +87,8 @@ private final class SignalMonitorPanel: NSPanel {
 /// The signal monitor: the sound field, with names and readings while the pointer is over it.
 @MainActor
 final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
-    private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStageSignalMonitorWindowV3")
+    /// Where AppKit's autosave kept it, so that an older position still counts.
+    static let frameKey = "NSWindow Frame AudioStageSignalMonitorWindowV3"
     // The smallest size: below it the readings no longer fit.
     private static let minWidth: CGFloat = 340.0
     private static let minHeight: CGFloat = 284.0
@@ -139,7 +140,9 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        let wasVisible = isVisible
         let targetPanel = ensurePanel()
+        if !wasVisible { Self.restoreFrame(of: targetPanel) }
         NSApp.activate(ignoringOtherApps: true)
         targetPanel.makeKeyAndOrderFront(nil)
         onVisibilityChanged(true)
@@ -148,6 +151,8 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        // Before it goes: a tiled window changes its frame once it or its neighbour is gone.
+        if let panel, panel.isVisible { Self.saveFrame(of: panel) }
         stopTimer()
         fieldView.reset()
         overruns = OverrunWatch()
@@ -311,6 +316,22 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         return parts
     }
 
+    /// AppKit's own autosave also stores how the window was tiled, and after a relaunch the system
+    /// tiles it anew without its neighbours, over the whole screen. Only the frame is kept here.
+    static func saveFrame(of window: NSWindow, in defaults: UserDefaults = .standard) {
+        defaults.set(plainFrame(window.frameDescriptor), forKey: frameKey)
+    }
+
+    static func restoreFrame(of window: NSWindow, in defaults: UserDefaults = .standard) {
+        guard let saved = defaults.string(forKey: frameKey) else { return }
+        window.setFrame(from: plainFrame(saved))
+    }
+
+    /// The numbers of a frame descriptor, without the tiling that may follow them.
+    static func plainFrame(_ descriptor: String) -> String {
+        String(descriptor.prefix { $0 != "{" })
+    }
+
     private func ensurePanel() -> SignalMonitorPanel {
         if let existing = panel {
             return existing
@@ -348,12 +369,9 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
         let content = buildContentView()
         newPanel.contentView = content
 
-        if !newPanel.setFrameUsingName(Self.frameAutosaveName) {
-            newPanel.setContentSize(NSSize(width: Self.minWidth, height: Self.minHeight))
-            newPanel.center()
-            newPanel.moveClearOfControlPanel()
-        }
-        newPanel.setFrameAutosaveName(Self.frameAutosaveName)
+        newPanel.setContentSize(NSSize(width: Self.minWidth, height: Self.minHeight))
+        newPanel.center()
+        newPanel.moveClearOfControlPanel()
 
         pin.install(on: newPanel)
         installTitleButtons(on: newPanel)
