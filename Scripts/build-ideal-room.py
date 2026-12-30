@@ -43,12 +43,13 @@ np = vr.np
 SR, C, FRAMES, DIRECT, N_FFT = vr.SR, vr.C, vr.FRAMES, vr.DIRECT, vr.N_FFT
 
 # Same room and surfaces; only the array changes. shift: listener and speakers to the left of the
-# centre line, chosen per radius for the smallest left/right difference of C and L+R.
+# centre line, chosen per radius for a small left/right difference of C and L+R (octaves 125-4k); of
+# near-equal positions the larger shift, so that the reflections differ more between the ears.
 ROOMS = {
-    "standard": dict(name="Trial - Ideal v2", radius=2.0, shift=.16, out="ideal-v2"),
-    "music": dict(name="Trial - Ideal Music", radius=1.5, shift=.06, out="ideal-music"),
+    "standard": dict(name="Trial - Ideal v3", radius=2.0, shift=.16, out="ideal-v3"),
+    "music": dict(name="Trial - Ideal Music v2", radius=1.5, shift=.14, out="ideal-music-v2"),
 }
-VERSION = "1.0"
+VERSION = "2.1"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"
 
 # --- Room --------------------------------------------------------------------------------------
@@ -58,11 +59,11 @@ TOP = 35.3
 SPEAKERS = [(n, az, TOP if el else 0) for n, az, el, _ in vr.SPEAKERS]
 
 BANDS = np.array([63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000], float)
-ABSORPTION = {   # per octave, 16k = 8k
-    "P50": [.05, .16, .39, .69, .89, .92, .92, .92],
-    "G": [.45, .64, .75, .81, .88, .91, .92, .92],
-    "P100": [.24, .48, .72, .84, .88, .91, .92, .92],
-    "P200": [.45, .73, .88, .90, .92, .92, .92, .92],
+ABSORPTION = {   # per octave, 16k = 8k. Wool: Miki model, 12 kPa s/m2, large surface.
+    "rug": [.05, .08, .24, .57, .69, .71, .73, .73],
+    "G": [.28, .58, .83, .90, .93, .95, .96, .96],         # 100 mm wool, 100 mm air gap
+    "P100": [.17, .40, .70, .90, .94, .95, .96, .96],
+    "P200": [.48, .73, .86, .90, .93, .95, .96, .96],
     "thin": [.45, .42, .21, .10, .08, .06, .06, .06],
     "wood": [.12, .10, .07, .06, .06, .06, .06, .06],
     "gypsum": [.20, .15, .10, .06, .04, .04, .05, .05],
@@ -72,19 +73,54 @@ ABSORPTION = {k: np.array(v + v[-1:]) for k, v in ABSORPTION.items()}
 SCATTER_QRD = np.array([.05, .06, .15, .45, .95, .88, .91, .91, .91])
 SCATTER_FLAT = np.array([.05, .05, .05, .07, .10, .10, .10, .10, .10])
 AIR_DB_PER_M = np.array([.0001, .0003, .0011, .002, .0047, .009, .03, .105, .36])
-SURFACES = {     # m2
-    "right (x=0)": {"G": 9.9, "QRD": 1.4, "gypsum": 7.1, "thin": 4},
-    "left (x=6)": {"G": 9.9, "QRD": 1.4, "gypsum": 7.1, "thin": 4},
-    "rear (y=0)": {"P200": 6, "QRD": 8, "thin": 5.2},
-    "front (y=7)": {"P200": 8, "P100": 4, "thin": 7.2},
-    "floor": {"wood": 30.1, "P50": 11.9},
-    "ceiling": {"G": 18, "QRD": 8, "gypsum": 8, "thin": 8},
-}                # Order = wall index used everywhere: 2 * axis + (far side).
-AREA = np.array([sum(v.values()) for v in SURFACES.values()])
-assert np.allclose(AREA, np.repeat([SIZE[1] * SIZE[2], SIZE[0] * SIZE[2], SIZE[0] * SIZE[1]], 2))
-ALPHA = np.array([sum(a * ABSORPTION[m] for m, a in v.items()) / sum(v.values()) for v in SURFACES.values()])
-SCATTER = np.array([sum(a * (SCATTER_QRD if m == "QRD" else SCATTER_FLAT) for m, a in v.items()) /
-                    sum(v.values()) for v in SURFACES.values()])
+# Per wall, in the order 2 * axis + (far side): patches as (u0, u1, v0, v1, material) in metres, u and v
+# being the two other axes in the order x, y, z; then what covers the rest, as shares of a mix.
+SIDE = ([(1.2, 5.2, .35, 2.82, "G")], {"QRD": 1.4, "gypsum": 7.1, "thin": 4})
+LAYOUT = {
+    "right (x=0)": SIDE,
+    "left (x=6)": SIDE,
+    "rear (y=0)": ([(0, .95, 0, 3.2, "P200"), (5.05, 6, 0, 3.2, "P200"), (1.5, 4.5, .3, 2.95, "QRD")], {"thin": 1}),
+    "front (y=7)": ([(0, 1.25, 0, 3.2, "P200"), (4.75, 6, 0, 3.2, "P200"), (2, 4, .4, 2.4, "P100")], {"thin": 1}),
+    "floor": ([(1.2, 4.8, 1.55, 4.85, "rug")], {"wood": 1}),
+    "ceiling": ([(.75, 5.25, 1.2, 5.2, "G")], {"QRD": 8, "gypsum": 8, "thin": 8}),
+}
+OTHER_AXES = [(1, 2), (0, 2), (0, 1)]
+
+
+def patches():
+    """One row per patch and per remaining wall area: name, area, absorption, scattering."""
+    names, area, alpha, scatter, where = [], [], [], [], []
+    for w, (wall, (rects, rest)) in enumerate(LAYOUT.items()):
+        u, v = OTHER_AXES[w // 2]
+        left = SIZE[u] * SIZE[v]
+        rows = [((r[1] - r[0]) * (r[3] - r[2]), {r[4]: 1}, r[:4]) for r in rects]
+        left -= sum(row[0] for row in rows)
+        for size, mix, rect in [(left, rest, None)] + rows:
+            total = sum(mix.values())
+            where.append((w, rect, len(names)))
+            names.append(f"{wall}: {'+'.join(mix)}")
+            area.append(size)
+            alpha.append(sum(q * ABSORPTION[m] for m, q in mix.items()) / total)
+            scatter.append(sum(q * (SCATTER_QRD if m == "QRD" else SCATTER_FLAT) for m, q in mix.items()) / total)
+    return names, np.array(area), np.array(alpha), np.array(scatter), where
+
+
+PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
+assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
+
+
+def patch_at(wall, points):
+    """Patch index for points (n, 3) on the given walls (n,)."""
+    out = np.zeros(len(points), int)
+    for w, rect, index in PATCH_AT:
+        inside = wall == w
+        if rect:
+            u, v = OTHER_AXES[w // 2]
+            inside = (inside & (points[:, u] >= rect[0]) & (points[:, u] <= rect[1])
+                      & (points[:, v] >= rect[2]) & (points[:, v] <= rect[3]))
+        out[inside] = index
+    return out
+
 
 # --- Model settings ----------------------------------------------------------------------------
 
@@ -195,8 +231,37 @@ def source_of(index):
 
 # --- Image sources -----------------------------------------------------------------------------
 
-def images(index, directivity):
-    """All image sources of the lattice that arrive within EARLY_S after the direct sound."""
+def fold(x):
+    x = np.mod(x, 2 * SIZE)
+    return np.where(x > SIZE, 2 * SIZE - x, x)
+
+
+def wall_loss(count, path, wall, point, zone, reflect):
+    """Log energy lost at the walls per path and octave. A reflection does not happen at a point: the
+    material is averaged over the first Fresnel zone around it (zone None: the point only)."""
+    if zone is None:
+        per_bounce = np.log(reflect[patch_at(wall, fold(point))])
+    else:
+        n = 40
+        rad, phi = np.sqrt((np.arange(n) + .5) / n), np.arange(n) * np.pi * (3 - np.sqrt(5))
+        axes = np.array(OTHER_AXES)[wall // 2]
+        rows = np.arange(len(path))
+        per_bounce = np.zeros((len(path), len(BANDS)))
+        for b in range(len(BANDS)):
+            for x, y in zip(rad * np.cos(phi), rad * np.sin(phi)):
+                at = point.copy()
+                at[rows, axes[:, 0]] += zone[:, b] * x
+                at[rows, axes[:, 1]] += zone[:, b] * y
+                per_bounce[:, b] += reflect[patch_at(wall, fold(at)), b] / n
+        per_bounce = np.log(per_bounce)
+    out = np.zeros((count, len(BANDS)))
+    np.add.at(out, path, per_bounce)
+    return out
+
+
+def images(index, directivity, check=False):
+    """All image sources of the lattice that arrive within EARLY_S after the direct sound.
+    check: like the ray tracing in the gate, no scattering and the material at the point itself."""
     src, axis = source_of(index)
     reach = RADIUS + C * EARLY_S
     rng = [np.arange(-int(reach / s) - 2, int(reach / s) + 3) for s in SIZE]
@@ -206,26 +271,29 @@ def images(index, directivity):
     r = np.linalg.norm(v, axis=1)
     keep = (r <= reach) & (abs(k).sum(1) > 0)
     k, v, r = k[keep], v[keep], r[keep]
-    hits = np.zeros((len(k), 6), int)
+    # Unfold each path: every lattice plane between listener and image is one bounce.
+    path, wall, point, along = [], [], [], []
     for a in range(3):
-        n = k[:, a]
-        hits[:, 2 * a] = np.where(n < 0, (-n + 1) // 2, n // 2)          # near wall (coordinate 0)
-        hits[:, 2 * a + 1] = np.where(n > 0, (n + 1) // 2, -n // 2)      # far wall
+        for q in range(-abs(k[:, a]).max(), abs(k[:, a]).max() + 2):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = (q * SIZE[a] - LISTENER[a]) / v[:, a]
+            on = np.where((t > 0) & (t < 1))[0]
+            path.append(on)
+            wall.append(np.full(len(on), 2 * a + q % 2))
+            point.append(LISTENER + v[on] * t[on, None])
+            along.append(t[on])
+    path, wall, point, along = (np.concatenate(z) for z in (path, wall, point, along))
+    assert (np.bincount(path, minlength=len(k)) == abs(k).sum(1)).all()
+    zone = np.sqrt(C / BANDS * (along * (1 - along) * r[path])[:, None])      # First Fresnel radius.
     arrival = v / r[:, None]
     departure = -arrival * np.where(k % 2 == 0, 1, -1)
-    out = dict(tau=(r - RADIUS) / C, distance=r, arrival=arrival, departure=departure, hits=hits,
-               index=k)
-    logf = np.log2(THIRDS)
+    out = dict(tau=(r - RADIUS) / C, distance=r, arrival=arrival, departure=departure, index=k)
+    loss = wall_loss(len(k), path, wall, point, None if check else zone,
+                     1 - ALPHA if check else (1 - ALPHA) * (1 - SCATTER))
     for label, freqs, table in (("octave", BANDS, directivity.octave), ("third", THIRDS, directivity.third)):
-        x = np.log2(freqs) if label == "third" else np.log2(BANDS)
-        alpha, scat = ALPHA, SCATTER
-        air = AIR_DB_PER_M
-        if label == "third":
-            alpha = np.array([np.interp(x, np.log2(BANDS), a) for a in ALPHA])
-            scat = np.array([np.interp(x, np.log2(BANDS), s) for s in SCATTER])
-            air = np.interp(logf, np.log2(BANDS), AIR_DB_PER_M)
-        energy = np.exp(hits @ np.log((1 - alpha) * (1 - scat)))
-        energy *= (RADIUS / r)[:, None] ** 2 * 10 ** (-air * (r - RADIUS)[:, None] / 10)
+        matrix = interp_matrix(np.log2(BANDS), np.log2(freqs))
+        air = matrix @ AIR_DB_PER_M
+        energy = np.exp(loss @ matrix.T) * (RADIUS / r)[:, None] ** 2 * 10 ** (-air * (r - RADIUS)[:, None] / 10)
         out[label] = energy * directivity.lookup(table, axis, departure)
     return out
 
@@ -253,7 +321,7 @@ def trace(index, directivity, seed, alpha=ALPHA, scatter=SCATTER, air=AIR_DB_PER
     cell = np.zeros((nt * nc, nb))
     total = np.zeros((nt, nb))
     pure = np.zeros((2, nb))
-    # Branch probability per wall, the same for all bands; the band weights keep it unbiased.
+    # Branch probability per patch, the same for all bands; the band weights keep it unbiased.
     prob = np.where(scatter.max(1) > 0, np.clip(scatter.mean(1), .15, .6), 0.0)
     prob = np.where(scatter.min(1) >= 1, 1.0, prob)       # Pure Lambert (checks only).
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -309,7 +377,7 @@ def trace(index, directivity, seed, alpha=ALPHA, scatter=SCATTER, air=AIR_DB_PER
             p = np.clip(p + d * seg[:, None], 0, SIZE)
             length += seg
             far = d[row, ax] > 0
-            wall = 2 * ax + far
+            wall = patch_at(2 * ax + far, p)
             is_scat = rng.random(len(p)) < prob[wall]
             w *= np.where(is_scat[:, None], w_scat[wall], w_spec[wall])
             d[row, ax] = -d[row, ax]
@@ -340,11 +408,7 @@ def gate(directivity):
     names = [s[0] for s in SPEAKERS]
     for name in GATE_SPEAKERS:
         i = names.index(name)
-        im = images(i, directivity)
-        im = dict(im, octave=np.exp(im["hits"] @ np.log(1 - ALPHA))       # Without the (1-s) loss.
-                  * (RADIUS / im["distance"])[:, None] ** 2
-                  * 10 ** (-AIR_DB_PER_M * (im["distance"] - RADIUS)[:, None] / 10)
-                  * directivity.lookup(directivity.octave, source_of(i)[1], im["departure"]))
+        im = images(i, directivity, check=True)
         pure = trace(i, directivity, RAY_SEED, scatter=zero, keep_pure_early=True, max_s=EARLY_S)[2]
         for w, (label, a, z) in enumerate((("2.5-20 ms", .0025, .020), ("20-80 ms", .020, .080))):
             want = im["octave"][(im["tau"] >= a) & (im["tau"] < z)].sum(0)
@@ -572,14 +636,15 @@ def room_json(p):
                   for i, (n, a, e) in enumerate(SPEAKERS)],
         bands_hz=BANDS.tolist(),
         materials_absorption={k: v.tolist() for k, v in ABSORPTION.items()},
-        surfaces_m2=SURFACES, scattering_qrd=SCATTER_QRD.tolist(), scattering_other=SCATTER_FLAT.tolist(),
-        surface_absorption=dict(zip(SURFACES, ALPHA.round(5).tolist())),
-        surface_scattering=dict(zip(SURFACES, SCATTER.round(5).tolist())),
+        layout={k: dict(patches=v[0], rest=v[1]) for k, v in LAYOUT.items()},
+        scattering_qrd=SCATTER_QRD.tolist(), scattering_other=SCATTER_FLAT.tolist(),
+        patches=[dict(name=n, area_m2=round(float(a), 3), absorption=x.round(5).tolist(), scattering=y.round(5).tolist())
+                 for n, a, x, y in zip(PATCHES, AREA, ALPHA, SCATTER)],
         air_db_per_m=AIR_DB_PER_M.tolist(), air_applied_over=f"path length minus the {RADIUS:g} m of the direct sound",
-        image_limit_s=EARLY_S, image_counts=p["counts"],
+        image_materials="averaged over the first Fresnel zone of each bounce, per octave", image_limit_s=EARLY_S, image_counts=p["counts"],
         rays=dict(per_speaker=RAYS, receiver_radius_m=RECEIVER_M, max_s=TAIL_S, seed=RAY_SEED,
                   time_edges_s=EDGES.round(4).tolist(), direction_cells=len(CELLS), noise_seed=NOISE_SEED,
-                  branch_probability="per wall, clip(mean scattering, .15, .6)"),
+                  branch_probability="per patch, clip(mean scattering, .15, .6)"),
         highpass=dict(hz=HIGHPASS_HZ, order=4, on="specular and diffuse"),
         calibration=dict(full_to_hz=250, zero_from_hz=400, limit_db=6, hold_below_hz=40, zero_at_hz=18,
                          grid_hz=p["grid"].round(2).tolist(), curve_db=p["curve"].round(3).tolist()),
