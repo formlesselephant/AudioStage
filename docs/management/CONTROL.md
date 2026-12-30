@@ -1,5 +1,7 @@
 # AudioStage v3.11 · 主会话控制台
 
+**下一批 · 2026-12-30 · 规划待用户确认**：影院版虚拟房间与 LFE 校准，见[总规划](../plans/post-v3.8.0/v312-rooms-plan.md)。确认前不制作、不改应用代码。`Studio - Ideal` 与 `Reference - Ideal` 已在本机转正，未推送、未发布。
+
 **当前 · 2026-12-29 · 3.11.1 / 3111.0.1 试用通过**：用户报告 EQ 窗口拖放又坏，答「按方案改并安装」。ad-hoc，代码 `1dc169a`，304 项隔离测试通过。旧版 SIGTERM 正常退出，默认输出回到 AirPods Max；22:48 +08:00 启动 PID 30510，恢复 Atmos。
 
 - **v3.11.1 已正式发布**：用户答「推送并公开发布」。`main` 与标签 `v3.11.1` 均为 `446e975`，应用即已试用的 3111.0.1；[发布页](https://github.com/formlesselephant/AudioStage/releases/tag/v3.11.1)，摘要在 `build/releases/v3.11.1/SHA256SUMS.txt`。房间包沿用 v3.11.0，蓝奏云未更新。用户要求这次不再下载核对。
