@@ -64,7 +64,7 @@ ROOMS = {
         decay_s=[.42, .37, .34, .33, .31, .28, .22],
         reflected_db=-5.8),
 }
-# Since 2026-12-30 the released Studio - Ideal comes from build-ideal-room.py; this one is the 3.11 version.
+# Since 2026-12-30 all Ideal rooms come from build-ideal-room.py; these two are the 3.11 versions.
 APPROVED = {"Studio - Ideal": "Trial - Ideal A center.wav", "Cinema - Ideal": "Trial - Ideal B center.wav"}
 
 SR, C = 48000, 343.0

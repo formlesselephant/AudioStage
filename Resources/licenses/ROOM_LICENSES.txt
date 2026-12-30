@@ -18,6 +18,7 @@ Creative Commons Attribution 4.0 (CC BY 4.0), in addition to the Apache License 
 https://creativecommons.org/licenses/by/4.0/
   Virtual/Reference - Ideal.wav
   Virtual/Studio - Ideal.wav
+  Virtual/Cinema - Ideal.wav
     Source: "Sound-source directivity dataset for four loudspeakers", Aalto Acoustics Lab
     https://zenodo.org/records/10255555
     Related paper: Gallien, Prawda and Schlecht, AES ASR 2024

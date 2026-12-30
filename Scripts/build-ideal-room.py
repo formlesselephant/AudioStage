@@ -44,24 +44,23 @@ vr = load_rooms()
 np = vr.np
 SR, C, FRAMES, DIRECT, N_FFT = vr.SR, vr.C, vr.FRAMES, vr.DIRECT, vr.N_FFT
 
-# Standard and music share one room; only the distance of the speakers changes. The cinema room is
-# larger with the speakers further away: more open through size and distance, not through a longer decay.
-# Its ceiling absorbs more, so that the centre stays at least as clear as in the standard room.
+# One room for all three; only the distance of the speakers changes. It is large, so that the cinema
+# version opens up through size and distance, not through a longer decay. The ceiling absorbs enough to
+# keep the centre clear at 2.5 m. The smaller 6.8 x 8.8 x 3.6 m room (3.1) was retired on 2026-12-30
+# after a listening comparison; commit 2a073ad still builds it.
 ROOMS = {
-    "standard": dict(name="Reference - Ideal", radius=2.0, out="reference-ideal", space="listening"),
-    "music": dict(name="Studio - Ideal", radius=1.5, out="studio-ideal-3.12", space="listening"),
-    "cinema": dict(name="Trial - Ideal Cinema", radius=2.5, out="ideal-cinema", space="cinema"),
-    "large-music": dict(name="Trial - Ideal Large Studio", radius=1.5, out="ideal-large-studio", space="cinema"),
-    "large-standard": dict(name="Trial - Ideal Large Reference", radius=2.0, out="ideal-large-reference", space="cinema"),
+    "music": dict(name="Studio - Ideal", radius=1.5, out="ideal-3.12/studio"),
+    "standard": dict(name="Reference - Ideal", radius=2.0, out="ideal-3.12/reference"),
+    "cinema": dict(name="Cinema - Ideal", radius=2.5, out="ideal-3.12/cinema"),
 }
-VERSION = "3.2"
+VERSION = "3.3"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"
 
 # --- Room --------------------------------------------------------------------------------------
 
-# Listening: 215 m3, 60 m2, 0.32 s. Cinema: 278 m3, 70 m2, 0.35 s. Proportions and mean decay
-# (0.25 (V / 100 m3)^(1/3)) after ITU-R BS.1116-3 and EBU Tech 3276. The listener is 16 cm to the left of the centre line, so that the reflections of C and
-# L+R differ between the ears while their level does not (octaves 125-4k within 0.8 dB).
+# 278 m3, 70 m2: proportions after ITU-R BS.1116-3 and EBU Tech 3276, mean decay at the dry end of their
+# range (0.25 (V / 100 m3)^(1/3) = 0.35 s, +-0.05 s). The listener is 16 cm to the left of the centre line,
+# so that the reflections of C and L+R differ between the ears while their level hardly does.
 TOP = 35.3
 SPEAKERS = [(n, az, TOP if el else 0) for n, az, el, _ in vr.SPEAKERS]
 
@@ -85,25 +84,16 @@ AIR_DB_PER_M = np.array([.0001, .0003, .0011, .002, .0047, .009, .03, .105, .36]
 # Diffusers at the first reflections of the side walls keep the space lateral; wool on the rear wall
 # keeps the front speakers from returning from behind. No panel edge lies on a strong reflection point:
 # the gate fails if one does.
-SIDE = ([(3.3, 6.1, .65, 3.22, "QRD")], {"QRD": 11, "thin": 13.484})
-CINEMA_SIDE = ([(3.25, 6.8, .65, 3.62, "QRD")], {"QRD": 12.2, "thin": 14.8565})
-SPACES = {
-    "listening": dict(size=[6.8, 8.8, 3.6], listener=[3.56, 4.6, 1.2], layout={
-        "right": SIDE,
-        "left": SIDE,
-        "rear": ([(0, .95, 0, 3.6, "P200"), (5.85, 6.8, 0, 3.6, "P200"), (1.4, 5.4, .3, 3.35, "G")], {"thin": 1}),
-        "front": ([(0, 1.25, 0, 3.6, "P200"), (5.55, 6.8, 0, 3.6, "P200"), (2.4, 4.4, 0, 2.4, "P100")], {"thin": 1}),
-        "floor": ([(1.6, 5.2, 2.95, 6.25, "rug")], {"wood": 1}),
-        "ceiling": ([(.7, 6.1, 1.8, 7.4, "G")], {"QRD": 8, "gypsum": 8, "thin": 8}),
-    }),
-    "cinema": dict(size=[7.4, 9.4, 4.0], listener=[3.86, 4.9, 1.2], layout={
-        "right": CINEMA_SIDE,
-        "left": CINEMA_SIDE,
-        "rear": ([(0, 1.05, 0, 4.0, "P200"), (6.35, 7.4, 0, 4.0, "P200"), (1.3, 6.1, .3, 3.75, "G")], {"thin": 1}),
-        "front": ([(0, 1.35, 0, 4.0, "P200"), (6.05, 7.4, 0, 4.0, "P200"), (2.6, 4.8, 0, 3.2, "P100")], {"thin": 1}),
-        "floor": ([(1.7, 5.7, 3.1, 6.95, "rug")], {"wood": 1}),
-        "ceiling": ([(.75, 6.65, 1.6, 8.2, "G")], {"QRD": 9, "P100": 9, "thin": 9}),
-    }),
+SIZE = np.array([7.4, 9.4, 4.0])
+LISTENER = np.array([3.86, 4.9, 1.2])
+SIDE = ([(3.25, 6.8, .65, 3.62, "QRD")], {"QRD": 12.2, "thin": 14.8565})
+LAYOUT = {
+    "right": SIDE,
+    "left": SIDE,
+    "rear": ([(0, 1.05, 0, 4.0, "P200"), (6.35, 7.4, 0, 4.0, "P200"), (1.3, 6.1, .3, 3.75, "G")], {"thin": 1}),
+    "front": ([(0, 1.35, 0, 4.0, "P200"), (6.05, 7.4, 0, 4.0, "P200"), (2.6, 4.8, 0, 3.2, "P100")], {"thin": 1}),
+    "floor": ([(1.7, 5.7, 3.1, 6.95, "rug")], {"wood": 1}),
+    "ceiling": ([(.75, 6.65, 1.6, 8.2, "G")], {"QRD": 9, "P100": 9, "thin": 9}),
 }
 OTHER_AXES = [(1, 2), (0, 2), (0, 1)]
 
@@ -157,13 +147,12 @@ GROUPS = {"front L R C": [0, 1, 2], "side Ls Rs": [3, 4], "rear Lrs Rrs": [5, 6]
 
 
 def use_room(key):
-    global ROOM, NAME, RADIUS, SIZE, LISTENER, LAYOUT, PATCHES, AREA, ALPHA, SCATTER, PATCH_AT
+    global ROOM, NAME, RADIUS
     ROOM, NAME, RADIUS = key, ROOMS[key]["name"], ROOMS[key]["radius"]
-    space = SPACES[ROOMS[key]["space"]]
-    SIZE, LISTENER, LAYOUT = np.array(space["size"]), np.array(space["listener"]), space["layout"]
-    PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
-    assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
 
+
+PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
+assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
 
 use_room("standard")
 

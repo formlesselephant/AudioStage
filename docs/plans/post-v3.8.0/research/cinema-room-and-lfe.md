@@ -116,3 +116,15 @@ flowchart LR
 - 大房间在相同距离下反射少 1.4 dB、清晰度高约 2.6 dB。大房间 Reference 的清晰度与小房间 Studio 相近，环境声多 1.2 dB。
 - **风险**：大房间 Studio 最干，空中人声的早期反射两耳相关性为 0.53，小房间 Studio 为 0.30，可能显得窄或空间感不足，由试听判断。
 - **验收**：两版自检通过，重建逐字节一致；左右与中置不超过 0.04 dB，时间差 0，尾音漂移不超过 0.06 dB；对照倾斜 DF，125 Hz–4 kHz 最多差 0.5 dB，8 kHz −0.5 dB；各音箱混响一致，没有孤立回声。4 kHz 比 1 kHz 高 5.0 与 4.7 dB，大房间 Studio 正好在齿音上限，试听时留意。经应用加载后最多差 0.21 dB，响度 −3.46 与 −3.59 dB，LFE 比中置约高 10 dB。
+
+### 转正 · 2026-12-30
+
+试听结论：Studio 选大房间；Reference 也选大房间，与小房间「区别不大」；三个大房间版本之间区别「挺明显的」。用户「备份并替换」，小房间退役，Ideal 系列统一为一间大房间、三种音箱距离。
+
+| 正式文件 | 来源 | 音箱距离 |
+|---|---|---|
+| `Virtual/Studio - Ideal.wav` | Trial - Ideal Large Studio，`39c01b9c…` | 1.5 m |
+| `Virtual/Reference - Ideal.wav` | Trial - Ideal Large Reference，`67021538…` | 2.0 m |
+| `Virtual/Cinema - Ideal.wav` | Trial - Ideal Cinema，`cba2237a…` | 2.5 m |
+
+脚本 3.3 版（`--room music`、`standard`、`cinema`），产物在 `build/candidates/ideal-3.12/`，与试听文件逐字节一致。被替换的小房间 Studio、Reference 和 3.11 的 Cinema 备份在 `~/Library/Application Support/AudioStage/Backup_BRIRs_v3.12-small-room/Virtual/`；小房间脚本见提交 `2a073ad`。仅本机，未推送、未发布。

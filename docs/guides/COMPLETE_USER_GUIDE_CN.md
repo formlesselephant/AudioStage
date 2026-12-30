@@ -167,9 +167,9 @@ AirPlay 只能用于立体声来源，Atmos 7.1.4 不行。
 
 | 房间 | 特点 |
 | :--- | :--- |
-| `Studio - Ideal · 7.1.4` | 虚拟房间，听音乐：音箱更近，房间感更少 |
-| `Reference - Ideal · 7.1.4` | 虚拟房间，标准监听室：空间更大，整体自然 |
-| `Cinema - Ideal · 7.1.4` | 虚拟房间，看电影：更开阔 |
+| `Studio - Ideal · 7.1.4` | 虚拟房间，流行歌和人声：音箱近，清楚，房间感最少 |
+| `Reference - Ideal · 7.1.4` | 虚拟房间，日常聆听：最均衡 |
+| `Cinema - Ideal · 7.1.4` | 虚拟房间，电影和原声：最开阔，对白依然清楚 |
 | `Reference - Dry · 7.1.4` | 干声，没有房间尾音 |
 | `Studio - Calypso · 7.1` | 紧凑录音室，日常听立体声 |
 | `Studio - BBC · 7.1.4` | 控制室，适合 Atmos 音乐和人声 |
@@ -180,7 +180,7 @@ AirPlay 只能用于立体声来源，Atmos 7.1.4 不行。
 | `Cinema - ASH Wide · 7.1.4` | 宽大的影院 |
 | `Hall - WDR · 7.1` | 音乐厅 |
 
-**Virtual** 房间由 SADIE-II KU100 人工头数据（Apache 2.0）计算生成。`Studio - Ideal` 和 `Reference - Ideal` 还使用了 Aalto Acoustics Lab 的音箱实测数据（CC BY 4.0）。
+**Virtual** 房间由 SADIE-II KU100 人工头数据（Apache 2.0）计算生成。同时使用了 Aalto Acoustics Lab 的音箱实测数据（CC BY 4.0）。
 
 **Import Room…** 支持 4、7、14（HeSuVi）或 22（7.1.4）声道的 WAV、AIFF、CAF 脉冲响应，导入后归在 **Personal**。
 

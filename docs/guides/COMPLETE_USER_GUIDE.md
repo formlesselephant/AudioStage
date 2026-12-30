@@ -164,9 +164,9 @@ Download `AudioStage-BRIR-Presets-v3.11.0.zip` from [GitHub Releases](https://gi
 
 | Room | Character |
 | :--- | :--- |
-| `Studio - Ideal · 7.1.4` | Virtual, for music: speakers closer, less room |
-| `Reference - Ideal · 7.1.4` | Virtual, a standard listening room: more space, natural all round |
-| `Cinema - Ideal · 7.1.4` | Virtual, for films: more open |
+| `Studio - Ideal · 7.1.4` | Virtual, for pop and vocals: speakers close, clear, least room |
+| `Reference - Ideal · 7.1.4` | Virtual, for everyday listening: balanced |
+| `Cinema - Ideal · 7.1.4` | Virtual, for films and soundtracks: the most open, dialogue stays clear |
 | `Reference - Dry · 7.1.4` | Dry, no room tail |
 | `Studio - Calypso · 7.1` | Tight studio, good everyday stereo |
 | `Studio - BBC · 7.1.4` | Control room, Atmos music and vocals |
@@ -177,7 +177,7 @@ Download `AudioStage-BRIR-Presets-v3.11.0.zip` from [GitHub Releases](https://gi
 | `Cinema - ASH Wide · 7.1.4` | Wide, large-scale cinema |
 | `Hall - WDR · 7.1` | Concert hall |
 
-The **Virtual** rooms are computed from SADIE-II KU100 dummy head data (Apache 2.0). `Studio - Ideal` and `Reference - Ideal` also use loudspeaker measurements from Aalto Acoustics Lab (CC BY 4.0).
+The **Virtual** rooms are computed from SADIE-II KU100 dummy head data (Apache 2.0). They also use loudspeaker measurements from Aalto Acoustics Lab (CC BY 4.0).
 
 **Import Room…** accepts WAV, AIFF or CAF impulse responses with 4, 7, 14 (HeSuVi) or 22 (7.1.4) channels, and files them under **Personal**.
 
