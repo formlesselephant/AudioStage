@@ -310,6 +310,8 @@ final class AudioPipelineCoordinator {
             musicBRIREngine?.resetState()
             atmosBRIREngine?.resetState()
             renderEngine.spatialMode = effectiveSpatialMode
+            // The tap is 16 channels wide from the first callback. The renderer must expect that.
+            if isAtmos714Active { configureDiscrete(rate) }
             renderEngine.setSampleRate(rate)
             renderEngine.prepareForFadeIn(waitForSignal: waitForSignalOnFadeIn)
             try hardware.prepare(target: target, deviceUID: device.uid, reuseTap: reuse, renderer: renderEngine)
