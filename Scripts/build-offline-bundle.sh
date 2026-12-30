@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build a self-contained offline macOS (arm64) bundle for AudioStage:
 #   - AudioStage.app (signed arm64 Release)
-#   - The 11 approved rooms in Scripts/rooms.sha256, with their licenses
+#   - The 12 approved rooms in Scripts/rooms.sha256, with their licenses
 #   - Offline third-party dependency:
 #       * ZL Equalizer 2.component (AU-only, arm64)
 #   BlackHole is not included: its official installer is all rights reserved, so the installer links to the official page.
@@ -135,7 +135,7 @@ AudioStage v${VERSION} 离线完整版安装说明（Apple Silicon / macOS $(plu
 
 本离线包无需访问 GitHub、无需 Homebrew、立体声功能全程零联网即可安装完毕，内含：
   1. AudioStage.app（v${VERSION} ad-hoc 签名，未公证）
-  2. 11 个房间（BRIRs/，其中 Virtual/ 是两间虚拟房间）
+  2. 12 个房间（BRIRs/，其中 Virtual/ 是三间虚拟房间）
   3. ZL Equalizer 2 AU 耳机均衡插件
      （不含 BlackHole 16ch：官方安装包不允许转发，需要 Atmos 时请到官网下载）
   4. 全套离线文档库（Docs/，含使用教程、耳机 EQ AI 制作指南、声学标准与盲测报告）

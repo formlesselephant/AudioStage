@@ -10,7 +10,7 @@
 
 - **Source**：捕获全系统或指定应用（无需虚拟驱动），或经 BlackHole 16ch 使用 `Atmos 7.1.4`。
 - **Headphones**：把插件、插件参数和房间设置存成预设，可切换、导入、导出。
-- **Stage**：选房间（内置、两间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。
+- **Stage**：选房间（内置、三间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。
 - **Plugin**：一个 Audio Unit 插槽，用于耳机 EQ 或其他效果。
 - **增益**：`Output Gain`（带 `Match` 响度匹配）、独立的 `Atmos Gain`、峰值限制器。
 - **Signal Monitor**：实时查看声场、电平和负载。

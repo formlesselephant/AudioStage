@@ -46,8 +46,8 @@ SR, C, FRAMES, DIRECT, N_FFT = vr.SR, vr.C, vr.FRAMES, vr.DIRECT, vr.N_FFT
 
 # Same room, materials and position; only the distance of the speakers changes.
 ROOMS = {
-    "standard": dict(name="Trial - Ideal v5", radius=2.0, out="ideal-v5"),
-    "music": dict(name="Trial - Ideal Music v4", radius=1.5, out="ideal-music-v4"),
+    "standard": dict(name="Reference - Ideal", radius=2.0, out="reference-ideal"),
+    "music": dict(name="Studio - Ideal", radius=1.5, out="studio-ideal-3.12"),
 }
 VERSION = "3.1"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"

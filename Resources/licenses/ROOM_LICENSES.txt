@@ -6,12 +6,23 @@ All files were modified: channel layout, alignment, left/right balance, length a
 
 Apache License 2.0 (text in Apache-2.0.txt)
   Reference - Dry.wav
+  Virtual/Reference - Ideal.wav
   Virtual/Studio - Ideal.wav
   Virtual/Cinema - Ideal.wav
     Source: SADIE II Database, University of York, subject D1 (Neumann KU100)
     https://zenodo.org/records/12092466
-    The two Virtual rooms add computed reflections and reverberation, per-speaker equalization
-    and level normalization.
+    The Virtual rooms add computed reflections and reverberation, equalization and level
+    normalization.
+
+Creative Commons Attribution 4.0 (CC BY 4.0), in addition to the Apache License above
+https://creativecommons.org/licenses/by/4.0/
+  Virtual/Reference - Ideal.wav
+  Virtual/Studio - Ideal.wav
+    Source: "Sound-source directivity dataset for four loudspeakers", Aalto Acoustics Lab
+    https://zenodo.org/records/10255555
+    Related paper: Gallien, Prawda and Schlecht, AES ASR 2024
+    Modified: left/right symmetrization and band averaging of the loudspeaker directivity, used to
+    compute the reflections.
 
 Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0)
 https://creativecommons.org/licenses/by-sa/4.0/
