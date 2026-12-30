@@ -297,7 +297,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
     }
 
     /// The rooms' auto-level measure and target, applied to the crossfed front pair.
-    private static func roomLevelTrim(crossfeedAlpha alpha: Float, sampleRate: Double) -> Float {
+    static func roomLevelTrim(crossfeedAlpha alpha: Float, sampleRate: Double) -> Float {
         var direct = [Float](repeating: 0, count: 8192)
         var cross = direct
         var state: Float = 1.0 - alpha

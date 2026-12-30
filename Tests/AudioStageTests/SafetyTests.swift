@@ -36,8 +36,9 @@ struct SafetyTests {
             // A virtual room is scanned first and found again by its saved name, apart from imports.
             try fm.copyItem(at: source, to: library.virtualDirectoryURL.appendingPathComponent("Cinema - Ideal.wav"))
             try fm.copyItem(at: source, to: library.virtualDirectoryURL.appendingPathComponent("Studio - Ideal.wav"))
+            try fm.copyItem(at: source, to: library.virtualDirectoryURL.appendingPathComponent("Reference - Ideal.wav"))
             let scanned = library.scanPresets()
-            #expect(scanned.map(\.filename) == ["Virtual/Studio - Ideal.wav", "Virtual/Cinema - Ideal.wav",
+            #expect(scanned.map(\.filename) == ["Virtual/Studio - Ideal.wav", "Virtual/Reference - Ideal.wav", "Virtual/Cinema - Ideal.wav",
                                                 "Personal/Fixture.wav"])
             #expect(library.preset(forFilename: "Virtual/Studio - Ideal.wav")?.category == .virtual)
             try fm.removeItem(at: library.virtualDirectoryURL)

@@ -390,6 +390,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Single-pole IIR low-pass state for side-channel BS2B crossfeed.
     private var crossfeedLPState: Float = 0.0
     private var crossfeedAlpha: Float = Float(exp(-2.0 * .pi * 700.0 / 48_000.0))
+    /// Brings Built-in stereo to the level of the rooms, as in Atmos. Spatial Off stays bit-perfect.
+    private var builtInTrim: Float = 1.0
 
     init() {
         let count = Self.maxFrames
@@ -795,6 +797,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         currentSampleRate = sr
         lastSampleRateBits.store(sr.bitPattern, ordering: .relaxed)
         crossfeedAlpha = Float(exp(-2.0 * .pi * Self.crossfeedCutoffHz / sr))
+        builtInTrim = Discrete71HRTFEngine.roomLevelTrim(crossfeedAlpha: crossfeedAlpha, sampleRate: sr)
         bypassStep = Float(1.0 / max(1.0, sr * Self.bypassFadeSeconds))
         nearfieldStep = Float(1.0 / max(1.0, sr * Self.nearfieldFadeSeconds))
         multichannelStep = Float(1.0 / max(1.0, sr * Self.multichannelFadeSeconds))
@@ -2164,7 +2167,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             }
         }
 
-        // Built-in Stereo: Front BS2B Nearfield (0.000 dB flat mono/bass, 40 ms S-curve).
+        // Built-in Stereo: Front BS2B Nearfield (flat mono/bass, 40 ms S-curve), trimmed below.
+        let trimStart = nearfieldProgress
         if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
             let alpha = crossfeedAlpha
             let oneMinusAlpha = 1.0 - alpha
@@ -2223,6 +2227,22 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             }
             if isSilent {
                 surroundFadedOutFlag.store(true, ordering: .releasing)
+            }
+        }
+
+        // The level follows the same S-curve as the crossfeed, so a mode change cannot step.
+        if trimStart > 0.0 || targetNearfield > 0.0 {
+            var prog = trimStart
+            for frame in 0..<frames {
+                if prog < targetNearfield {
+                    prog = min(1.0, prog + nearfieldStep)
+                } else if prog > targetNearfield {
+                    prog = max(0.0, prog - nearfieldStep)
+                }
+                let wet = prog == targetNearfield ? targetNearfield : Self.raisedCosine(prog)
+                let gain = 1.0 + (builtInTrim - 1.0) * wet
+                destLeft[frame] *= gain
+                destRight[frame] *= gain
             }
         }
 

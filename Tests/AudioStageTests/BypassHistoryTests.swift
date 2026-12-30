@@ -109,7 +109,10 @@ import Testing
         #expect(silence < 1e-6)
         for i in 0..<1024 { r.x[i] = 0.25 }
         r.run(4)
-        #expect(abs(r.y[1023] - 0.25*e.gain) < 1e-6)
+        // Built-in stereo plays at the rooms' level.
+        let trim = Discrete71HRTFEngine.roomLevelTrim(
+            crossfeedAlpha: Float(exp(-2.0 * .pi * 700.0 / 96_000)), sampleRate: 96_000)
+        #expect(abs(r.y[1023] - 0.25*e.gain*trim) < 1e-6)
     }
 
     @MainActor @Test func offlineAppleDelayClearsTailWithoutLosingParameters() throws {

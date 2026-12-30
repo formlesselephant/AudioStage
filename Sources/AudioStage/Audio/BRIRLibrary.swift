@@ -306,7 +306,11 @@ final class BRIRLibrary: @unchecked Sendable {
             if lhs.category != rhs.category {
                 return order.firstIndex(of: lhs.category)! < order.firstIndex(of: rhs.category)!
             }
-            if lhs.category != .personal {
+            if lhs.category == .virtual {
+                let lr = Self.virtualSortRank(lhs.displayName)
+                let rr = Self.virtualSortRank(rhs.displayName)
+                if lr != rr { return lr < rr }
+            } else if lhs.category != .personal {
                 let lr = Self.presetSortRank(lhs.displayName)
                 let rr = Self.presetSortRank(rhs.displayName)
                 if lr != rr { return lr < rr }
@@ -314,6 +318,12 @@ final class BRIRLibrary: @unchecked Sendable {
             return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
         }
         return presets
+    }
+
+    /// The virtual rooms from the closest speakers to the most distant ones.
+    private static func virtualSortRank(_ displayName: String) -> Int {
+        let lower = displayName.lowercased()
+        return ["studio - ", "reference - ", "cinema - "].firstIndex { lower.hasPrefix($0) } ?? 3
     }
 
     private static func presetSortRank(_ displayName: String) -> (Int, Int) {

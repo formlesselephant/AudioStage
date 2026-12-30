@@ -252,4 +252,32 @@ import Testing
         #expect(abs(without + 2.5) < 0.2, "\(without)")
         #expect(abs(with - without) < 0.5, "\(with) \(without)")
     }
+
+    /// Built-in stereo: 2.5 dB down like the rooms, untouched with Spatial Off, no step between the two.
+    @Test func builtInStereoIsTrimmedOnlyWhileSpatial() throws {
+        let r = BypassHistoryTests.Rig(rate: 48_000)
+        r.rt.configureSchedule(fixedFrames: 512)
+        for i in 0..<512 {
+            r.x[2 * i] = 0.2 * sinf(2 * .pi * 4 * Float(i) / 512)
+            r.x[2 * i + 1] = r.x[2 * i]
+        }
+        r.rt.gate.open()
+        r.run(60)
+        #expect(abs(20 * log10f(r.run(4) / 0.2) + 2.5) < 0.1)
+        r.rt.spatialMode = .off
+        r.run(20)
+        r.run()
+        // The final limiter delays by its lookahead; the tone repeats in every block.
+        let delay = r.rt.readTelemetrySnapshot().limiterLookaheadFrames
+        #expect((0..<512).allSatisfy { r.y[2 * $0] == r.x[2 * (($0 - delay + 512) % 512)] })
+        // Across the change the envelope of a steady tone only moves between the two levels.
+        r.rt.spatialMode = .nearfield
+        var last: Float = 0.2
+        for _ in 0..<12 {
+            let peak = r.run()
+            #expect(peak <= last + 1e-4)
+            last = peak
+        }
+        #expect(abs(20 * log10f(last / 0.2) + 2.5) < 0.1)
+    }
 }
