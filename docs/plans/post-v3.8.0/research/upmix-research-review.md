@@ -233,6 +233,6 @@ flowchart LR
 
 目标为初定〔判断〕。互相冲突时报告取舍，不要为过关继续堆保护项。
 
-**房间数据**（只读）：`build/candidates/ideal-3.12/Reference - Ideal.wav`，22 声道，按音箱 L R C Ls Rs Lrs Rrs Tfl Tfr Trl Trr 排列，每只音箱先左耳后右耳。WAV 槽 5/6 对应 Ls Rs，7/8 对应 Lrs Rrs。
+**房间数据**（只读）：`/Users/elephant/Developer/experiments/.worktrees/AudioStage/development/v3.10-dev/build/candidates/ideal-3.12/reference/Reference - Ideal.wav`，22 声道，按音箱 L R C Ls Rs Lrs Rrs Tfl Tfr Trl Trr 排列，每只音箱先左耳后右耳。WAV 槽 5/6 对应 Ls Rs，7/8 对应 Lrs Rrs。
 
 **交付**：原三首歌、相同片段，每首只要两版：Nearfield 与 r2。交付后停下。**这是试听前的最后一次修改**：主会话复核后直接交用户试听，没有明显优势就停止上混。
