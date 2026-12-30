@@ -13,8 +13,10 @@ let package = Package(
         )
     ],
     targets: [
+        .target(name: "UpmixDSP", cxxSettings: [.headerSearchPath(".")]),
         .executableTarget(
             name: "AudioStage",
+            dependencies: ["UpmixDSP"],
             path: "Sources/AudioStage",
             linkerSettings: [
                 .linkedFramework("Accelerate"),
@@ -28,8 +30,10 @@ let package = Package(
         ),
         .testTarget(
             name: "AudioStageTests",
-            dependencies: ["AudioStage"],
-            path: "Tests/AudioStageTests"
+            dependencies: ["AudioStage", "UpmixDSP"],
+            path: "Tests/AudioStageTests",
+            exclude: ["UpmixReference.f32"]
         )
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )

@@ -6,7 +6,7 @@ import Testing
 @MainActor @Suite struct PresetLibraryTests {
     private func settings(_ plugin: String?, room: String? = nil) -> PresetSettings {
         PresetSettings(DeviceAudioProfile(selectedPluginID: plugin, spatialModeRaw: "off",
-            isWideEnvelopmentEnabled: false, isCenterFocusEnabled: true, musicBRIRFilename: room, atmosBRIRFilename: nil,
+            surroundSound: .focused, isCenterFocusEnabled: true, musicBRIRFilename: room, atmosBRIRFilename: nil,
             musicBRIRRoomTailRaw: "control", atmosBRIRRoomTailRaw: "full", atmosGainRaw: "zero", outputGainDB: -4))
     }
 

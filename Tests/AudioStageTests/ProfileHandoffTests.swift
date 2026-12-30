@@ -24,7 +24,7 @@ private final class MemoryCalibration: AUStateStorage {
 @MainActor
 struct ProfileHandoffTests {
     private let a = DeviceAudioProfile(selectedPluginID: "P", spatialModeRaw: "off",
-        isWideEnvelopmentEnabled: false, isCenterFocusEnabled: false,
+        surroundSound: .focused, isCenterFocusEnabled: false,
         musicBRIRFilename: nil, atmosBRIRFilename: nil, musicBRIRRoomTailRaw: "control",
         atmosBRIRRoomTailRaw: "full", atmosGainRaw: "zero", outputGainDB: -4)
 

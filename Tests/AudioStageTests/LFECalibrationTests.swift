@@ -219,10 +219,12 @@ import Testing
             let left = (0..<n).map { 0.4 * sinf(Float($0) * 0.01) }
             let right = (0..<n).map { 0.3 * sinf(Float($0) * 0.037) }
             var output = [Float]()
+            let bus = SurroundBus(rate: prepared.sampleRate, capacity: n)
             for _ in 0..<8 {
                 var l = [Float](repeating: 0, count: n), r = l
                 engine.renderStereo(inLeft: left, inRight: right, frames: n,
-                    modeRaw: SpatialMode.surround6.rawIndex, wideEnvelopment: true, centerFocus: true,
+                    modeRaw: SpatialMode.surround714.rawIndex,
+                    bus: bus.prepare(left, right, count: n, enabled: true, focused: true), centerFocus: true,
                     destLeft: &l, destRight: &r)
                 output += l + r
             }

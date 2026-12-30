@@ -6,8 +6,8 @@ import Testing
         for surround in [false, true] {
             #expect(RoomSelection.mode(.off, hasSurround: surround) == .off)
         }
-        #expect(RoomSelection.mode(.surround6, hasSurround: false) == .nearfield)
-        #expect(RoomSelection.mode(.surround6, hasSurround: true) == .surround6)
+        #expect(RoomSelection.mode(.surround714, hasSurround: false) == .nearfield)
+        #expect(RoomSelection.mode(.surround714, hasSurround: true) == .surround714)
     }
 
     @Test func reversalWaitsForPublishedFadeAndReconcilesBothChains() async {

@@ -80,7 +80,7 @@ struct MenuBarViewModel {
     var clipCount: UInt64 = 0
     var isBypassed: Bool = false
     var spatialMode: SpatialMode = .off
-    var isWideEnvelopmentEnabled: Bool = false
+    var surroundSound: SurroundSound = .focused
     var isCenterFocusEnabled: Bool = false
     var isAtmos714Active: Bool = false
     var isLiveMultichannelActive: Bool = false
@@ -93,7 +93,7 @@ struct MenuBarViewModel {
     var musicBRIRRoomTail: BRIRRoomTail = .control
     var atmosBRIRRoomTail: BRIRRoomTail = .full
     var isBRIRAutoLevelEnabled: Bool = true
-    var musicBRIRSupportsSurround: Bool = true
+    var musicBRIRSupportsSurround: Bool = false
     var musicBRIRSupportsCenter: Bool = false
     var sourceMode: AudioSourceMode = .allSystemAudio
     var isExcludeCallsEnabled: Bool = true
@@ -131,7 +131,7 @@ final class StatusBarController: NSObject {
         var onResetClipCount: () -> Void = {}
         var onToggleBypass: () -> Void = {}
         var onSelectSpatialMode: (SpatialMode) -> Void = { _ in }
-        var onToggleWideEnvelopment: () -> Void = {}
+        var onSelectSound: (SurroundSound) -> Void = { _ in }
         var onToggleCenterFocus: () -> Void = {}
         var onSelectMusicBRIR: (String?) -> Void = { _ in }
         var onSelectAtmosBRIR: (String?) -> Void = { _ in }

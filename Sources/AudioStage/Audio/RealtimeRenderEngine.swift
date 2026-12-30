@@ -9,10 +9,10 @@ struct RenderTelemetrySnapshot: Sendable {
     var isDiscreteAtmos: Bool = false
     var isLiveMultichannel: Bool = false
     var isBypassed: Bool = false
-    /// True when Stereo audio is actively routed through virtual speakers (Nearfield / Surround 4.0 / Surround 6.0).
+    /// True when Stereo audio is actively routed through virtual speakers (Nearfield / Surround 7.1.4).
     var isStereoSpatialized: Bool = false
-    /// Bitmask of active virtual speakers in Stereo mode: bit0=L, bit1=R, bit2=C, bit3=Ls, bit4=Rs, bit5=Lb, bit6=Rb.
-    var stereoSpeakerMask: UInt8 = 0b0000_0011
+    /// Bitmask of active virtual speakers in Stereo mode: bit0=L, bit1=R, bit2=C, bit3=Ls, bit4=Rs, bit5=Lb, bit6=Rb, bits7…10=Tfl/Tfr/Trl/Trr.
+    var stereoSpeakerMask: UInt16 = 0b0000_0011
     var sampleRate: Double = 48_000.0
     var bufferFrames: Int = 512
     var schedulingDelayFrames: Int = 0
@@ -55,7 +55,7 @@ struct LoudnessMatchMeasurement: Sendable {
 /// - BRIR <-> BRIR / Room Tail / BRIR Auto Level: 45 ms lock-free zero-stop Raised-Cosine S-curve true crossfade
 /// - Output Gain: 15 ms per-sample linear ramp (0.0 dB = bit-perfect bypass, zero multiplication)
 /// - Built-in <-> BRIR / AU Plugin: zero-stop render-body suspension mute-swap (never stops hardware DAC!)
-/// - Surround 4.0 / 6.0 & Wide Envelopment: lock-free hot-attach + ~40 ms exponential smoother (zero IOProc stop)
+/// - Surround 7.1.4: one bus shared across both room slots
 /// - Master Output (Enable, Source, DAC sample-rate switch):
 ///   35 ms S-curve fade-out + 30 ms pure-zero DMA drain hold before stop, 45 ms signal-triggered S-curve fade-in
 final class RealtimeRenderEngine: @unchecked Sendable {
@@ -87,7 +87,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let activeFlag = Atomic<Bool>(false)
     private let bypassedFlag = Atomic<Bool>(false)
     private let spatialModeRaw = Atomic<UInt8>(SpatialMode.off.rawIndex)
-    private let wideEnvelopmentFlag = Atomic<Bool>(false)
+    private let focusedFlag = Atomic<Bool>(true)
     private let centerFocusFlag = Atomic<Bool>(false)
 
     /// Lock-free master fade-out control for clickless switches & DMA-drained hardware teardown.
@@ -96,8 +96,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let masterMutedZeroFlag = Atomic<Bool>(false)
 
     let gate = RenderGate()
-    private let surround = RenderSlot<SurroundHRTFEngine>()
-    private let surroundFadedOutFlag = Atomic<Bool>(true)
+    private(set) var upmix = SurroundBus(rate: 48_000)
 
     /// Discrete 12-channel Atmos 7.1.4 virtual receiver mode (only mutated while stopped or render-suspended).
     private let discreteAtmosActiveFlag = Atomic<Bool>(false)
@@ -155,7 +154,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     @MainActor func finishParkedReset() {
         guard wetResetPending.load(ordering: .acquiring), !servicingReset else { return }
         servicingReset = true
-        surround.current?.resetState()
         discrete71Engine?.resetState()
         if resetAttachedAU { auOwner?.resetRenderHistory() }
         servicingReset = false
@@ -239,11 +237,11 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     private let chRMS9Bits = Atomic<UInt32>(0)
     private let chRMS10Bits = Atomic<UInt32>(0)
     private let chRMS11Bits = Atomic<UInt32>(0)
-    private let stereoSpeakerMaskAtomic = Atomic<UInt8>(0b0000_0011)
+    private let stereoSpeakerMaskAtomic = Atomic<UInt16>(0b0000_0011)
     private let stereoSpatializedAtomic = Atomic<Bool>(false)
 
     private struct StereoMeteringSample {
-        var mask: UInt8 = 0b0000_0011
+        var mask: UInt16 = 0b0000_0011
         var isSpatialized: Bool = false
         var rmsL: Float = 0.0
         var rmsR: Float = 0.0
@@ -252,6 +250,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         var rmsRs: Float = 0.0
         var rmsLb: Float = 0.0
         var rmsRb: Float = 0.0
+        var tops: (Float, Float, Float, Float) = (0, 0, 0, 0)
     }
 
     private let music = RenderSlot<MIMOConvolverEngine>()
@@ -514,22 +513,18 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         get {
             switch spatialModeRaw.load(ordering: .relaxed) {
             case 1: return .nearfield
-            case 2: return .surround4
-            case 3: return .surround6
+            case 2: return .surround714
             default: return .off
             }
         }
         set {
-            if newValue.usesSurroundHRTF {
-                surroundFadedOutFlag.store(false, ordering: .releasing)
-            }
             spatialModeRaw.store(newValue.rawIndex, ordering: .releasing)
         }
     }
 
-    var isWideEnvelopmentEnabled: Bool {
-        get { wideEnvelopmentFlag.load(ordering: .relaxed) }
-        set { wideEnvelopmentFlag.store(newValue, ordering: .relaxed) }
+    var surroundSound: SurroundSound {
+        get { focusedFlag.load(ordering: .relaxed) ? .focused : .spacious }
+        set { focusedFlag.store(newValue == .focused, ordering: .relaxed) }
     }
 
     var isCenterFocusEnabled: Bool {
@@ -707,7 +702,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     @discardableResult func collectRetiredEngines() -> Bool {
         let musicFree = music.collect(gate: gate)
         let atmosFree = atmos.collect(gate: gate)
-        surround.collect(gate: gate)
         return musicFree && atmosFree
     }
 
@@ -719,7 +713,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         atmosBRIRSwapDoneFlag.store(true, ordering: .releasing)
         lastMusicCandidate = 0
         lastAtmosCandidate = 0
-        surround.collect(gate: gate)
     }
 
     // MARK: - Zero-Stop Lock-Free BRIR Crossfade Control
@@ -756,20 +749,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         atmosBRIRSwapDoneFlag.store(true, ordering: .releasing)
     }
 
-    // MARK: - Lock-Free Surround Engine Pointer Management
-
-    @discardableResult func setLiveSurroundEngine(_ engine: SurroundHRTFEngine?) -> Bool {
-        guard surround.publish(engine, gate: gate) else { return false }
-        surroundFadedOutFlag.store(engine == nil, ordering: .releasing)
-        return true
-    }
-
-    func collectRetiredSurround() -> Bool { surround.collect(gate: gate) }
-
-    var isSurroundFadedOut: Bool {
-        surroundFadedOutFlag.load(ordering: .acquiring)
-    }
-
     // MARK: - Stopped-IOProc Configuration
 
     /// Called once before registration. A graph started without convolution stays
@@ -794,6 +773,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Must only be called while the Core Audio IOProc is stopped.
     func setSampleRate(_ sampleRate: Double) {
         let sr = max(8_000.0, sampleRate)
+        if currentSampleRate != sr { upmix = SurroundBus(rate: sr) } else { upmix.reset() }
         currentSampleRate = sr
         lastSampleRateBits.store(sr.bitPattern, ordering: .relaxed)
         crossfeedAlpha = Float(exp(-2.0 * .pi * Self.crossfeedCutoffHz / sr))
@@ -885,6 +865,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Configures optional Custom BRIR MIMO convolver for Stereo / Music tracks (stopped or render-suspended).
     func setMusicBRIREngine(_ engine: MIMOConvolverEngine?) {
+        upmix.reset()
         music.replaceWhileDrained(engine)
         lastMusicCandidate = 0
         musicBRIRSwapDoneFlag.store(true, ordering: .releasing)
@@ -1132,6 +1113,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         measureSpeakers: telemetryEnabled
                     )
                 } else if needMC && !needStereo {
+                    upmix.reset()
                     // Steady-state Multichannel Atmos / 5.1 / 7.1 track (0% CPU on Stereo chain!)
                     if musicBRIRNeedsReset {
                         let mBits = music.active.load(ordering: .acquiring)
@@ -1419,7 +1401,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 partitionEpoch &+= 1
                 renderedSinceDry = false
                 if !isDiscreteAtmos { peakLimiter.reset() }
-                if hasAUOwner || discrete71Engine != nil || surround.active.load(ordering: .acquiring) != 0 {
+                upmix.reset()
+                if hasAUOwner || discrete71Engine != nil {
                     resetAttachedAU = hasAUOwner
                     wetResetPending.store(true, ordering: .releasing)
                     events.post(.wetReset)
@@ -1443,9 +1426,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 }
                 renderedLeft = UnsafePointer(outLeft)
                 renderedRight = UnsafePointer(outRight)
-            }
-            if modeRaw != 2 && modeRaw != 3 {
-                surroundFadedOutFlag.store(true, ordering: .releasing)
             }
             sampleTimeCounter += Double(frames)
         }
@@ -1734,7 +1714,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             rtChRMS.5 = max(sm.rmsRs, rtChRMS.5 * chDecay)
             rtChRMS.6 = max(sm.rmsLb, rtChRMS.6 * chDecay)
             rtChRMS.7 = max(sm.rmsRb, rtChRMS.7 * chDecay)
-            rtChRMS.8 = 0; rtChRMS.9 = 0; rtChRMS.10 = 0; rtChRMS.11 = 0
+            rtChRMS.8 = max(sm.tops.0, rtChRMS.8 * chDecay)
+            rtChRMS.9 = max(sm.tops.1, rtChRMS.9 * chDecay)
+            rtChRMS.10 = max(sm.tops.2, rtChRMS.10 * chDecay)
+            rtChRMS.11 = max(sm.tops.3, rtChRMS.11 * chDecay)
             stereoSpeakerMaskAtomic.store(sm.mask, ordering: .relaxed)
             stereoSpatializedAtomic.store(sm.isSpatialized, ordering: .relaxed)
         } else {
@@ -2037,7 +2020,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         if activeBits != 0, let activeOpaque = UnsafeRawPointer(bitPattern: activeBits) {
             let activeBRIR = Unmanaged<MIMOConvolverEngine>.fromOpaque(activeOpaque).takeUnretainedValue()
             activeBRIR.enterPartitionEpoch(partitionEpoch)
-            let wide = wideEnvelopmentFlag.load(ordering: .relaxed)
+            let bus = upmix.prepare(srcLeft, srcRight, count: frames,
+                                     enabled: modeRaw == 2 && activeBRIR.supportsSurround,
+                                     focused: focusedFlag.load(ordering: .relaxed))
             let centerFocus = centerFocusFlag.load(ordering: .relaxed)
 
             if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
@@ -2051,7 +2036,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             inRight: srcRight,
                             frames: frames,
                             modeRaw: modeRaw,
-                            wideEnvelopment: wide,
+                            bus: bus,
                             centerFocus: centerFocus,
                             destLeft: destLeft,
                             destRight: destRight,
@@ -2065,7 +2050,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             inRight: srcRight,
                             frames: frames,
                             modeRaw: modeRaw,
-                            wideEnvelopment: wide,
+                            bus: bus,
                             centerFocus: centerFocus,
                             destLeft: destLeft,
                             destRight: destRight,
@@ -2076,7 +2061,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                             inRight: srcRight,
                             frames: frames,
                             modeRaw: modeRaw,
-                            wideEnvelopment: wide,
+                            bus: bus,
                             centerFocus: centerFocus,
                             destLeft: xfadeLeft,
                             destRight: xfadeRight,
@@ -2105,7 +2090,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         inRight: srcRight,
                         frames: frames,
                         modeRaw: modeRaw,
-                        wideEnvelopment: wide,
+                        bus: bus,
                         centerFocus: centerFocus,
                         destLeft: destLeft,
                         destRight: destRight,
@@ -2145,7 +2130,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     mask: meteredBRIR.lastStereoActiveMask,
                     isSpatialized: true,
                     rmsL: sp.0, rmsR: sp.1, rmsC: sp.2,
-                    rmsLs: sp.3, rmsRs: sp.4, rmsLb: sp.5, rmsRb: sp.6
+                    rmsLs: sp.3, rmsRs: sp.4, rmsLb: sp.5, rmsRb: sp.6, tops: meteredBRIR.lastTopRMS
                 )
             } else {
                 if incomingBits != 0 {
@@ -2167,6 +2152,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             }
         }
 
+        upmix.reset()
         // Built-in Stereo: Front BS2B Nearfield (flat mono/bass, 40 ms S-curve), trimmed below.
         let trimStart = nearfieldProgress
         if targetNearfield > 0.0 || nearfieldProgress > 0.0 {
@@ -2205,31 +2191,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             destRight.update(from: srcRight, count: frames)
         }
 
-        // Built-in Stereo: Lock-Free Hot-Attached Apple AUSpatialMixer (HRTFHQ) Side/Rear Surround.
-        var surroundBusRMS: (Float, Float, Float, Float) = (0, 0, 0, 0)
-        let rawPtr = surround.active.load(ordering: .acquiring)
-        if rawPtr != 0, let opaque = UnsafeRawPointer(bitPattern: rawPtr) {
-            let surround = Unmanaged<SurroundHRTFEngine>.fromOpaque(opaque).takeUnretainedValue()
-            let surroundActive = (modeRaw == 2 || modeRaw == 3)
-            let isSilent = surround.renderAndAdd(
-                inLeft: srcLeft,
-                inRight: srcRight,
-                frames: frames,
-                targetActive: surroundActive,
-                enableSide: (modeRaw == 3),
-                wideEnvelopment: wideEnvelopmentFlag.load(ordering: .relaxed),
-                destLeft: destLeft,
-                destRight: destRight,
-                measureBuses: measureSpeakers
-            )
-            if measureSpeakers {
-                surroundBusRMS = surround.lastBusRMS
-            }
-            if isSilent {
-                surroundFadedOutFlag.store(true, ordering: .releasing)
-            }
-        }
-
         // The level follows the same S-curve as the crossfeed, so a mode change cannot step.
         if trimStart > 0.0 || targetNearfield > 0.0 {
             var prog = trimStart
@@ -2252,16 +2213,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         if modeRaw == 0 {
             return StereoMeteringSample(mask: 0b0000_0011, isSpatialized: false, rmsL: rl, rmsR: rr)
         }
-        var mask: UInt8 = 0b0000_0011
-        if modeRaw == 3 { mask |= (1 << 3) | (1 << 4) }
-        if modeRaw == 2 || modeRaw == 3 { mask |= (1 << 5) | (1 << 6) }
-        return StereoMeteringSample(
-            mask: mask,
-            isSpatialized: true,
-            rmsL: rl, rmsR: rr, rmsC: 0.0,
-            rmsLs: surroundBusRMS.0, rmsRs: surroundBusRMS.1,
-            rmsLb: surroundBusRMS.2, rmsRb: surroundBusRMS.3
-        )
+        return StereoMeteringSample(mask: 3, isSpatialized: true, rmsL: rl, rmsR: rr)
     }
 
     @inline(__always)

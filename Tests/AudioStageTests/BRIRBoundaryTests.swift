@@ -76,35 +76,4 @@ struct BRIRBoundaryTests {
             #expect(abs(20 * log10f(gain) + 6.51) < 0.03)
         }
     }
-
-    @Test func surroundRequiresBothMembersOfEachRequestedPair() throws {
-        let preset = BRIRPreset(filename: "test.wav", displayName: "Test", url: URL(fileURLWithPath: "/dev/null"),
-            channelCount: 14, format: .hesuvi14ch, sourceSampleRate: 96000, durationSeconds: 512.0 / 96000)
-        let l = (0..<512).map { Float(sin(Double($0) * 0.5) * 0.2) }, r = l.map { -$0 }
-        for mask in 0..<16 {
-            var active = [Bool](repeating: false, count: 11)
-            active[0] = true; active[1] = true
-            for i in 0..<4 { active[3 + i] = mask & (1 << i) != 0 }
-            var ir = [[Float]](repeating: [Float](repeating: 0, count: 512), count: 22)
-            for i in 0..<7 where active[i] { ir[i * 2 + ([1,4,6].contains(i) ? 1 : 0)][0] = 1 }
-            let p = PreparedBRIR(preset: preset, sampleRate: 96000, roomTail: .control, autoLevelApplied: false,
-                appliedAutoGainDB: 0, directPeakDelaySamples: 0, format: preset.format, speakerIRs: ir,
-                activeSpeakers: active, maxIRLength: 512)
-            let e = try #require(MIMOConvolverEngine(prepared: p))
-            var a = l, b = r
-            for mode: UInt8 in [3, 2, 3, 1] {
-                let side = mode == 3 && mask & 3 == 3, rear = mode != 1 && mask & 12 == 12
-                for _ in 0..<32 {
-                    e.renderStereo(inLeft: l, inRight: r, frames: 512, modeRaw: mode, wideEnvelopment: true,
-                        destLeft: &a, destRight: &b, measureSpeakers: true)
-                }
-                let expected: UInt8 = 3 | (side ? 24 : 0) | (rear ? 96 : 0)
-                #expect(e.lastStereoActiveMask == expected)
-                if !side && !rear {
-                    let residual = zip(a,l).map { abs($0 - $1) }.max()!
-                    #expect(residual < 1e-6)
-                }
-            }
-        }
-    }
 }

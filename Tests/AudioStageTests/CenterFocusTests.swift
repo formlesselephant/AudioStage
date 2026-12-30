@@ -44,7 +44,7 @@ import Testing
             for k in 0...100 {
                 input[0] = k == 100 ? 1 : 0
                 e.renderStereo(inLeft: input, inRight: input, frames: 512, modeRaw: 1,
-                    wideEnvelopment: false, centerFocus: enabled, destLeft: &l, destRight: &r)
+                    centerFocus: enabled, destLeft: &l, destRight: &r)
             }
             let high = Float(exp(-2 * Double.pi * 200 / rate))
             let fl: Float = enabled ? 1 - high * 0.055 : 1

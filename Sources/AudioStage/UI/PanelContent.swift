@@ -90,6 +90,7 @@ private final class MenuStatusHeaderView: NSView {
     /// The rate belongs to the status line. A long message keeps it beside the device name instead,
     /// so that it is never lost. The room is named in the Stage row, not again here.
     static func lines(device: String, status: String, room: String?) -> (title: String, status: String) {
+        if status.hasPrefix("Stereo · Surround 7.1.4 · ") { return (device, status) }
         var status = status
         if let room, status.hasSuffix(" · \(room)") { status.removeLast(room.count + 3) }
         guard let cut = device.range(of: " · ", options: .backwards), device[cut.upperBound...].hasSuffix("Hz")
@@ -155,7 +156,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
     let stageOptionsButton = NSButton(title: "", target: nil, action: nil)
     let modeControl = NSSegmentedControl(labels: ["Stereo", "Atmos"], trackingMode: .selectOne, target: nil, action: nil)
     let centerFocus = NSButton(checkboxWithTitle: "Center Focus", target: nil, action: nil)
-    let wideEnvelopment = NSButton(checkboxWithTitle: "Wide Envelopment", target: nil, action: nil)
+    let soundControl = NSSegmentedControl(labels: ["Focused", "Spacious"], trackingMode: .selectOne, target: nil, action: nil)
     let matchButton = NSButton(title: "Match", target: nil, action: nil)
     private(set) lazy var outputGain = GainSlider(range: PreferencesStore.outputGainRange, label: "Output Gain", accessory: matchButton)
     let atmosGain = GainSlider(range: PreferencesStore.atmosGainRange, label: "Atmos Gain")
@@ -164,7 +165,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
     let quitButton = NSButton(title: "Quit", target: nil, action: nil)
     private let rows = NSGridView(numberOfColumns: 3, rows: 0)
     private var modeRow: NSGridRow!, tailRow: NSGridRow!, layoutRow: NSGridRow!
-    private var centerRow: NSGridRow!, wideRow: NSGridRow!
+    private var centerRow: NSGridRow!, soundRow: NSGridRow!
     /// Above the window keeping its size, below the panel's own limits.
     private static let widens = NSLayoutConstraint.Priority(600)
 
@@ -292,28 +293,31 @@ final class PanelContent: NSObject, NSMenuDelegate {
         setTitle(tail.shortTitle, on: tailButton)
         tailButton.isEnabled = filename != nil
 
+        let supported = model.musicBRIRFilename != nil && model.musicBRIRSupportsSurround
+        let layout = RoomSelection.mode(model.spatialMode, hasSurround: supported)
         layoutMenu.removeAllItems()
         for mode in SpatialMode.allCases {
             let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleSelectSpatialMode(_:)), keyEquivalent: "")
             item.target = self
             item.tag = Int(mode.rawIndex)
-            item.isEnabled = model.musicBRIRSupportsSurround || !mode.usesSurroundHRTF
-            item.state = mode == model.spatialMode ? .on : .off
+            item.isEnabled = supported || !mode.isSurround
+            if !item.isEnabled { item.toolTip = "Choose a room with surround speakers" }
+            item.state = mode == layout ? .on : .off
             layoutMenu.addItem(item)
         }
-        setTitle(model.spatialMode.menuTitle, on: layoutButton)
+        setTitle(layout.menuTitle, on: layoutButton)
 
-        let hasCenter = model.musicBRIRFilename != nil && model.musicBRIRSupportsCenter && model.spatialMode != .off
+        let hasCenter = model.musicBRIRFilename != nil && model.musicBRIRSupportsCenter && layout != .off
         centerFocus.isEnabled = hasCenter
         centerFocus.state = hasCenter && model.isCenterFocusEnabled ? .on : .off
-        let surround = model.musicBRIRSupportsSurround && model.spatialMode.usesSurroundHRTF
-        wideEnvelopment.state = surround && model.isWideEnvelopmentEnabled ? .on : .off
+        soundControl.isEnabled = model.canEditSound
+        soundControl.selectedSegment = model.surroundSound == .focused ? 0 : 1
 
         modeRow.isHidden = !(expanded && model.isAtmos714Active)
         tailRow.isHidden = !expanded
         layoutRow.isHidden = !(expanded && side == .stereo)
-        centerRow.isHidden = layoutRow.isHidden
-        wideRow.isHidden = layoutRow.isHidden || !surround
+        centerRow.isHidden = layoutRow.isHidden || layout.isSurround
+        soundRow.isHidden = layoutRow.isHidden || !layout.isSurround
     }
 
     // MARK: - NSMenuDelegate
@@ -387,7 +391,11 @@ final class PanelContent: NSObject, NSMenuDelegate {
         modeControl.segmentDistribution = .fillEqually
         modeControl.setAccessibilityLabel("Mode")
         wire(centerFocus, #selector(handleToggleCenterFocus))
-        wire(wideEnvelopment, #selector(handleToggleWideEnvelopment))
+        wire(soundControl, #selector(handleSound))
+        soundControl.segmentDistribution = .fillEqually
+        soundControl.setAccessibilityLabel("Sound")
+        soundControl.setToolTip("Firm vocals and a solid front", forSegment: 0)
+        soundControl.setToolTip("A larger space around you", forSegment: 1)
         wire(matchButton, #selector(handleMatchDryLevel))
         matchButton.setAccessibilityLabel("Match Bypass Loudness")
         command(monitorButton, #selector(handleToggleSignalMonitor), "m")
@@ -418,7 +426,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
         }
 
         // A long value widens the panel up to its limit and is cut short only beyond that.
-        for control in [sourceButton, presetButton, stageButton, pluginButton, tailButton, layoutButton, modeControl] as [NSControl] {
+        for control in [sourceButton, presetButton, stageButton, pluginButton, tailButton, layoutButton, modeControl, soundControl] as [NSControl] {
             control.setContentHuggingPriority(.init(1), for: .horizontal)
             control.setContentCompressionResistancePriority(Self.widens, for: .horizontal)
         }
@@ -448,7 +456,9 @@ final class PanelContent: NSObject, NSMenuDelegate {
             return added
         }
         centerRow = checkRow(centerFocus)
-        wideRow = checkRow(wideEnvelopment)
+        soundRow = row("Sound", soundControl, indented: true)
+        centerRow.height = soundControl.intrinsicContentSize.height
+        soundRow.height = soundControl.intrinsicContentSize.height
         rows.yPlacement = .center
         rows.rowSpacing = PanelColumns.spacing
         rows.columnSpacing = PanelColumns.spacing
@@ -665,7 +675,9 @@ final class PanelContent: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc private func handleToggleWideEnvelopment() { actions.onToggleWideEnvelopment() }
+    @objc private func handleSound() {
+        actions.onSelectSound(soundControl.selectedSegment == 0 ? .focused : .spacious)
+    }
     @objc private func handleToggleCenterFocus() { actions.onToggleCenterFocus() }
 
     @objc private func handleSelectRoom(_ sender: NSMenuItem) {

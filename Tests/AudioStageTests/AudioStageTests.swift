@@ -89,7 +89,7 @@ struct AudioStageTests {
         #expect(PreferencesStore.clampOutputGainDB(-25.0) == -12.0)
         #expect(PreferencesStore.clampAtmosGainDB(25) == 10 && PreferencesStore.clampAtmosGainDB(.nan) == 0)
 
-        store.spatialMode = .surround6
+        store.spatialMode = .surround714
         store.musicBRIRFilename = "Studio - Calypso.wav"
         store.atmosGainDB = 7.5
         store.outputGainDB = -1.5
@@ -104,7 +104,7 @@ struct AudioStageTests {
         let loaded = try #require(store.deviceProfile(for: "BuiltInHeadphoneUID"))
         #expect(loaded == profile)
         store.applyDeviceProfileToActivePreferences(loaded)
-        #expect(store.spatialMode == .surround6)
+        #expect(store.spatialMode == .surround714)
         #expect(store.musicBRIRFilename == "Studio - Calypso.wav")
         #expect(store.atmosGainDB == 7.5)
         #expect(loaded.atmosGainRaw == "plus4", "an older version must still open the profile")
@@ -162,7 +162,7 @@ struct AudioStageTests {
             inRight: inR,
             frames: n,
             modeRaw: SpatialMode.nearfield.rawIndex,
-            wideEnvelopment: false,
+
             centerFocus: false,
             destLeft: &outL,
             destRight: &outR
@@ -301,8 +301,8 @@ struct AudioStageTests {
         // 1. measureSpeakers: false -> zeroed speaker RMS (zero idle overhead)
         convolver.renderStereo(
             inLeft: inL, inRight: inR, frames: frames,
-            modeRaw: SpatialMode.surround6.rawIndex,
-            wideEnvelopment: false, centerFocus: true,
+            modeRaw: SpatialMode.surround714.rawIndex,
+            centerFocus: true,
             destLeft: &outL, destRight: &outR,
             measureSpeakers: false
         )
@@ -315,7 +315,7 @@ struct AudioStageTests {
                 convolver.renderStereo(
                     inLeft: inL, inRight: inR, frames: frames,
                     modeRaw: mode.rawIndex,
-                    wideEnvelopment: false, centerFocus: centerFocus,
+                    centerFocus: centerFocus,
                     destLeft: &outL, destRight: &outR,
                     measureSpeakers: true
                 )
@@ -345,18 +345,6 @@ struct AudioStageTests {
         }
         let centerRMS = Float(sqrt(power / Double(frames)))
         #expect(abs(convolver.lastStereoSpeakerRMS.2 - centerRMS) < 0.00001)
-
-        // 4. Surround 4.0 (L, R, Lb, Rb)
-        renderSettled(mode: .surround4, centerFocus: false)
-        #expect(convolver.lastStereoActiveMask == 0b0110_0011)
-        #expect(convolver.lastStereoSpeakerRMS.3 == 0) // Ls inactive
-        #expect(convolver.lastStereoSpeakerRMS.5 > 0.01) // Lb active
-
-        // 5. Surround 6.0 + Center Focus (all 7 speakers)
-        renderSettled(mode: .surround6, centerFocus: true)
-        #expect(convolver.lastStereoActiveMask == 0b0111_1111)
-        #expect(convolver.lastStereoSpeakerRMS.3 > 0.01) // Ls active
-        #expect(convolver.lastStereoSpeakerRMS.4 > 0.01) // Rs active
     }
 
     @Test("LookaheadPeakLimiter enforces -1.0 dBFS ceiling with zero overshoot, bit-perfect bypass, and stereo linking")
@@ -551,7 +539,7 @@ struct AudioStageTests {
             convolver.renderStereo(
                 inLeft: mono, inRight: mono, frames: frames,
                 modeRaw: SpatialMode.nearfield.rawIndex,
-                wideEnvelopment: false, centerFocus: true,
+                centerFocus: true,
                 destLeft: &outL, destRight: &outR,
                 measureSpeakers: true
             )

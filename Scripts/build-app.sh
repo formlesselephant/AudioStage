@@ -38,7 +38,8 @@ mkdir -p "$(dirname "${APP_BUNDLE}")"
 # Never erase an existing candidate. Use a fresh APP_OUTPUT_DIR for another build.
 mkdir "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
-mkdir -p "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${APP_BUNDLE}/Contents/Resources/licenses"
+cp "${PROJECT_DIR}/Resources/licenses/UpmixRT.txt" "${APP_BUNDLE}/Contents/Resources/licenses/"
 
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "${PROJECT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"

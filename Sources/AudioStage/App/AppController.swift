@@ -368,8 +368,8 @@ final class AppController: AURequestHost {
                 onSelectSpatialMode: { [weak self] mode in
                     self?.selectSpatialMode(mode)
                 },
-                onToggleWideEnvelopment: { [weak self] in
-                    self?.toggleWideEnvelopment()
+                onSelectSound: { [weak self] sound in
+                    self?.selectSound(sound)
                 },
                 onToggleCenterFocus: { [weak self] in
                     self?.toggleCenterFocus()
@@ -511,7 +511,7 @@ final class AppController: AURequestHost {
         }
 
         pipeline.setSpatialMode(preferences.spatialMode)
-        pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        pipeline.surroundSound = preferences.surroundSound
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         pipeline.setAtmosGainLinear(PreferencesStore.linearGain(fromDB: preferences.atmosGainDB))
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
@@ -818,10 +818,10 @@ final class AppController: AURequestHost {
         refreshUI()
     }
 
-    private func toggleWideEnvelopment() {
-        guard editableProfileUID != nil, preferences.spatialMode.usesSurroundHRTF else { return }
-        preferences.isWideEnvelopmentEnabled.toggle()
-        pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+    private func selectSound(_ sound: SurroundSound) {
+        guard editableProfileUID != nil, preferences.spatialMode.isSurround else { return }
+        preferences.surroundSound = sound
+        pipeline.surroundSound = sound
         persistCurrentDeviceProfile()
         refreshUI()
     }
@@ -829,7 +829,7 @@ final class AppController: AURequestHost {
     private func toggleCenterFocus() {
         guard editableProfileUID != nil, let preset = availableBRIRPresets.first(where: { $0.filename == preferences.musicBRIRFilename }),
               preset.format.hasCenterChannel,
-              preferences.spatialMode != .off
+              RoomSelection.mode(preferences.spatialMode, hasSurround: preset.format.hasSurroundChannels) == .nearfield
         else {
             return
         }
@@ -976,7 +976,7 @@ final class AppController: AURequestHost {
 
     func applyActiveSettings() {
         pipeline.setSpatialMode(preferences.spatialMode)
-        pipeline.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+        pipeline.surroundSound = preferences.surroundSound
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
         pipeline.setAtmosGainLinear(PreferencesStore.linearGain(fromDB: preferences.atmosGainDB))
         pipeline.setOutputGainLinear(PreferencesStore.linearGain(fromDB: preferences.outputGainDB))
@@ -1446,9 +1446,8 @@ extension AppController {
                     try request.build(library)
                 }.value
                 guard !Task.isCancelled, self.pipeline.routeRevision == revision else { return }
-                let preset = request.updateMusic ? pair.music?.preset : self.pipeline.activeMusicBRIRPreset
-                let mode = RoomSelection.mode(self.preferences.spatialMode,
-                    hasSurround: preset?.format.hasSurroundChannels ?? true)
+                let supported = request.updateMusic ? pair.music?.supportsSurround == true : self.pipeline.activeRoomSupportsSurround
+                let mode = RoomSelection.mode(self.preferences.spatialMode, hasSurround: supported)
                 await self.pipeline.setBRIREnginesBatchSmooth(
                     music: pair.music, updateMusic: request.updateMusic,
                     atmos: pair.atmos, updateAtmos: request.updateAtmos,
@@ -1457,9 +1456,6 @@ extension AppController {
                 let remaining = self.roomRequest(rate: rate)
                 if remaining.updateMusic || remaining.updateAtmos || self.pipeline.requestedSpatialMode != mode {
                     self.brirLoadError = "Room switch incomplete · Retry"
-                } else if mode != self.preferences.spatialMode {
-                    self.preferences.spatialMode = mode
-                    self.persistCurrentDeviceProfile()
                 }
             } catch {
                 guard !Task.isCancelled, self.pipeline.routeRevision == revision else { return }
@@ -1540,7 +1536,7 @@ extension AppController {
             if request.updateAtmos { pipeline.setAtmosBRIREngineWhileStopped(pair.atmos) }
             installedRoomUID = activeProfileDeviceUID
             let mode = RoomSelection.mode(preferences.spatialMode,
-                hasSurround: pipeline.activeMusicBRIRPreset?.format.hasSurroundChannels ?? true)
+                hasSurround: pipeline.activeRoomSupportsSurround)
             if mode != pipeline.requestedSpatialMode { pipeline.setSpatialMode(mode) }
             return true
         } catch {
@@ -1914,7 +1910,6 @@ extension AppController {
             _ = try? await self.sampleRateController.switchSampleRate(device: device, to: rate) {
                 guard plan.reuse, self.pipeline.canConfigureWhileStopped else { return }
                 self.prepareActiveBRIRsWhileStopped(sampleRate: rate)
-                self.pipeline.updateSurroundSampleRateInPlace(rate)
             }
         }, finish: {
             guard !self.isSystemSleeping else { return }
@@ -2825,15 +2820,6 @@ extension AppController {
             return
         }
 
-        // The previous output can still own the pipeline during stopped preparation.
-        // Persist a derived layout only once this exact output is running and verified.
-        if case .running(let device) = pipeline.state, installedRoomUID == device.uid,
-           confirmedProfileUID() == device.uid, brirLoadError == nil,
-           preferences.spatialMode.usesSurroundHRTF, pipeline.requestedSpatialMode == .nearfield,
-           pipeline.activeMusicBRIRPreset?.format.hasSurroundChannels == false {
-            preferences.spatialMode = .nearfield
-            persistCurrentDeviceProfile()
-        }
         updateStandbySchedule(for: activity)
         syncPluginLifecycleForCurrentState()
     }
@@ -2873,7 +2859,9 @@ extension AppController {
         let roomMask = pipeline.isBypassed ? nil : SignalMonitorWindowController.roomMask(
             for: pipeline.effectiveSpatialMode,
             hasCenter: pipeline.isCenterFocusEnabled && pipeline.activeMusicBRIRPreset?.format.hasCenterChannel == true,
-            engine: telemetry.isStereoSpatialized ? telemetry.stereoSpeakerMask : nil)
+            hasHeights: pipeline.activeMusicBRIRPreset?.format == .atmos714_22ch,
+            engine: telemetry.isStereoSpatialized ? telemetry.stereoSpeakerMask :
+                (pipeline.effectiveSpatialMode.isSurround ? pipeline.activeSurroundMask : nil))
         let status = panelStatus()
         var isRunning = false
         if case .running = pipeline.state { isRunning = true }
@@ -2890,8 +2878,10 @@ extension AppController {
                 room = pipeline.activeAtmosBRIRPreset.map { Self.cleanHeaderBRIRName($0.displayName) } ?? "Built-in"
             }
         } else if pipeline.effectiveSpatialMode != .off {
-            room = pipeline.activeMusicBRIRPreset.map { Self.cleanHeaderBRIRName($0.displayName) }
-                ?? pipeline.effectiveSpatialMode.menuTitle
+            let name = pipeline.activeMusicBRIRPreset.map { Self.cleanHeaderBRIRName($0.displayName) }
+            if preferences.spatialMode.isSurround && pipeline.effectiveSpatialMode == .nearfield {
+                room = [SpatialMode.nearfield.menuTitle, name].compactMap { $0 }.joined(separator: " · ")
+            } else { room = name ?? pipeline.effectiveSpatialMode.menuTitle }
         }
 
         let source: String
@@ -3115,8 +3105,10 @@ extension AppController {
                 if preferences.sourceMode == .atmos714 { atmosPreset = pipeline.activeAtmosBRIRPreset }
             }
 
-            model.spatialMode = preferences.spatialMode
-            model.isWideEnvelopmentEnabled = preferences.isWideEnvelopmentEnabled
+            let supported = musicPreset?.filename == pipeline.activeMusicBRIRPreset?.filename
+                ? pipeline.activeRoomSupportsSurround : musicPreset?.format.hasSurroundChannels == true
+            model.spatialMode = RoomSelection.mode(preferences.spatialMode, hasSurround: supported)
+            model.surroundSound = preferences.surroundSound
             model.isCenterFocusEnabled = preferences.isCenterFocusEnabled
             model.isAtmos714Active = (preferences.sourceMode == .atmos714)
             model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
@@ -3129,7 +3121,7 @@ extension AppController {
             model.musicBRIRRoomTail = preferences.musicBRIRRoomTail
             model.atmosBRIRRoomTail = preferences.atmosBRIRRoomTail
             model.isBRIRAutoLevelEnabled = preferences.isBRIRAutoLevelEnabled
-            model.musicBRIRSupportsSurround = musicPreset?.format.hasSurroundChannels ?? true
+            model.musicBRIRSupportsSurround = supported
             model.musicBRIRSupportsCenter = musicPreset?.format.hasCenterChannel ?? false
             model.sourceMode = preferences.sourceMode
             model.isStageExpanded = preferences.showsStageOptions

@@ -82,9 +82,7 @@ private struct BRIROnePoleLP {
 /// - **Pure Standard-Layout BRIR Virtual Room**:
 ///   - Stereo/Music mode (`renderStereo`):
 ///     - `Nearfield`: untouched `[L, R]` straight into BRIR Front `FL, FR` (2 active FFTs, zero coloration).
-///     - `Surround 4.0 / 6.0`: complementary `200 Hz` bass-locked crossover (all bass/kick stays 100% in `FL/FR`)
-///       + **Constant-Power Mid/Side Steering** (`gFront² + gSide² + gRear² == 1.0`, zero loudness jump, zero
-///       artificial Schroeder all-pass / long delay smear!) feeding the BRIR's native standard 7.1 `Ls/Rs/Rls/Rrs`.
+///     - `Surround 7.1.4`: shared planar upmix, with height fold for seven-speaker rooms.
 ///   - Atmos 7.1.4 mode (`renderAtmos714`):
 ///     - Feeds discrete 11 speakers (`L, R, C, Ls, Rs, Rls, Rrs, Vhl, Vhr, Ltr, Rtr`) directly into BRIR
 ///       (automatically folding heights cleanly when using a 7ch/14ch BRIR, or ITU downmixing for 4ch BRIR)
@@ -92,7 +90,6 @@ private struct BRIROnePoleLP {
 final class MIMOConvolverEngine: @unchecked Sendable {
     static let speakerCount = 11
 
-    private static let maxRearDelayCap = 2048 // > 5 ms @ 384 kHz
     private static let maxLFEDelayCap = 12_288 // > 30 ms @ 384 kHz (covers untrimmed BRIR pre-delays)
     private static let bassCrossoverHz: Double = 200.0
     private static let gainSmoothTauSeconds: Double = 0.012
@@ -109,6 +106,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     let maxFrames: Int
 
     private let activeSpeakers: [Bool]
+    let surroundMask: UInt16
+    var supportsSurround: Bool { surroundMask & 0x78 != 0 }
     private let fdlDecayCountdown: UnsafeMutablePointer<Int>
 
     private let dftFwd: vDSP_DFT_Setup
@@ -156,16 +155,10 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private let directDelay: Int
     private(set) var schedulingDelay = 0
 
-    // Clean Constant-Power Stereo -> BRIR Surround & Center Focus Steering DSP (zero Schroeder all-pass / long artificial reverb!)
+    // Nearfield Center Focus
     private var bassCrossL = BRIROnePoleLP()
     private var bassCrossR = BRIROnePoleLP()
-    private var sideDelayL = BRIRShortDelay(capacity: maxRearDelayCap)
-    private var sideDelayR = BRIRShortDelay(capacity: maxRearDelayCap)
-    private var rearDelayL = BRIRShortDelay(capacity: maxRearDelayCap)
-    private var rearDelayR = BRIRShortDelay(capacity: maxRearDelayCap)
     private var gainSmoothCoeff: Float = 0.0017
-    private var currentSideGain: Float = 0.0
-    private var currentRearGain: Float = 0.0
     private var currentFrontMidGain: Float = 1.0
     private var currentCenterGain: Float = 0.0
 
@@ -180,9 +173,10 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private var lfeZ1: Float = 0.0
     private var lfeZ2: Float = 0.0
     private(set) var lastFilteredLFERMS: Float = 0.0
-    /// Virtual speaker RMS (L, R, C, Ls, Rs, Lb, Rb) & active mask (bits 0..6) updated only when `measureSpeakers` is true.
+    /// Bed (bits 0…6) and overhead (7…10), measured only on request.
+    private(set) var lastTopRMS: (Float, Float, Float, Float) = (0, 0, 0, 0)
     private(set) var lastStereoSpeakerRMS: (Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0)
-    private(set) var lastStereoActiveMask: UInt8 = 0b0000_0011
+    private(set) var lastStereoActiveMask: UInt16 = 0b0000_0011
 
     init?(prepared: PreparedBRIR, maxFrames: Int = RealtimeRenderEngine.maxFrames) {
         let block = PartitionSchedule.partition(rate: prepared.sampleRate)
@@ -210,6 +204,10 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         self.numPartitions = max(1, (prepared.maxIRLength + block - 1) / block)
         self.maxFrames = maxFrames
         self.activeSpeakers = prepared.activeSpeakers
+        let limit = prepared.format.hasHeightChannels ? 11 : (prepared.format.hasSurroundChannels ? 7 : 2)
+        surroundMask = (0..<limit).reduce(UInt16(0)) { mask, k in
+            prepared.activeSpeakers[k] ? mask | (1 << k) : mask
+        }
         fdlDecayCountdown = .allocate(capacity: Self.speakerCount)
         fdlDecayCountdown.initialize(repeating: 0, count: Self.speakerCount)
         readablePartitions = .allocate(capacity: Self.speakerCount)
@@ -300,10 +298,6 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         fifoBlockOutL.deinitialize(count: blockSize); fifoBlockOutL.deallocate()
         fifoBlockOutR.deinitialize(count: blockSize); fifoBlockOutR.deallocate()
 
-        sideDelayL.deallocate()
-        sideDelayR.deallocate()
-        rearDelayL.deallocate()
-        rearDelayR.deallocate()
         lfeDelay.deallocate()
     }
 
@@ -351,18 +345,13 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
         bassCrossL.reset()
         bassCrossR.reset()
-        sideDelayL.reset()
-        sideDelayR.reset()
-        rearDelayL.reset()
-        rearDelayR.reset()
-        currentSideGain = 0.0
-        currentRearGain = 0.0
         currentFrontMidGain = 1.0
         currentCenterGain = 0.0
         lfeDelay.reset()
         lfeZ1 = 0.0
         lfeZ2 = 0.0
         lastFilteredLFERMS = 0.0
+        lastTopRMS = (0, 0, 0, 0)
         lastStereoSpeakerRMS = (0, 0, 0, 0, 0, 0, 0)
         lastStereoActiveMask = 0b0000_0011
     }
@@ -371,8 +360,6 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
     /// Renders Stereo/Music audio through the loaded BRIR virtual room (0 allocations, 0 locks):
     /// - `modeRaw == 1` (`Nearfield`): feeds `[L, R]` into BRIR Front `L, R` (2 active FFTs, or 3 with `centerFocus`).
-    /// - `modeRaw == 2` (`Surround 4.0`): locks `< 200 Hz` in Front `L, R`, constant-power steers high-band `Side` to `Rls, Rrs`.
-    /// - `modeRaw == 3` (`Surround 6.0`): locks `< 200 Hz` in Front `L, R`, constant-power steers high-band `Side` to `Ls, Rs, Rls, Rrs`.
     /// - Center Focus redirects part of high-pass Mid to the BRIR's 0° speaker.
     ///   The complementary low-pass component stays in FL/FR.
     func renderStereo(
@@ -380,7 +367,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         inRight: UnsafePointer<Float>,
         frames: Int,
         modeRaw: UInt8,
-        wideEnvelopment: Bool,
+        bus: SurroundBus? = nil,
         centerFocus: Bool = false,
         destLeft: UnsafeMutablePointer<Float>,
         destRight: UnsafeMutablePointer<Float>,
@@ -389,86 +376,35 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         let count = min(frames, maxFrames)
         guard count > 0 else { return }
 
-        let allowSurround = format.hasSurroundChannels
-        // Never draw Side energy from the front for a missing or one-sided pair.
-        let sides = activeSpeakers[3] && activeSpeakers[4]
-        let rears = activeSpeakers[5] && activeSpeakers[6]
+        let upmix = supportsSurround ? bus : nil
         let allowCenter = format.hasCenterChannel && activeSpeakers[2]
-        let targetSideGain: Float
-        let targetRearGain: Float
-
-        if !allowSurround || modeRaw <= 1 {
-            targetSideGain = 0.0
-            targetRearGain = 0.0
-        } else if modeRaw == 3 {
-            // Surround 6.0: gFrontSide = sqrt(1 - gSide^2 - gRear^2) -> exact 0.000 dB constant-power conservation!
-            targetSideGain = sides ? (wideEnvelopment ? 0.52 : 0.42) : 0
-            targetRearGain = rears ? (wideEnvelopment ? 0.48 : 0.36) : 0
-        } else {
-            // Surround 4.0: gFrontSide = sqrt(1 - gRear^2) -> exact 0.000 dB constant-power conservation!
-            targetSideGain = 0.0
-            targetRearGain = rears ? (wideEnvelopment ? 0.65 : 0.50) : 0
-        }
-
-        // 25% from Off (1, 0) toward the legacy (0.780, 0.468) matrix.
-        // Restore front Mid as Center recedes; the single-speaker √2 factor is applied below.
-        let useCenter = allowCenter && centerFocus && modeRaw >= 1
+        let useCenter = allowCenter && centerFocus && modeRaw == 1
         let targetFrontMidGain: Float = useCenter ? 0.945 : 1.0
         let targetCenterGain: Float = useCenter ? 0.117 : 0.0
-
-        // A route fading to zero can still carry an audible prefix. Decide coverage
-        // at callback entry, not from the final gain after writing the buffers.
-        let feedSides = targetSideGain > 0 || currentSideGain > 0
-        let feedRears = targetRearGain > 0 || currentRearGain > 0
         let feedCenter = targetCenterGain > 0 || currentCenterGain > 0
-        let needSteeringOrCenter = feedSides || feedRears || feedCenter ||
-            (allowCenter && abs(currentFrontMidGain - 1.0) > 1e-5)
-
-        var activeMask: UInt16 = 0b0000_0000_011 // FL (bit 0) and FR (bit 1)
-
-        if !needSteeringOrCenter {
-            // Pure 2.0 Nearfield monitoring (2 active FFTs only).
-            // Keep the crossover and short delays on the same input clock as the
-            // steering path. No delayed output is mixed while the pair is off.
+        var activeMask: UInt16 = 3
+        if upmix?.fullyWet == true {
+            currentFrontMidGain = 1
+            currentCenterGain = 0
+        } else if !feedCenter && abs(currentFrontMidGain - 1) <= 1e-5 {
             for frame in 0..<count {
-                let l = inLeft[frame], r = inRight[frame]
-                let lowL = bassCrossL.process(l), lowR = bassCrossR.process(r)
-                if sides || rears {
-                    let side = 0.5 * ((l - lowL) - (r - lowR))
-                    if sides {
-                        _ = sideDelayL.process(side)
-                        _ = sideDelayR.process(-side)
-                    }
-                    if rears {
-                        _ = rearDelayL.process(side)
-                        _ = rearDelayR.process(-side)
-                    }
-                }
+                _ = bassCrossL.process(inLeft[frame])
+                _ = bassCrossR.process(inRight[frame])
             }
             speakerBufs[0].update(from: inLeft, count: count)
             speakerBufs[1].update(from: inRight, count: count)
         } else {
             let gCoeff = gainSmoothCoeff
-            var sGain = currentSideGain
-            var rGain = currentRearGain
             var fmGain = currentFrontMidGain
             var cGain = currentCenterGain
             let flBuf = speakerBufs[0]
             let frBuf = speakerBufs[1]
             let cBuf = speakerBufs[2]
-            let lsBuf = speakerBufs[3]
-            let rsBuf = speakerBufs[4]
-            let rlsBuf = speakerBufs[5]
-            let rrsBuf = speakerBufs[6]
             let invSqrt2Scale: Float = 1.41421356
 
             for frame in 0..<count {
-                sGain += gCoeff * (targetSideGain - sGain)
-                rGain += gCoeff * (targetRearGain - rGain)
                 fmGain += gCoeff * (targetFrontMidGain - fmGain)
                 cGain += gCoeff * (targetCenterGain - cGain)
-                if abs(sGain) < 1e-5 && targetSideGain == 0.0 { sGain = 0.0 }
-                if abs(rGain) < 1e-5 && targetRearGain == 0.0 { rGain = 0.0 }
                 if abs(cGain) < 1e-5 && targetCenterGain == 0.0 { cGain = 0.0 }
                 if abs(fmGain - 1.0) < 1e-5 && targetFrontMidGain == 1.0 { fmGain = 1.0 }
 
@@ -484,36 +420,50 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
                 let mid = 0.5 * (highL + highR)
                 let side = 0.5 * (highL - highR)
-                let frontSideGain = sqrtf(max(0.0, 1.0 - sGain * sGain - rGain * rGain))
-
-                flBuf[frame] = lowL + mid * fmGain + side * frontSideGain
-                frBuf[frame] = lowR + mid * fmGain - side * frontSideGain
+                flBuf[frame] = lowL + mid * fmGain + side
+                frBuf[frame] = lowR + mid * fmGain - side
                 cBuf[frame] = mid * invSqrt2Scale * cGain
 
-                lsBuf[frame] = sideDelayL.process(side) * sGain
-                rsBuf[frame] = sideDelayR.process(-side) * sGain
 
-                rlsBuf[frame] = rearDelayL.process(side) * rGain
-                rrsBuf[frame] = rearDelayR.process(-side) * rGain
             }
 
-            currentSideGain = sGain
-            currentRearGain = rGain
             currentFrontMidGain = fmGain
             currentCenterGain = cGain
 
             if feedCenter { activeMask |= (1 << 2) }
-            if feedSides { activeMask |= (1 << 3) | (1 << 4) }
-            if feedRears { activeMask |= (1 << 5) | (1 << 6) }
         }
 
+        if let bus = upmix {
+            let bedOnly = format != .atmos714_22ch
+            let stride = bus.capacity
+            for k in 0..<(bedOnly ? 7 : 11) where activeSpeakers[k] {
+                let buf = speakerBufs[k]
+                let src = bus.samples + k * stride
+                let hadDry = activeMask & (1 << k) != 0
+                if bus.fullyWet { buf.update(from: src, count: count) }
+                else {
+                    for i in 0..<count {
+                        let g = bus.mix[i]
+                        buf[i] = (hadDry ? buf[i] * (1 - g) : 0) + src[i] * g
+                    }
+                }
+                activeMask |= 1 << k
+            }
+            if bedOnly {
+                // Same 7.1.4 -> bed mapping and coefficients as renderAtmos714.
+                for i in 0..<count {
+                    let g: Float = bus.fullyWet ? 1 : bus.mix[i]
+                    let l = bus.samples[7 * stride + i] * 0.5 * g
+                    let r = bus.samples[8 * stride + i] * 0.5 * g
+                    speakerBufs[0][i] += l; speakerBufs[3][i] += l
+                    speakerBufs[1][i] += r; speakerBufs[4][i] += r
+                    speakerBufs[5][i] += bus.samples[9 * stride + i] * 0.70710678 * g
+                    speakerBufs[6][i] += bus.samples[10 * stride + i] * 0.70710678 * g
+                }
+            }
+        }
         if measureSpeakers {
-            var targetMask: UInt8 = 0b0000_0011 // L, R
-            if useCenter { targetMask |= (1 << 2) } // C
-            if targetSideGain > 0 { targetMask |= (1 << 3) | (1 << 4) } // Ls, Rs
-            if targetRearGain > 0 { targetMask |= (1 << 5) | (1 << 6) } // Lb, Rb
-            lastStereoActiveMask = targetMask
-
+            lastStereoActiveMask = modeRaw == 2 && upmix != nil ? activeMask : (useCenter ? 7 : 3)
             let invCount = 1.0 / Float(count)
             @inline(__always)
             func rmsOf(_ idx: Int) -> Float {
@@ -526,6 +476,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
                 }
                 return sqrtf(sumSq * invCount)
             }
+            lastTopRMS = (rmsOf(7), rmsOf(8), rmsOf(9), rmsOf(10))
             lastStereoSpeakerRMS = (
                 rmsOf(0), rmsOf(1), rmsOf(2),
                 rmsOf(3), rmsOf(4), rmsOf(5), rmsOf(6)
@@ -924,10 +875,6 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
         bassCrossL.configure(cutoffHz: Self.bassCrossoverHz, sampleRate: sr)
         bassCrossR.configure(cutoffHz: Self.bassCrossoverHz, sampleRate: sr)
-        sideDelayL.configure(delaySamples: Int(sr * 0.0012))
-        sideDelayR.configure(delaySamples: Int(sr * 0.0018))
-        rearDelayL.configure(delaySamples: Int(sr * 0.0032))
-        rearDelayR.configure(delaySamples: Int(sr * 0.0042))
         lfeDelay.configure(delaySamples: lfeDelaySamples)
 
         // 120 Hz 2nd-order Butterworth LPF for discrete Atmos LFE

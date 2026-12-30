@@ -34,6 +34,7 @@ struct PanelLayoutTests {
         model.musicBRIRFilename = "Studio - BBC.wav"
         model.musicBRIRDisplayName = "Studio - BBC"
         model.musicBRIRSupportsCenter = true
+        model.musicBRIRSupportsSurround = true
         model.isStageExpanded = expanded
         return model
     }
@@ -122,7 +123,7 @@ struct PanelLayoutTests {
         edited.outputGainDB = -3.5
         edited.isCenterFocusEnabled = true
         var surround = Self.stereo(expanded: true)
-        surround.spatialMode = .surround6
+        surround.spatialMode = .surround714
         var error = Self.stereo()
         error.visualState = .error
         error.statusSummary = "Room did not load"
@@ -157,6 +158,47 @@ struct PanelLayoutTests {
             #expect(width >= ControlPanel.width && width <= ControlPanel.maxWidth)
             try Self.shoot(window, name)
         }
+    }
+
+    @Test func surroundSoundStates() throws {
+        _ = NSApplication.shared
+        var selection = SurroundSound.focused
+        let content = PanelContent(actions: .init(onSelectSound: { selection = $0 }))
+        let window = Self.host(content)
+        var firstHeight: CGFloat?
+        for (key, choice) in [("off", SpatialMode.off), ("nearfield", .nearfield), ("surround714", .surround714), ("builtin", .surround714)] {
+            var model = Self.stereo(expanded: true)
+            let builtin = key == "builtin"
+            let heard = RoomSelection.mode(choice, hasSurround: !builtin)
+            model.statusSummary = "Stereo · \(heard.menuTitle)" + (builtin ? "" : " · Reference - Ideal")
+            model.spatialMode = choice
+            model.availableBRIRPresets = [Self.room("Reference - Ideal", .virtual)]
+            model.musicBRIRFilename = builtin ? nil : "Reference - Ideal.wav"
+            model.musicBRIRDisplayName = builtin ? nil : "Reference - Ideal"
+            model.musicBRIRSupportsSurround = !builtin
+            model.musicBRIRSupportsCenter = !builtin
+            content.apply(model)
+            Self.layout(window)
+            #expect(Self.visible(content.layoutButton))
+            #expect(Self.visible(content.soundControl) == heard.isSurround)
+            #expect(Self.visible(content.centerFocus) != heard.isSurround)
+            #expect(content.centerFocus.isEnabled == (!builtin && choice != .off))
+            let items = Array(content.layoutButton.itemArray.suffix(3))
+            #expect(items.map(\.title) == ["Off", "Nearfield", "Surround 7.1.4"])
+            #expect(items.last?.isEnabled == !builtin)
+            #expect(items[Int(heard.rawIndex)].state == .on)
+            if builtin { #expect(items.last?.toolTip == "Choose a room with surround speakers") }
+            if let firstHeight { #expect(window.frame.height == firstHeight) } else { firstHeight = window.frame.height }
+            try Self.shoot(window, key)
+            if heard.isSurround {
+                #expect(content.soundControl.selectedSegment == 0)
+                content.soundControl.selectedSegment = 1
+                _ = content.soundControl.sendAction(content.soundControl.action, to: content.soundControl.target)
+                #expect(selection == .spacious)
+            }
+        }
+        content.apply(Self.atmos()); Self.layout(window)
+        #expect(!Self.visible(content.layoutButton) && !Self.visible(content.soundControl) && !Self.visible(content.centerFocus))
     }
 
     @Test("Hiding Save and resetting a gain move nothing")

@@ -9,7 +9,7 @@ import Testing
     private func stereo(_ engine: MIMOConvolverEngine, _ input: [Float]) -> [Float] {
         var l = Array(repeating: Float.zero, count: input.count), r = l
         engine.renderStereo(inLeft: input, inRight: input, frames: input.count,
-            modeRaw: SpatialMode.nearfield.rawIndex, wideEnvelopment: false, centerFocus: false,
+            modeRaw: SpatialMode.nearfield.rawIndex, centerFocus: false,
             destLeft: &l, destRight: &r)
         return l
     }

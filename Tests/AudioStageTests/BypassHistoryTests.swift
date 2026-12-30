@@ -226,23 +226,4 @@ import Testing
         let recovered = r.run(8)
         #expect(recovered > 0.001 && !mixer.usingBedFallback)
     }
-
-    @Test func resetSurroundIsAsCleanAsFresh() throws {
-        let e = try SurroundHRTFEngine(sampleRate: 96000)
-        var l = [Float](repeating: 0, count: 512), r = l, x = l, z = l
-        func render() -> Float {
-            l = z; r = z
-            e.renderAndAdd(inLeft: x, inRight: z, frames: 512, targetActive: true, enableSide: true,
-                           wideEnvelopment: true, destLeft: &l, destRight: &r, measureBuses: true)
-            let m = e.lastBusRMS
-            return max(m.0,m.1,m.2,m.3,l.map(abs).max()!,r.map(abs).max()!)
-        }
-        for _ in 0..<20 { _ = render() }
-        x[511] = 0.5; _ = render(); e.resetState(); x = z
-        let residual = (0..<16).map { _ in render() }.max()!
-        #expect(residual < 1e-7)
-        x[0] = 0.25; _ = render(); x[0] = 0
-        let recovered = (0..<12).map { _ in render() }.max()!
-        #expect(recovered > 1e-5)
-    }
 }

@@ -25,7 +25,7 @@ final class SoundFieldView: NSView {
         let azimuth: Double
         /// Where its cabinet hangs in the room view.
         let position: Vector
-        var stereoBit: UInt8 = 0
+        var stereoBit: UInt16 = 0
         var isOverhead: Bool { position.y >= RoomGeometry.height }
     }
 
@@ -82,10 +82,10 @@ final class SoundFieldView: NSView {
         Speaker(channel: 7, label: "Rb", azimuth: 142, position: Vector(1, ear, -0.74), stereoBit: 1 << 6)
     ]
     private static let overhead = [
-        Speaker(channel: 8, label: "Tfl", azimuth: -42, position: Vector(-0.56, RoomGeometry.height, 0.55)),
-        Speaker(channel: 9, label: "Tfr", azimuth: 42, position: Vector(0.56, RoomGeometry.height, 0.55)),
-        Speaker(channel: 10, label: "Trl", azimuth: -138, position: Vector(-0.56, RoomGeometry.height, -0.5)),
-        Speaker(channel: 11, label: "Trr", azimuth: 138, position: Vector(0.56, RoomGeometry.height, -0.5))
+        Speaker(channel: 8, label: "Tfl", azimuth: -42, position: Vector(-0.56, RoomGeometry.height, 0.55), stereoBit: 1 << 7),
+        Speaker(channel: 9, label: "Tfr", azimuth: 42, position: Vector(0.56, RoomGeometry.height, 0.55), stereoBit: 1 << 8),
+        Speaker(channel: 10, label: "Trl", azimuth: -138, position: Vector(-0.56, RoomGeometry.height, -0.5), stereoBit: 1 << 9),
+        Speaker(channel: 11, label: "Trr", azimuth: 138, position: Vector(0.56, RoomGeometry.height, -0.5), stereoBit: 1 << 10)
     ]
     /// Without a room, stereo is two earphones: straight left and straight right.
     private static let direct = [
@@ -94,17 +94,17 @@ final class SoundFieldView: NSView {
     ]
 
     /// `roomMask` is nil while Stage is off.
-    static func speakers(isMultichannel: Bool, roomMask: UInt8?) -> [Speaker] {
+    static func speakers(isMultichannel: Bool, roomMask: UInt16?) -> [Speaker] {
         if isMultichannel { return bed + overhead }
         guard let roomMask else { return direct }
-        return bed.filter { roomMask & $0.stereoBit != 0 }
+        return (bed + overhead).filter { roomMask & $0.stereoBit != 0 }
     }
 
     private struct Picture: Equatable {
         var isRunning = false
         var isMultichannel = false
         /// The room's stereo speakers, in the bits of `RenderTelemetrySnapshot.stereoSpeakerMask`.
-        var roomMask: UInt8?
+        var roomMask: UInt16?
         var levels = SIMD16<Double>()
         var peaks = SIMD2<Float>()
         var holds = SIMD2<Float>()
@@ -204,7 +204,7 @@ final class SoundFieldView: NSView {
 
     /// Returns whether the picture changed and was drawn anew.
     @discardableResult
-    func update(isRunning: Bool, isMultichannel: Bool, roomMask: UInt8?, channelRMS: [Float],
+    func update(isRunning: Bool, isMultichannel: Bool, roomMask: UInt16?, channelRMS: [Float],
                 peakL: Float, peakR: Float, dt: Double = 1.0 / 30.0,
                 reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) -> Bool {
         var next = picture

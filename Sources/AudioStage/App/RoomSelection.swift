@@ -44,7 +44,7 @@ final class RoomSelection {
     var onIdle: () -> Void = {}
 
     static func mode(_ current: SpatialMode, hasSurround: Bool) -> SpatialMode {
-        return current.usesSurroundHRTF && !hasSurround ? .nearfield : current
+        return current.isSurround && !hasSurround ? .nearfield : current
     }
 
     func cancel() {

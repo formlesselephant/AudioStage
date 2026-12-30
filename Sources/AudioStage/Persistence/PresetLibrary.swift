@@ -5,7 +5,7 @@ struct PresetSettings: Codable, Equatable, Sendable {
     /// Nil and the explicit None sentinel both mean no plugin. Stored normalized to nil.
     var pluginID: String?
     var spatialModeRaw: String
-    var isWideEnvelopmentEnabled: Bool
+    var surroundSound: SurroundSound
     var isCenterFocusEnabled: Bool
     var musicBRIRFilename: String?
     var atmosBRIRFilename: String?
@@ -15,7 +15,7 @@ struct PresetSettings: Codable, Equatable, Sendable {
     init(_ profile: DeviceAudioProfile) {
         pluginID = profile.selectedPluginID == AUStateStore.nonePluginSentinel ? nil : profile.selectedPluginID
         spatialModeRaw = profile.spatialModeRaw
-        isWideEnvelopmentEnabled = profile.isWideEnvelopmentEnabled
+        surroundSound = profile.surroundSound
         isCenterFocusEnabled = profile.isCenterFocusEnabled
         musicBRIRFilename = profile.musicBRIRFilename
         atmosBRIRFilename = profile.atmosBRIRFilename
@@ -28,7 +28,7 @@ struct PresetSettings: Codable, Equatable, Sendable {
         var result = profile
         result.selectedPluginID = pluginID ?? AUStateStore.nonePluginSentinel
         result.spatialModeRaw = spatialModeRaw
-        result.isWideEnvelopmentEnabled = isWideEnvelopmentEnabled
+        result.surroundSound = surroundSound
         result.isCenterFocusEnabled = isCenterFocusEnabled
         result.musicBRIRFilename = musicBRIRFilename
         result.atmosBRIRFilename = atmosBRIRFilename
@@ -86,7 +86,7 @@ final class PresetLibrary {
         let id: UUID
         let name: String
         let revision: UUID
-        let settings: PresetSettings
+        var settings: PresetSettings
     }
 
     let directory: URL
@@ -242,11 +242,15 @@ final class PresetLibrary {
         var plain = item
         plain["pluginState"] = nil
         guard let data = try? PropertyListSerialization.data(fromPropertyList: plain, format: .binary, options: 0),
-              let header = try? PropertyListDecoder().decode(Header.self, from: data), header.version == 1,
-              SpatialMode(rawValue: header.settings.spatialModeRaw) != nil,
+              var header = try? PropertyListDecoder().decode(Header.self, from: data), header.version == 1,
+              SpatialMode.stored(header.settings.spatialModeRaw) != nil,
               BRIRRoomTail(rawValue: header.settings.musicBRIRRoomTailRaw) != nil,
               BRIRRoomTail(rawValue: header.settings.atmosBRIRRoomTailRaw) != nil
         else { return nil }
+        if SpatialMode.isLegacy(header.settings.spatialModeRaw) {
+            header.settings.spatialModeRaw = SpatialMode.surround714.rawValue
+            header.settings.surroundSound = .focused
+        }
         let state = item["pluginState"] as? [String: Any]
         // A plugin without its state would silently load flat. Treat it as damaged instead.
         guard header.settings.pluginID == nil || state != nil else { return nil }

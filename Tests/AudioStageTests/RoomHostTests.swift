@@ -34,7 +34,7 @@ import Testing
                 let request = RoomRequest(rate: rate, autoLevel: false, music: "B", atmos: nil,
                     musicTail: .dry, atmosTail: .dry, updateMusic: true, updateAtmos: false)
                 #expect(host.canKeepRooms(for: request, mode: .nearfield) == (rate == 48000))
-                #expect(!host.canKeepRooms(for: request, mode: .surround6))
+                #expect(!host.canKeepRooms(for: request, mode: .surround714))
             }
         })
         #expect(completed)

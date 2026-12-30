@@ -3,15 +3,21 @@ import Foundation
 enum SpatialMode: String, Sendable, CaseIterable {
     case off
     case nearfield
-    case surround4
-    case surround6
+    case surround714
+
+    static func stored(_ raw: String) -> SpatialMode? {
+        isLegacy(raw) ? .surround714 : SpatialMode(rawValue: raw)
+    }
+
+    static func isLegacy(_ raw: String) -> Bool {
+        raw == "surround4" || raw == "surround6"
+    }
 
     var rawIndex: UInt8 {
         switch self {
         case .off: return 0
         case .nearfield: return 1
-        case .surround4: return 2
-        case .surround6: return 3
+        case .surround714: return 2
         }
     }
 
@@ -19,17 +25,26 @@ enum SpatialMode: String, Sendable, CaseIterable {
         self != .off
     }
 
-    var usesSurroundHRTF: Bool {
-        self == .surround4 || self == .surround6
-    }
+    var isSurround: Bool { self == .surround714 }
 
     var menuTitle: String {
         switch self {
         case .off: return "Off"
         case .nearfield: return "Nearfield"
-        case .surround4: return "Surround 4.0"
-        case .surround6: return "Surround 6.0"
+        case .surround714: return "Surround 7.1.4"
         }
+    }
+}
+
+enum SurroundSound: String, Codable, Sendable {
+    case focused, spacious
+}
+
+// A new, optional field must not make an older device profile or preset unreadable.
+extension KeyedDecodingContainer {
+    func decode(_ type: SurroundSound.Type, forKey key: Key) throws -> SurroundSound {
+        guard let value = try? decode(String.self, forKey: key) else { return .focused }
+        return SurroundSound(rawValue: value) ?? .focused
     }
 }
 
@@ -106,7 +121,7 @@ enum AtmosGainPreset: String, Sendable, CaseIterable {
 struct DeviceAudioProfile: Codable, Sendable, Equatable {
     var selectedPluginID: String?
     var spatialModeRaw: String
-    var isWideEnvelopmentEnabled: Bool
+    var surroundSound: SurroundSound = .focused
     var isCenterFocusEnabled: Bool
     var musicBRIRFilename: String?
     var atmosBRIRFilename: String?
@@ -117,14 +132,14 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
     var atmosGainExactDB: Float? = nil
 
     fileprivate var hasSupportedEnumValues: Bool {
-        SpatialMode(rawValue: spatialModeRaw) != nil &&
+        SpatialMode.stored(spatialModeRaw) != nil &&
             BRIRRoomTail(rawValue: musicBRIRRoomTailRaw) != nil &&
             BRIRRoomTail(rawValue: atmosBRIRRoomTailRaw) != nil &&
             AtmosGainPreset(rawValue: atmosGainRaw) != nil
     }
 
     var spatialMode: SpatialMode {
-        SpatialMode(rawValue: spatialModeRaw) ?? .off
+        SpatialMode.stored(spatialModeRaw) ?? .off
     }
 
     var musicBRIRRoomTail: BRIRRoomTail {
@@ -219,7 +234,7 @@ final class PreferencesStore {
     private let signalMonitorTopViewKey = "AudioStage.signalMonitorTopView"
     private let stageOptionsKey = "AudioStage.showsStageOptions"
     private let spatialModeKey = "AudioStage.spatialMode"
-    private let wideEnvelopmentKey = "AudioStage.wideEnvelopmentEnabled"
+    private let surroundSoundKey = "AudioStage.surroundSound"
     private let centerFocusKey = "AudioStage.centerFocusEnabled"
     private let musicBRIRFilenameKey = "AudioStage.musicBRIRFilename"
     private let atmosBRIRFilenameKey = "AudioStage.atmosBRIRFilename"
@@ -470,7 +485,7 @@ final class PreferencesStore {
     var spatialMode: SpatialMode {
         get {
             if let raw = defaults.string(forKey: spatialModeKey),
-               let parsed = SpatialMode(rawValue: raw)
+               let parsed = SpatialMode.stored(raw)
             {
                 return parsed
             }
@@ -481,12 +496,14 @@ final class PreferencesStore {
         }
     }
 
-    var isWideEnvelopmentEnabled: Bool {
+    var surroundSound: SurroundSound {
         get {
-            defaults.bool(forKey: wideEnvelopmentKey)
+            if SpatialMode.isLegacy(defaults.string(forKey: spatialModeKey) ?? "") { return .focused }
+            return SurroundSound(rawValue: defaults.string(forKey: surroundSoundKey) ?? "") ?? .focused
         }
         set {
-            defaults.set(newValue, forKey: wideEnvelopmentKey)
+            if SpatialMode.isLegacy(defaults.string(forKey: spatialModeKey) ?? "") { spatialMode = .surround714 }
+            defaults.set(newValue.rawValue, forKey: surroundSoundKey)
         }
     }
 
@@ -678,8 +695,12 @@ final class PreferencesStore {
 
     private func profileSnapshot() -> StoreRead<(bytes: Data, profiles: [String: DeviceAudioProfile])> {
         defaults.readData(forKey: deviceProfilesKey).flatMap { data in
-            guard let profiles = try? JSONDecoder().decode([String: DeviceAudioProfile].self, from: data)
+            guard var profiles = try? JSONDecoder().decode([String: DeviceAudioProfile].self, from: data)
             else { return .invalid }
+            for (uid, profile) in profiles where SpatialMode.isLegacy(profile.spatialModeRaw) {
+                profiles[uid]?.spatialModeRaw = SpatialMode.surround714.rawValue
+                profiles[uid]?.surroundSound = .focused
+            }
             return .value((data, profiles))
         }
     }
@@ -721,7 +742,7 @@ final class PreferencesStore {
         DeviceAudioProfile(
             selectedPluginID: selectedPluginID,
             spatialModeRaw: spatialMode.rawValue,
-            isWideEnvelopmentEnabled: isWideEnvelopmentEnabled,
+            surroundSound: surroundSound,
             isCenterFocusEnabled: isCenterFocusEnabled,
             musicBRIRFilename: musicBRIRFilename,
             atmosBRIRFilename: atmosBRIRFilename,
@@ -736,7 +757,7 @@ final class PreferencesStore {
     func applyDeviceProfileToActivePreferences(_ profile: DeviceAudioProfile) {
         guard profile.hasSupportedEnumValues else { return }
         spatialMode = profile.spatialMode
-        isWideEnvelopmentEnabled = profile.isWideEnvelopmentEnabled
+        surroundSound = profile.surroundSound
         isCenterFocusEnabled = profile.isCenterFocusEnabled
         musicBRIRFilename = profile.musicBRIRFilename
         atmosBRIRFilename = profile.atmosBRIRFilename

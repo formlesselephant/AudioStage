@@ -125,13 +125,13 @@ struct SoundFieldTests {
         #expect(direct.map(\.label) == ["L", "R"] && direct.map(\.azimuth) == [-90, 90])
         let near = SignalMonitorWindowController.roomMask(for: .nearfield)
         #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: near).map(\.azimuth) == [-38, 38])
-        let wide = SignalMonitorWindowController.roomMask(for: .surround6)
-        #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: wide).map(\.label) == ["L", "R", "Ls", "Rs", "Lb", "Rb"])
+        let wide = SignalMonitorWindowController.roomMask(for: .surround714)
+        #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: wide).map(\.label) == ["C", "L", "R", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Trl", "Trr"])
         #expect(SignalMonitorWindowController.roomMask(for: .off, hasCenter: true, engine: 0b11) == nil)
         // Center Focus shows the center, in silence too. While sound passes the engine decides.
         let center = SignalMonitorWindowController.roomMask(for: .nearfield, hasCenter: true)
         #expect(SoundFieldView.speakers(isMultichannel: false, roomMask: center).map(\.label) == ["C", "L", "R"])
-        #expect(SignalMonitorWindowController.roomMask(for: .surround6, engine: 0b111) == 0b111)
+        #expect(SignalMonitorWindowController.roomMask(for: .surround714, engine: 0b111) == 0b111)
     }
 
     @Test("The chain breaks only between names, in two lines at most")

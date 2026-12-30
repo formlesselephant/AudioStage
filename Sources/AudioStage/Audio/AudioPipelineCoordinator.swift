@@ -26,13 +26,10 @@ final class AudioPipelineCoordinator {
 
     private let renderEngine: RealtimeRenderEngine
     private let hardware: any PipelineHardware
-    private var surroundEngine: SurroundHRTFEngine?
-    private var surroundSampleRate: Double = 0
     private var discrete71Engine: Discrete71HRTFEngine?
     private var discrete71SampleRate: Double = 0
     private var musicBRIREngine: MIMOConvolverEngine?
     private var atmosBRIREngine: MIMOConvolverEngine?
-    private var deferredSurroundDisposeTask: Task<Void, Never>?
     private var operationQueueTail: Task<Void, Never>?
     // Invalidate suspended control jobs even when a synchronous teardown fails mid-way.
     private var revision: UInt64 = 0
@@ -67,9 +64,9 @@ final class AudioPipelineCoordinator {
             invalidateGainIntent()
         }
     }
-    var isWideEnvelopmentEnabled: Bool {
-        get { renderEngine.isWideEnvelopmentEnabled }
-        set { renderEngine.isWideEnvelopmentEnabled = newValue; invalidateGainIntent() }
+    var surroundSound: SurroundSound {
+        get { renderEngine.surroundSound }
+        set { renderEngine.surroundSound = newValue; invalidateGainIntent() }
     }
     var isCenterFocusEnabled: Bool {
         get { renderEngine.isCenterFocusEnabled }
@@ -191,7 +188,12 @@ final class AudioPipelineCoordinator {
         renderEngine.setOnAutoClipGuardRequested(handler)
     }
     var isLiveMultichannelActive: Bool { isAtmos714Active && renderEngine.isLiveMultichannelDetected }
-    var effectiveSpatialMode: SpatialMode { isSpatialSuppressedForAtmos ? .off : requestedSpatialMode }
+    var effectiveSpatialMode: SpatialMode {
+        isSpatialSuppressedForAtmos ? .off : RoomSelection.mode(requestedSpatialMode,
+            hasSurround: musicBRIREngine?.supportsSurround ?? false)
+    }
+    var activeSurroundMask: UInt16? { musicBRIREngine?.surroundMask }
+    var activeRoomSupportsSurround: Bool { musicBRIREngine?.supportsSurround == true }
     var activeMusicBRIRPreset: BRIRPreset? { musicBRIREngine?.preset }
     var activeAtmosBRIRPreset: BRIRPreset? { atmosBRIREngine?.preset }
     var currentTapTarget: TapTarget? { hardware.currentTarget }
@@ -204,7 +206,7 @@ final class AudioPipelineCoordinator {
               (atmosBRIREngine != nil) == (request.atmos != nil),
               musicBRIREngine?.matchesTimeline(rate: request.rate) != false,
               atmosBRIREngine?.matchesTimeline(rate: request.rate) != false else { return false }
-        return !mode.usesSurroundHRTF || musicBRIREngine?.preset.format.hasSurroundChannels != false
+        return !mode.isSurround || activeRoomSupportsSurround
     }
 
     func rejectRoomConfiguration(_ device: OutputDeviceInfo, reason: String) {
@@ -236,8 +238,6 @@ final class AudioPipelineCoordinator {
     func stopForConfiguration(preserveTap: Bool, keepBRIRs: Bool) -> Bool {
         revision &+= 1
         invalidateGainIntent()
-        deferredSurroundDisposeTask?.cancel()
-        deferredSurroundDisposeTask = nil
         renderEngine.gate.close()
         renderEngine.isActive = false
         do {
@@ -258,7 +258,6 @@ final class AudioPipelineCoordinator {
         renderEngine.gate.advanceSession()
         renderEngine.cancelPendingCrossfadesWhileStopped()
         if !preserveTap {
-            disposeSurround()
             disposeDiscrete(keepAtmos: false)
             isAtmos714Active = false
         }
@@ -311,7 +310,6 @@ final class AudioPipelineCoordinator {
             musicBRIREngine?.resetState()
             atmosBRIREngine?.resetState()
             renderEngine.spatialMode = effectiveSpatialMode
-            updateSurroundSampleRateInPlace(rate)
             renderEngine.setSampleRate(rate)
             renderEngine.prepareForFadeIn(waitForSignal: waitForSignalOnFadeIn)
             try hardware.prepare(target: target, deviceUID: device.uid, reuseTap: reuse, renderer: renderEngine)
@@ -474,7 +472,7 @@ final class AudioPipelineCoordinator {
         guard canConfigureWhileStopped else { return }
         musicBRIREngine = engine
         renderEngine.setMusicBRIREngine(engine)
-        if engine != nil { disposeSurround() }
+        renderEngine.spatialMode = effectiveSpatialMode
     }
 
     func setAtmosBRIREngineWhileStopped(_ engine: MIMOConvolverEngine?) {
@@ -517,8 +515,7 @@ final class AudioPipelineCoordinator {
                 if updateMusic {
                     self.musicBRIREngine = music
                     self.renderEngine.setMusicBRIREngine(music)
-                    if music != nil { self.disposeSurround() }
-                    else if self.isIOProcRunning { self.configureSurround(rate) }
+                    self.renderEngine.spatialMode = self.effectiveSpatialMode
                 }
                 if updateAtmos {
                     self.atmosBRIREngine = atmos
@@ -562,6 +559,7 @@ final class AudioPipelineCoordinator {
         if let music {
             renderEngine.commitMusicBRIRCrossfade(to: music)
             musicBRIREngine = music
+            renderEngine.spatialMode = effectiveSpatialMode
         }
         if let atmos {
             renderEngine.commitAtmosBRIRCrossfade(to: atmos)
@@ -593,67 +591,8 @@ final class AudioPipelineCoordinator {
     }
 
     private func applyEffectiveSpatialMode() {
-        defer { invalidateGainIntent() }
-        deferredSurroundDisposeTask?.cancel()
-        deferredSurroundDisposeTask = nil
-        let mode = effectiveSpatialMode
-        if musicBRIREngine != nil || !isIOProcRunning {
-            renderEngine.spatialMode = mode
-            if canConfigureWhileStopped && !mode.usesSurroundHRTF { disposeSurround() }
-            return
-        }
-        if mode.usesSurroundHRTF {
-            let rate = currentOutputDevice?.sampleRate ?? 48_000
-            if surroundEngine == nil || abs(surroundSampleRate - rate) >= 0.5 {
-                if let created = try? SurroundHRTFEngine(sampleRate: rate), renderEngine.setLiveSurroundEngine(created) {
-                    surroundEngine = created
-                    surroundSampleRate = rate
-                }
-            } else { renderEngine.setLiveSurroundEngine(surroundEngine) }
-            renderEngine.spatialMode = mode
-        } else {
-            renderEngine.spatialMode = mode
-            guard surroundEngine != nil else { return }
-            deferredSurroundDisposeTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                for _ in 0..<12 {
-                    if Task.isCancelled { return }
-                    if self.renderEngine.isSurroundFadedOut { break }
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-                guard !Task.isCancelled, !self.effectiveSpatialMode.usesSurroundHRTF else { return }
-                self.disposeSurround()
-                for _ in 0..<10 {
-                    if Task.isCancelled || self.renderEngine.collectRetiredSurround() { return }
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
-        }
-    }
-
-    func updateSurroundSampleRateInPlace(_ sampleRate: Double) {
-        guard canConfigureWhileStopped else { return }
-        if isAtmos714Active { configureDiscrete(sampleRate) }
-        configureSurround(sampleRate)
-    }
-
-    private func configureSurround(_ rate: Double) {
-        precondition(renderEngine.gate.drained)
-        guard musicBRIREngine == nil, effectiveSpatialMode.usesSurroundHRTF else { disposeSurround(); return }
-        do {
-            if let existing = surroundEngine {
-                if abs(surroundSampleRate - rate) >= 0.5 { try existing.updateSampleRate(rate) }
-                else { existing.resetState() }
-            } else { surroundEngine = try SurroundHRTFEngine(sampleRate: rate) }
-            surroundSampleRate = rate
-            renderEngine.setLiveSurroundEngine(surroundEngine)
-        } catch { disposeSurround() }
-    }
-
-    private func disposeSurround() {
-        guard renderEngine.setLiveSurroundEngine(nil) else { return }
-        surroundEngine = nil
-        surroundSampleRate = 0
+        renderEngine.spatialMode = effectiveSpatialMode
+        invalidateGainIntent()
     }
 
     private func configureDiscrete(_ rate: Double) {

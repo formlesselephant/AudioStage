@@ -8,7 +8,7 @@ struct SignalMonitorState: Sendable {
     var title: String = "Standby"
     var chainSummary: String = "Standby"
     /// The stereo speakers of the chosen room, nil while Stage is off. Known even in silence.
-    var roomMask: UInt8?
+    var roomMask: UInt16?
     var telemetry: RenderTelemetrySnapshot = RenderTelemetrySnapshot()
 }
 
@@ -261,13 +261,12 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     }
 
     /// The speakers the engine feeds, or in silence those it would feed. Center Focus adds the center.
-    static func roomMask(for mode: SpatialMode, hasCenter: Bool = false, engine: UInt8? = nil) -> UInt8? {
-        let layout: UInt8
+    static func roomMask(for mode: SpatialMode, hasCenter: Bool = false, hasHeights: Bool = true, engine: UInt16? = nil) -> UInt16? {
+        let layout: UInt16
         switch mode {
         case .off: return nil
         case .nearfield: layout = 0b000_0011
-        case .surround4: layout = 0b110_0011
-        case .surround6: layout = 0b111_1011
+        case .surround714: layout = hasHeights ? 0x7ff : 0x7f
         }
         if let engine, engine != 0 { return engine }
         return hasCenter ? layout | 0b000_0100 : layout

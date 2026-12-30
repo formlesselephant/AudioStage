@@ -10,7 +10,7 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
 
 - **Source**: all system audio or selected apps with no virtual driver, or `Atmos 7.1.4` through BlackHole 16ch.
 - **Headphones**: save the plugin, its settings and the room setup as a preset; switch, import and export presets.
-- **Stage**: pick a room (built-in, three virtual rooms, the BRIR room pack or your own), with tail length, layout and `Center Focus`.
+- **Stage**: pick a room (built-in, three virtual rooms, the BRIR room pack or your own), with tail length, layout, `Center Focus` and `Surround 7.1.4` (Focused or Spacious).
 - **Plugin**: one Audio Unit slot for headphone EQ or other effects.
 - **Gain**: `Output Gain` with loudness `Match`, a separate `Atmos Gain`, and a peak limiter.
 - **Signal Monitor**: a live view of the sound field, level and load.
