@@ -152,7 +152,7 @@ AudioStage v${VERSION} 离线完整版安装说明（Apple Silicon / macOS $(plu
     （注意 bash 后面有一个空格），然后把「安装 AudioStage.command」拖进终端窗口并按回车。
 
 【第二步：按提示完成依赖安装】
-  - 脚本会自动安装 AudioStage.app 并解除系统隔离属性、导入 11 个房间。
+  - 脚本会自动安装 AudioStage.app 并解除系统隔离属性、导入 12 个房间。
   - 随后会询问是否安装 ZL Equalizer 2（AU 插件，无需密码）。
   - 需要杜比全景声 7.1.4 时，请从 https://existential.audio/blackhole/ 下载安装 BlackHole 16ch，然后重启电脑。只听立体声不需要它。
 
