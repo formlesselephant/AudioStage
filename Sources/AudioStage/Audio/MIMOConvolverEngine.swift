@@ -107,7 +107,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
     private let activeSpeakers: [Bool]
     let surroundMask: UInt16
-    var supportsSurround: Bool { surroundMask & 0x78 != 0 }
+    /// Same rule as Atmos: a missing speaker would silently drop its share of the music.
+    let supportsSurround: Bool
     private let fdlDecayCountdown: UnsafeMutablePointer<Int>
 
     private let dftFwd: vDSP_DFT_Setup
@@ -208,6 +209,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         surroundMask = (0..<limit).reduce(UInt16(0)) { mask, k in
             prepared.activeSpeakers[k] ? mask | (1 << k) : mask
         }
+        supportsSurround = prepared.format.hasSurroundChannels && (try? BRIRLibrary.validateRequiredIRs(
+            format: prepared.format, activeSpeakers: prepared.activeSpeakers, usage: .atmos)) != nil
         fdlDecayCountdown = .allocate(capacity: Self.speakerCount)
         fdlDecayCountdown.initialize(repeating: 0, count: Self.speakerCount)
         readablePartitions = .allocate(capacity: Self.speakerCount)
