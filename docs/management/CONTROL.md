@@ -1,8 +1,8 @@
 # AudioStage · 主会话控制台
 
-**当前 · 2026-12-30 · 立体声上混，已纠偏，回到开源 Spatial 增强版 03，待 GPT 离线改进**：用户已任命新的 AS-LEAD-01（Claude Code 会话），[交接单](leader-handover-v312.md)已接收。分工为 GPT 实施、主会话审核。
+**当前 · 2026-12-30 · 立体声上混，新研究方案待用户确认**：用户已任命新的 AS-LEAD-01（Claude Code 会话），[交接单](leader-handover-v312.md)已接收。分工为 GPT 实施、主会话审核。
 
-- **现行要求**：[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 14 节。BandMove r1–r3 已停，r3 技术合格但不再推进。偏差由主会话造成。收到改进版后核对一次，再交用户试听。
+- **待确认方案**：[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 15 节，以 UpmixRT 作底，借用自写版的做法，Spatial 03 作对照。确认前 GPT 不开工；第 14 节的 Spatial 主线已作废。
 - **现状**：应用仍为 3.12.0 / 3120.0.2，代码未改。分支 `development/v3.12.0`，未推送。
 
 **当前批 · 2026-12-30 · 3.12.0 / 3120.0.2 已安装，设置已重置，待日常试用**：影院版虚拟房间与 LFE 校准，见[总规划](../plans/post-v3.8.0/v312-rooms-plan.md)。用户答「行，开始吧」，并已回家可以试听。`Studio - Ideal` 与 `Reference - Ideal` 已在本机转正，未推送、未发布。
