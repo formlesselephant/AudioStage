@@ -2,6 +2,8 @@
 
 签发：AS-LEAD-01 · 2026-12-30 · 轮次 r1。执行：GPT。审核、合入、安装：主会话。
 
+**修订 3 · 2026-12-30**：按执行者报告补全只读材料清单，写明固定增益的算法。声音与界面要求不变。
+
 **修订 2 · 2026-12-30**：新增“界面与交互”一节，写明每种状态的表现，并改为保留用户的模式选择。
 
 **修订 1 · 2026-12-30**：用户觉得 F 前方与整体不协调，改为同时提供 C 与 D 两种声音，F 退出。凡与旧版不同，以本文为准。
@@ -19,6 +21,13 @@
 
 - 只在 `~/Developer/experiments/.worktrees/AudioStage/active/v312/AS-312-DEV-001-r1`，分支 `v312/upmix-r1`，可在本分支本地提交。
 - 只读参考，都在 `~/Developer/experiments/AudioStage-Research/studies/`：`UpmixRT-R10/pack.py`（C、D 的生成方式）、`UpmixRT-R9/voice9.py`（D 的曲线）、`UpmixRT-R7/dsp.py`（C 的曲线）、`UpmixRT-R6/render.py`、`A311-R2-RT/r1/`（UpmixRT 源码 `src/`、桥接、滤波兼容层、许可）。成品参考 `~/Music/test/upmixtest-r10/`，每首 01 为 C、02 为 D。
+- 另准只读以下材料，仅用于生成参考数据、核定固定增益和验证一致性：
+  - `studies/UpmixRT-R6` 至 `UpmixRT-R10` 的全部源码与说明，以及它们导入的研究脚本；`studies/A311-R2-RT/r1/` 下已编译的 `upmixrt`，可运行。
+  - 既有 Python 环境 `studies/A311-OSS714/r1/local/env/`，用 `-B` 运行，不安装或升级任何包；`/opt/homebrew/bin/ffmpeg` 只用于解码。
+  - `~/Music/test/upmixtest-r8/`、`~/Music/test/upmixtest-r10/`。
+  - 原始立体声，均在 `~/Music/test/`：`01. Eagles - Hotel California.m4a`、`11. Billie Eilish - What Was I Made For.m4a`、`02. Taylor Swift - Elizabeth Taylor.m4a`，以及 `Random Access Memories/` 下的 `07. Daft Punk & PAUL WILLIAMS - Touch.m4a`、`10. Daft Punk - Motherboard.m4a`、`11. Daft Punk & Todd Edwards - Fragments of Time.m4a`。
+  - 房间 `~/Developer/experiments/.worktrees/AudioStage/development/v3.10-dev/build/candidates/ideal-3.12/reference/Reference - Ideal.wav`，SHA-256 `670215380486d2197e740286928245cc50d99bdf742228068b877b3a4e9254b9`，与已安装的同名房间一致。
+- 研究脚本只作导入或 `check`，不运行其 `render`。所有新文件只写进本任务工作树；歌曲、由歌曲生成的音频和房间文件放在 Git 忽略的 `.build/` 下，不提交。
 - 不改开发树、研究目录和试听包。不推送、不安装、不启动应用、不放音、不碰音频设备和系统设置，不读取用户真实偏好。
 
 ## 信号链
@@ -27,7 +36,7 @@
 - Focused：同上，在 C 之后加 R9 的 D（513 抽头，只作用于前 L/R 共有声）→ 固定输出增益。
 - LFE 恒为零。两种声音的总延迟相同。
 
-两种声音各用一个固定输出增益，与 Nearfield 等响，互相切换也等响。按 Reference - Ideal 用 R10 五首和 R8 三首整曲各核定一个常数，预计 C 约 +2.7 dB、D 约 +2.3 dB；不做动态响度调整。
+两种声音各用一个固定输出增益，与 Nearfield 等响，互相切换也等响。按 Reference - Ideal 用 R10 五首和 R8 三首整曲各核定一个常数，预计 C 约 +2.7 dB、D 约 +2.3 dB；不做动态响度调整。算法：八项各算“使该声音与 Nearfield 双耳响度相等的增益”，取 dB 的算术平均，并报告每一项的剩余差值。R10 没有 Nearfield，由原始立体声按同一段落生成。
 
 ## 声音要求
 
