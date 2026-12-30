@@ -27,12 +27,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
 
     private static let crossfeedCutoffHz: Double = 700.0
     private static let crossfeedLowGain: Float = 0.3339
-    private static let lfeCutoffHz: Double = 120.0
     private static let centerScale: Float = 0.70710678
-    private static let lfeScale: Float = 0.70710678
-    /// Unity internal output gain; user-adjustable Atmos Gain (-3..+8 dB) is applied smoothly in `RealtimeRenderEngine`.
-    static let unityMultichannelScale: Float = 1.0
-
     let maxFrames: Int
     private var audioUnit: AudioUnit?
     private var mixerReady = true
@@ -65,6 +60,9 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
     private var lfeA2: Float = 0.0
     private var lfeZ1: Float = 0.0
     private var lfeZ2: Float = 0.0
+    private var lfeGain: Float = LFEChannel.fallbackGain
+    /// One gain on the whole output, so Built-in plays at the level of an auto-levelled room.
+    private(set) var outputTrim: Float = 1.0
     private(set) var lastFilteredLFERMS: Float = 0.0
 
     init(sampleRate: Double, maxFrames: Int = RealtimeRenderEngine.maxFrames) throws {
@@ -180,7 +178,7 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
         let oneMinusAlpha = 1.0 - alpha
         let bs2bFeed = Self.crossfeedLowGain
         let cScale = Self.centerScale
-        let lfeGain = Self.lfeScale
+        let lfeGain = self.lfeGain
         let b0 = lfeB0, b1 = lfeB1, b2 = lfeB2, a1 = lfeA1, a2 = lfeA2
 
         var lp = bs2bLPState
@@ -272,6 +270,12 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
                 destRight[i] += (chRs[i] + chRb[i]) * Self.centerScale + (chTfr[i] + chTrr[i]) * 0.5
             }
         }
+
+        let trim = outputTrim
+        for i in 0..<count {
+            destLeft[i] *= trim
+            destRight[i] *= trim
+        }
     }
 
     // MARK: - Private Setup
@@ -279,15 +283,32 @@ final class Discrete71HRTFEngine: @unchecked Sendable {
     private func configureFilters(sampleRate sr: Double) {
         bs2bAlpha = Float(exp(-2.0 * .pi * Self.crossfeedCutoffHz / sr))
 
-        let w0 = 2.0 * .pi * Self.lfeCutoffHz / sr
-        let cosw0 = cos(w0)
-        let alphaB = sin(w0) / sqrt(2.0)
-        let a0 = 1.0 + alphaB
-        lfeB0 = Float(((1.0 - cosw0) / 2.0) / a0)
-        lfeB1 = Float((1.0 - cosw0) / a0)
-        lfeB2 = Float(((1.0 - cosw0) / 2.0) / a0)
-        lfeA1 = Float((-2.0 * cosw0) / a0)
-        lfeA2 = Float((1.0 - alphaB) / a0)
+        let lowPass = LFEChannel.LowPass(sampleRate: sr)
+        lfeB0 = Float(lowPass.b0)
+        lfeB1 = Float(lowPass.b1)
+        lfeB2 = Float(lowPass.b2)
+        lfeA1 = Float(lowPass.a1)
+        lfeA2 = Float(lowPass.a2)
+        // The centre reaches each ear flat at `centerScale`; the LFE sits 10 dB above it in band.
+        let center = Double(Self.centerScale)
+        lfeGain = LFEChannel.magnitude(referencePower: center * center, sampleRate: sr).map(Float.init)
+            ?? LFEChannel.fallbackGain
+        outputTrim = Self.roomLevelTrim(crossfeedAlpha: bs2bAlpha, sampleRate: sr)
+    }
+
+    /// The rooms' auto-level measure and target, applied to the crossfed front pair.
+    private static func roomLevelTrim(crossfeedAlpha alpha: Float, sampleRate: Double) -> Float {
+        var direct = [Float](repeating: 0, count: 8192)
+        var cross = direct
+        var state: Float = 1.0 - alpha
+        for i in cross.indices {
+            cross[i] = state * crossfeedLowGain
+            direct[i] = -cross[i]
+            state *= alpha
+        }
+        direct[0] += 1.0
+        return BRIRLibrary.computeFrontBroadbandAutoLevelGain(
+            flToL: direct, flToR: cross, frToL: cross, frToR: direct, sampleRate: sampleRate)
     }
 
     private func createAndInitializeMixer(sampleRate sr: Double) throws {

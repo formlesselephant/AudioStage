@@ -96,8 +96,6 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private static let maxLFEDelayCap = 12_288 // > 30 ms @ 384 kHz (covers untrimmed BRIR pre-delays)
     private static let bassCrossoverHz: Double = 200.0
     private static let gainSmoothTauSeconds: Double = 0.012
-    private static let lfeCutoffHz: Double = 120.0
-    private static let lfeScale: Float = 0.70710678
 
     let preset: BRIRPreset
     let sampleRate: Double
@@ -173,6 +171,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
 
     // 120 Hz 2nd-order Butterworth LPF + direct-peak time alignment for discrete Atmos LFE channel
     private var lfeDelay: BRIRShortDelay
+    private let lfeGain: Float
     private var lfeB0: Float = 0.0
     private var lfeB1: Float = 0.0
     private var lfeB2: Float = 0.0
@@ -205,6 +204,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         // Leave a full partition of headroom beyond the acoustic direct arrival.
         directDelay = min(max(0, prepared.directPeakDelaySamples), max(0, prepared.maxIRLength - 1))
         lfeDelay = BRIRShortDelay(capacity: max(Self.maxLFEDelayCap, directDelay + block))
+        lfeGain = prepared.lfeGain
         self.fftSize = fft
         self.halfFFT = half
         self.numPartitions = max(1, (prepared.maxIRLength + block - 1) / block)
@@ -618,10 +618,10 @@ final class MIMOConvolverEngine: @unchecked Sendable {
             destRight: destRight
         )
 
-        // Add 120 Hz Butterworth low-passed LFE (time-aligned to Front L/R direct peak) at unity;
+        // Add 120 Hz Butterworth low-passed LFE (time-aligned to Front L/R direct peak) at its calibrated gain;
         // user-adjustable Atmos Gain (-6..+4 dB) is applied smoothly in `RealtimeRenderEngine`.
         let b0 = lfeB0, b1 = lfeB1, b2 = lfeB2, a1 = lfeA1, a2 = lfeA2
-        let lfeGain = Self.lfeScale
+        let lfeGain = self.lfeGain
         var z1 = lfeZ1
         var z2 = lfeZ2
 
@@ -931,14 +931,11 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         lfeDelay.configure(delaySamples: lfeDelaySamples)
 
         // 120 Hz 2nd-order Butterworth LPF for discrete Atmos LFE
-        let w0 = 2.0 * .pi * Self.lfeCutoffHz / sr
-        let cosw0 = cos(w0)
-        let alphaB = sin(w0) / sqrt(2.0)
-        let a0 = 1.0 + alphaB
-        lfeB0 = Float(((1.0 - cosw0) / 2.0) / a0)
-        lfeB1 = Float((1.0 - cosw0) / a0)
-        lfeB2 = Float(((1.0 - cosw0) / 2.0) / a0)
-        lfeA1 = Float((-2.0 * cosw0) / a0)
-        lfeA2 = Float((1.0 - alphaB) / a0)
+        let lowPass = LFEChannel.LowPass(sampleRate: sr)
+        lfeB0 = Float(lowPass.b0)
+        lfeB1 = Float(lowPass.b1)
+        lfeB2 = Float(lowPass.b2)
+        lfeA1 = Float(lowPass.a1)
+        lfeA2 = Float(lowPass.a2)
     }
 }

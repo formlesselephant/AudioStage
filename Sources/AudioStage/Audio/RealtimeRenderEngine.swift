@@ -1141,7 +1141,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         frames: frames,
                         destLeft: spatialLeft,
                         destRight: spatialRight,
-                        measureLFE: telemetryEnabled
+                        measureLFE: telemetryEnabled || loudnessMeasureActive
                     )
                 } else {
                     // 40 ms Raised-Cosine S-curve crossfade between Stereo chain and Multichannel chain!
@@ -1159,7 +1159,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         frames: frames,
                         destLeft: altSpatialLeft,
                         destRight: altSpatialRight,
-                        measureLFE: telemetryEnabled
+                        measureLFE: telemetryEnabled || loudnessMeasureActive
                     )
 
                     let mcStep = multichannelStep
@@ -1637,6 +1637,12 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             if ar > peakR { peakR = ar }
         }
 
+        // The Dry mix leaves the LFE out, as a stereo fold may. Count it here at the same +10 dB over
+        // the centre as the rooms, or Match Dry Level would turn bass-heavy tracks down.
+        if let lfe = filteredLFERMS {
+            drySq += 2.0 * Double(frames) * LFEChannel.dryPower * Double(lfe) * Double(lfe)
+        }
+
         if isSteadyWet, let ticket = matchTicket, match.reserve(ticket) {
             if ticket.firstBlock {
                 rtMeasureDrySumSq = 0.0
@@ -1775,13 +1781,10 @@ final class RealtimeRenderEngine: @unchecked Sendable {
 
     /// Only while the IOProc is stopped: sets the coefficients and clears the history.
     private func configureBassFilter(sampleRate sr: Double) {
-        let w0 = 2.0 * .pi * 120.0 / sr
-        let cosw0 = cos(w0)
-        let alpha = sin(w0) / sqrt(2.0)
-        let a0 = 1.0 + alpha
-        bassB0 = (1.0 - cosw0) / 2.0 / a0
-        bassA1 = -2.0 * cosw0 / a0
-        bassA2 = (1.0 - alpha) / a0
+        let lowPass = LFEChannel.LowPass(sampleRate: sr)
+        bassB0 = lowPass.b0
+        bassA1 = lowPass.a1
+        bassA2 = lowPass.a2
         rtBassZ1 = 0
         rtBassZ2 = 0
     }

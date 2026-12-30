@@ -187,6 +187,8 @@ struct PreparedBRIR: Sendable {
     /// Indicates which of the 11 speakers contain non-empty impulse responses.
     let activeSpeakers: [Bool]
     let maxIRLength: Int
+    /// Signed gain of the low-passed Atmos LFE into each ear, matched to these speaker IRs.
+    var lfeGain: Float = LFEChannel.fallbackGain
 }
 
 enum BRIRLibraryError: LocalizedError, Equatable {
@@ -623,6 +625,10 @@ final class BRIRLibrary: @unchecked Sendable {
             frToR: preparedChannels[3]
         )
 
+        // The engine keeps a full partition of headroom beyond the arrival; match its delay.
+        let lfeGain = LFEChannel.gain(speakerIRs: preparedChannels, activeSpeakers: activeSpeakers,
+            sampleRate: targetSR, delaySamples: min(max(0, directPeakDelaySamples), max(0, maxLen - 1)))
+
         return PreparedBRIR(
             preset: preset,
             sampleRate: targetSR,
@@ -633,7 +639,8 @@ final class BRIRLibrary: @unchecked Sendable {
             format: format,
             speakerIRs: preparedChannels,
             activeSpeakers: activeSpeakers,
-            maxIRLength: maxLen
+            maxIRLength: maxLen,
+            lfeGain: lfeGain
         )
     }
 
