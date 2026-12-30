@@ -56,7 +56,7 @@ flowchart LR
 - **响度**：12 个房间和影院版试听文件 −3.38 至 −3.59 dB，Built-in 由 −1.03 降到 −3.52 dB。房间的响度平衡没有改变。
 - **余量**：不接 EQ 时，满幅 LFE 会让限幅器压 4–6 dB，−6 dBFS 的鼓点压 1–3 dB。六份耳机 EQ 在 30–100 Hz 的净增益为 −3.6 至 −17 dB，常用的 AirPods Max 和 AirPods Pro 为 −9 至 −14 dB，接上后不会触发，所以不整体降音量。
 - **Bypass 不加 LFE**：干声混音没有 −3.5 dB 余量，也不经过 EQ。按同样比例加入，满幅 LFE 为 +7 dBFS，−6 dBFS 的鼓点叠加为 +4.2 dBFS，限幅器会明显工作。BS.775 允许两声道下混省略 LFE。改为只在 Match Dry Level 和 Gain Delta 的测量里给干声计入同比例的 LFE，对比才公平。
-- **遗留**：关闭 Auto Level 时，Built-in 比房间低 3.5 dB（以前低 1 dB），默认是开启的，本机没有改过。立体声的 Built-in 没有改：Nearfield 比房间约响 2.5 dB，Surround 约响 4–5 dB，待用户决定。
+- **遗留**：关闭 Auto Level 时，Built-in 比房间低 3.5 dB（以前低 1 dB），默认是开启的，本机没有改过。立体声的 Built-in 没有改：Nearfield 比房间约响 2.5 dB，Surround 约响 4–5 dB。随后按用户「好改的话就下次一起改了」，三种模式同降 2.5 dB：上述差值按左右不相关信号测得，居中人声在各模式本来就一样响，若 Surround 单独多降，人声会比房间小。左右差别很大的内容在 Surround 仍可比房间响约 1.5–2 dB。
 
 ## 影院版
 
