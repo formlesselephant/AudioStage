@@ -15,7 +15,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 开发树 | `~/Developer/experiments/.worktrees/AudioStage/development/v3.10-dev`，分支 `development/v3.11.0` |
+| 开发树 | `~/Developer/experiments/.worktrees/AudioStage/development/v3.10-dev`，分支 `development/v3.12.0`（交接后从 `development/v3.11.0` 新建） |
 | 已安装 | 3.12.0 / 3120.0.2，应用代码 `af7aad3`，用户确认设置和房间顺序都对 |
 | 公开版 | v3.11.1，`main` = `446e975`。之后的提交都只在本地，**没有推送** |
 | 测试 | 314 项隔离测试。`PluginWindowSizeTests` 的计时断言在机器忙时偶发失败过一次 |
