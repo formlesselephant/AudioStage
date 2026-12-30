@@ -87,8 +87,7 @@ private final class SignalMonitorPanel: NSPanel {
 /// The signal monitor: the sound field, with names and readings while the pointer is over it.
 @MainActor
 final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
-    /// Where AppKit's autosave kept it, so that an older position still counts.
-    static let frameKey = "NSWindow Frame AudioStageSignalMonitorWindowV3"
+    private let savedFrame = WindowFrame("AudioStageSignalMonitorWindowV3")
     // The smallest size: below it the readings no longer fit.
     private static let minWidth: CGFloat = 340.0
     private static let minHeight: CGFloat = 284.0
@@ -142,7 +141,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     func show() {
         let wasVisible = isVisible
         let targetPanel = ensurePanel()
-        if !wasVisible { Self.restoreFrame(of: targetPanel) }
+        if !wasVisible { savedFrame.restore(targetPanel) }
         NSApp.activate(ignoringOtherApps: true)
         targetPanel.makeKeyAndOrderFront(nil)
         onVisibilityChanged(true)
@@ -151,8 +150,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
-        // Before it goes: a tiled window changes its frame once it or its neighbour is gone.
-        if let panel, panel.isVisible { Self.saveFrame(of: panel) }
+        savedFrame.save(panel)
         stopTimer()
         fieldView.reset()
         overruns = OverrunWatch()
@@ -314,22 +312,6 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             parts.append(abs(rounded) < 0.05 ? "Delta 0.0 dB" : String(format: "Delta %+.1f dB", rounded))
         }
         return parts
-    }
-
-    /// AppKit's own autosave also stores how the window was tiled, and after a relaunch the system
-    /// tiles it anew without its neighbours, over the whole screen. Only the frame is kept here.
-    static func saveFrame(of window: NSWindow, in defaults: UserDefaults = .standard) {
-        defaults.set(plainFrame(window.frameDescriptor), forKey: frameKey)
-    }
-
-    static func restoreFrame(of window: NSWindow, in defaults: UserDefaults = .standard) {
-        guard let saved = defaults.string(forKey: frameKey) else { return }
-        window.setFrame(from: plainFrame(saved))
-    }
-
-    /// The numbers of a frame descriptor, without the tiling that may follow them.
-    static func plainFrame(_ descriptor: String) -> String {
-        String(descriptor.prefix { $0 != "{" })
     }
 
     private func ensurePanel() -> SignalMonitorPanel {

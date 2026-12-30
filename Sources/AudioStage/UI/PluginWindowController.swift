@@ -87,7 +87,7 @@ private final class PluginContainerView: NSView {
 
 @MainActor
 final class PluginWindowController: NSObject, NSWindowDelegate {
-    private static let frameAutosaveName = NSWindow.FrameAutosaveName("AudioStagePluginWindow")
+    private let savedFrame = WindowFrame("AudioStagePluginWindow")
 
     private(set) var window: NSWindow?
     private let container = PluginContainerView(frame: .zero)
@@ -188,6 +188,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        savedFrame.save(window)
         detachView()
         window?.orderOut(nil)
     }
@@ -204,6 +205,7 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         onWillHideOrResign()
+        savedFrame.save(window)
         detachView()
         sender.orderOut(nil)
         onDidHide()
@@ -280,11 +282,10 @@ final class PluginWindowController: NSObject, NSWindowDelegate {
             self?.onShortcutToggleSignalMonitor()
         }
 
-        if !newWindow.setFrameUsingName(Self.frameAutosaveName) {
+        if !savedFrame.restore(newWindow) {
             newWindow.center()
             isAtDefaultPosition = true
         }
-        newWindow.setFrameAutosaveName(Self.frameAutosaveName)
         newWindow.contentView = container
         apply(windowSized: false, to: newWindow)
         newWindow.contentMinSize = newWindow.contentLayoutRect.size
