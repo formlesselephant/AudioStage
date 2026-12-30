@@ -77,6 +77,24 @@ struct FaultStatusTests {
         #expect(tries == [true])
     }
 
+    @Test func repeatedLayoutFailuresStopRestartingUntilTheUserActs() {
+        var limit = RestartLimit()
+        let start = ContinuousClock.now
+        func fail(_ uid: String, _ seconds: Int) -> Bool {
+            limit.failed(on: uid, at: start + .seconds(seconds))
+            return limit.blocks(uid)
+        }
+        // Single faults far apart are still allowed to recover on their own.
+        var blocked = [fail("a", 0), fail("a", 59), fail("a", 61), fail("a", 200)]
+        #expect(blocked == [false, false, false, false])
+        blocked = [fail("a", 201), fail("a", 202)]
+        #expect(blocked == [false, true])
+        #expect(!limit.blocks("b"), "another output may start")
+        #expect(limit.blocks("a"), "asking about another output changes nothing")
+        limit.rearm()
+        #expect(!limit.blocks("a"))
+    }
+
     @MainActor @Test func roomSelectionReportsIdleOnce() async {
         let rooms = RoomSelection()
         var idle = 0

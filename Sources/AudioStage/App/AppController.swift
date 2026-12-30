@@ -200,6 +200,7 @@ final class AppController: AURequestHost {
         }
     }
     private var autoRetry = AutoRetry()
+    private var restartLimit = RestartLimit()
     private var retryTask: Task<Void, Never>?
     private var routeRequests: UInt64 = 0
     private var routeCompleted: UInt64 = 0
@@ -317,6 +318,7 @@ final class AppController: AURequestHost {
         }
 
         pipeline.onInvalidLayout { [weak self] in
+            if let self { self.restartLimit.failed(on: self.pipeline.currentOutputDevice?.uid, at: .now) }
             self?.releaseVirtualReceiverIfEngaged()
             self?.syncPluginLifecycleForCurrentState()
             self?.refreshUI()
@@ -614,6 +616,7 @@ final class AppController: AURequestHost {
     private func userActed() {
         cancelAutoRetry()
         autoRetry.rearm()
+        restartLimit.rearm()
     }
 
     private func cancelAutoRetry() {
@@ -1880,6 +1883,7 @@ extension AppController {
         guard !Task.isCancelled else { return }
         guard !isSystemSleeping, !routeBlocked else { pipeline.gainTransition = nil; return }
         let device = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
+        guard !restartLimit.blocks(device?.uid) else { pipeline.gainTransition = nil; refreshUI(); return }
         guard virtualReceiver.validateHandoff(device) else { invalidateVolumeSession(); refreshUI(); return }
         let desired = resolveDesiredStartMode(processes: CoreAudioHelpers.getAllAudioProcesses(), realDevice: device)
         let plan = RoutePlan(request: request, device: device,
@@ -2683,6 +2687,7 @@ extension AppController {
         } else {
             realDevice = virtualReceiver.resolveRealPhysicalOutputDevice(preferredUIDs: preferences.enabledDeviceUIDs)
         }
+        guard !restartLimit.blocks(realDevice?.uid) else { refreshUI(); return }
         guard virtualReceiver.validateHandoff(realDevice) else { invalidateVolumeSession(); refreshUI(); return }
         pluginLoadError = nil
         brirLoadError = nil

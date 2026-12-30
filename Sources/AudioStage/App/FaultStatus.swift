@@ -126,3 +126,24 @@ struct AutoRetry {
         healthySince = nil
     }
 }
+
+/// Every failed start also moves the system output, which asks for another start.
+/// Stop after a few, on that output only, until the user acts.
+struct RestartLimit {
+    static let count = 3
+    static let window: Duration = .seconds(60)
+    private var failures: [ContinuousClock.Instant] = []
+    private var output: String?
+
+    mutating func failed(on uid: String?, at now: ContinuousClock.Instant) {
+        if uid != output { failures.removeAll() }
+        output = uid
+        failures.removeAll { now - $0 >= Self.window }
+        failures.append(now)
+    }
+
+    /// Does not expire by itself: the output changes that follow must not start the loop again.
+    func blocks(_ uid: String?) -> Bool { failures.count >= Self.count && uid == output }
+
+    mutating func rearm() { failures.removeAll() }
+}
