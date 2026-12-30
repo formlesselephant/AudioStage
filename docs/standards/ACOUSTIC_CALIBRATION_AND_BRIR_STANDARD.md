@@ -1,5 +1,6 @@
 # AudioStage 两层耳机校准架构与 BRIR 声学标准
 
+> **2026-12-30 更新**：现有 12 间房间，含 3 间计算生成的 Ideal；新增 LFE 校准和“应用加载后”验收，见 [§3.1](#31-虚拟房间lfe-与加载后验收v3120)。下文第 5 节是 2026-12-17 的历史验收表。  
 > **文档状态**：`v1.2-final`（已完成 Step 1 耳机校准、Step 2 跨耳机单盲测试、全量 9 套正式 BRIR 构建与 8 项客观验收、3 分区 Engine 架构、`1.0 s` Room Tail 与 Signal Monitor Stereo 虚拟扬声器升级）  
 > **适用版本**：AudioStage v3.7.0+  
 > **最后更新**：2026-12-17
@@ -77,6 +78,23 @@ flowchart LR
 | **前置响度对齐残差** | `|AutoLevel residual|` **`≤ 0.05 dB`** | 切换不同 BRIR 预设时无明显响度跳变 |
 | **`Room Tail` 切档稳定性** | `Tight (90 ms)` 至 `Full (500 ms)` 频段漂移 `≤ 0.50 dB` | 确保 App 5 档 `Room Tail` 只改变空间尾音而非音色 |
 
+### 3.1 虚拟房间、LFE 与加载后验收（v3.12.0）
+
+**虚拟房间**（`Scripts/build-ideal-room.py`，依据见[研究记录](../plans/post-v3.8.0/research/cinema-room-and-lfe.md)）
+- 三间 `Virtual/* - Ideal` 是同一间房（7.4 × 9.4 × 4.0 m），只差音箱距离：Studio 1.5、Reference 2.0、Cinema 2.5 m。尺寸和布置已由用户固定，同一问题在多首作品里反复出现才改。
+- `PrePeak` 约 −29 dB 属正常，来自 KU100 原始响应的起始部分。上表 −45 dB 的要求不适用，也不得对它们使用 `clean_pre_peak`。
+- 只允许约 300 Hz 以下的全声道公共校正。混响、尺寸等标准只用来防错，不当作准确度目标。
+- 另查：镜像源与射线追踪互相吻合、能量守恒、各音箱混响一致、无孤立回声、重建逐字节一致；清晰度和侧向反射以能量模型比较，双耳实测的单频值会随机起伏 1–2 dB；低频同时看 1/6 倍频程。
+- `Room Tail` 漂移只作提示，不单独否决一间房。
+
+**在应用加载之后再量一次。** 应用会重采样、截尾、对齐中置并平衡响度，只量文件不够。关键项在 48 和 96 kHz 各核对一次。
+
+**响度与 LFE 的顺序**
+1. 先平衡响度：只按前方左右 150 Hz–6 kHz，目标 −3.5 dB，不计 LFE。Built-in 用同一方法降到相同响度，Atmos 和立体声都是。
+2. 再校准 LFE：以平衡后的 L、C、R 在 40–80 Hz 的平均为基准，带内高 10 dB（ITU-R BS.775 附件 7），限在 −6 至 +8 dB。反相能多出至少 1 dB 低频时才反相。
+3. 苹果解码器不加这 10 dB，由 AudioStage 补，不得重复。房间文件不含 LFE，也不为它预留低频。
+4. Bypass 不含 LFE，避免过载；Match Dry Level 测量时给干声计入同比例的 LFE。
+
 ## 4. Step 2 跨耳机单盲听测结论（2026-12-17）
 
 实验采用单盲对照设计（[盲测方案](../reports/STEP2_BRIR_BLIND_TEST_GUIDE.md) / [盲测报告](../reports/STEP2_BRIR_BLIND_TEST_REPORT.md)），覆盖 **`APM2 ANC`** 与 **`TMA-2 S05+E08`** 两副已校准耳机、**Apple Music 无损立体声 + 杜比全景声 7.1.4** 双曲库，共 4 组独立盲听矩阵，**3 组实验均取得 4/4（100%）跨耳机、跨制式完全一致结论**：
@@ -133,4 +151,5 @@ flowchart LR
 - **`v1.0.5-step1` (2026-12-16)**：完成首批 B&K 5128 原生 ZL Equalizer 2 JSON 预设与 `2.0 dB` ISP 防削波余量升级；完成 `APM2 ANC` 与 `APP2 ANC` 实耳对齐验收；新增 `HEADPHONE_EQ_AI_PROMPT_GUIDE.md`。
 - **`v1.1-final` (2026-12-17)**：完成 TMA-2 (`E08`/`E04`) 预设定版、Step 2 跨耳机单盲听测（4/4 全票一致结论）、Step 3 正式 6 套生产 BRIR 全量重构与 8 项客观校验通过（含 ASH 拆分双预设），以及 `AudioStage v3.6.1` 安全初始音量与 `-3.5 dB` AutoLevel 余量上线。
 - **`v1.2-final` (2026-12-17)**：扩充至 9 套正式 BRIR（新增 `Studio - Salford`、`Cinema - ASH Wide`、`Hall - WDR` 800 ms，按空间开阔度递增排序）；`Room Tail` 升级至 `1.0 s` 档位；Engine 菜单升级为 `Built-in` / `BRIR Presets` / `BRIR Personal` 三分区；Signal Monitor 升级为 Stereo 真实虚拟扬声器动态视图并扩展窗口尺寸限制（`348×216` 至 `820×460`）。
+- **2026-12-30**：新增 §3.1；三间 Ideal 改为同一间大房间，LFE 按房间校准，Built-in 与房间同响度。
 - **2026-12-29**：`Hall - WDR` 的源由 ASH `R11 C2` 换为混响更短的 `R11 C1`，用户同响度试听后决定。制作流程和文件名不变。

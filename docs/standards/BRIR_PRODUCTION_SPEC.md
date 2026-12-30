@@ -1,6 +1,8 @@
 # AudioStage BRIR 预设技术档案与 DSP 制作规范（v3.3.3 原始基线档案）
 
 > **版本演进说明（v3.7.0 / v1.2-final）**：本文档完整保留 `v3.3.3` 首批 5 套 BRIR 的原始声学设计、最小相位 DF-EQ 构造与声道映射契约（HeSuVi 14ch / Atmos 22ch）。自 **`v3.7.0`** 起，AudioStage 已升级为 **Route B 两层解耦架构**（`ZL Equalizer 2` 负责 B&K 5128 耳机校准），正式 BRIR 预设已扩充至 **9 套**（新增 `Studio - Salford`、`Cinema - ASH Wide` 与 `800 ms` 长度的 `Hall - WDR`，并将 `Room Tail` 升级至 `1.0 s` 档位）。最新 9 套生产 BRIR 验收表与构建规范请参阅 [声学校准与 BRIR 标准 (v1.2-final)](ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md)。
+>
+> **2026-12-30**：现为 12 间，另有 3 间计算生成的 Ideal 房间。LFE 不再是固定音量，改为按房间校准，见[同一标准 §3.1](ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md#31-虚拟房间lfe-与加载后验收v3120)。以下为历史档案。
 
 ---
 
