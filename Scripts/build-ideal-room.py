@@ -44,20 +44,21 @@ vr = load_rooms()
 np = vr.np
 SR, C, FRAMES, DIRECT, N_FFT = vr.SR, vr.C, vr.FRAMES, vr.DIRECT, vr.N_FFT
 
-# Same room and materials; only the array and the width of the side panels change. panel: the wool on
-# the side walls, from y to y, just wide enough for the first reflections of this array. shift: listener and speakers to the left of the
-# centre line, chosen per radius for a small left/right difference of C and L+R (octaves 125-4k); of
-# near-equal positions the larger shift, so that the reflections differ more between the ears.
+# Same room, materials and position; only the distance of the speakers changes.
 ROOMS = {
-    "standard": dict(name="Trial - Ideal v4", radius=2.0, shift=.16, panel=(1.9, 4.7), out="ideal-v4"),
-    "music": dict(name="Trial - Ideal Music v3", radius=1.5, shift=.14, panel=(2.1, 4.5), out="ideal-music-v3"),
+    "standard": dict(name="Trial - Ideal v5", radius=2.0, out="ideal-v5"),
+    "music": dict(name="Trial - Ideal Music v4", radius=1.5, out="ideal-music-v4"),
 }
-VERSION = "2.2"
+VERSION = "3.1"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"
 
 # --- Room --------------------------------------------------------------------------------------
 
-SIZE = np.array([6.0, 7.0, 3.2])
+# 215 m3, 60 m2: proportions and mean decay (0.25 (V / 100 m3)^(1/3) = 0.32 s) after ITU-R BS.1116-3 and
+# EBU Tech 3276. The listener is 16 cm to the left of the centre line, so that the reflections of C and
+# L+R differ between the ears while their level does not (octaves 125-4k within 0.8 dB).
+SIZE = np.array([6.8, 8.8, 3.6])
+LISTENER = np.array([3.56, 4.6, 1.2])
 TOP = 35.3
 SPEAKERS = [(n, az, TOP if el else 0) for n, az, el, _ in vr.SPEAKERS]
 
@@ -70,7 +71,7 @@ ABSORPTION = {   # per octave, 16k = 8k. Wool: Miki model, 12 kPa s/m2, large su
     "thin": [.45, .42, .21, .10, .08, .06, .06, .06],
     "wood": [.12, .10, .07, .06, .06, .06, .06, .06],
     "gypsum": [.20, .15, .10, .06, .04, .04, .05, .05],
-    "QRD": [.20] * 8,
+    "QRD": [.22, .22, .26, .33, .23, .20, .21, .21],       # RPG QRD 734 data sheet, 63 and 8k held.
 }
 ABSORPTION = {k: np.array(v + v[-1:]) for k, v in ABSORPTION.items()}
 SCATTER_QRD = np.array([.05, .06, .15, .45, .95, .88, .91, .91, .91])
@@ -78,21 +79,19 @@ SCATTER_FLAT = np.array([.05, .05, .05, .07, .10, .10, .10, .10, .10])
 AIR_DB_PER_M = np.array([.0001, .0003, .0011, .002, .0047, .009, .03, .105, .36])
 # Per wall, in the order 2 * axis + (far side): patches as (u0, u1, v0, v1, material) in metres, u and v
 # being the two other axes in the order x, y, z; then what covers the rest, as shares of a mix.
-# Wool only where the first reflections are; the rest of the side walls and the rear wall scatter.
+# Diffusers at the first reflections of the side walls keep the space lateral; wool on the rear wall
+# keeps the front speakers from returning from behind. No panel edge lies on a strong reflection point:
+# the gate fails if one does.
+SIDE = ([(3.3, 6.1, .65, 3.22, "QRD")], {"QRD": 11, "thin": 13.484})
 LAYOUT = {
-    "right (x=0)": None,                                   # Both side walls: set by use_room.
-    "left (x=6)": None,
-    "rear (y=0)": ([(0, .95, 0, 3.2, "QRD"), (5.05, 6, 0, 3.2, "QRD"), (1.5, 4.5, .3, 2.95, "QRD")], {"thin": 1}),
-    "front (y=7)": ([(0, 1.25, 0, 3.2, "P200"), (4.75, 6, 0, 3.2, "P200"), (2, 4, .4, 2.4, "P100")], {"thin": 1}),
-    "floor": ([(1.2, 4.8, 1.55, 4.85, "rug")], {"wood": 1}),
-    "ceiling": ([(.75, 5.25, 1.2, 5.2, "G")], {"QRD": 8, "gypsum": 8, "thin": 8}),
+    "right": SIDE,
+    "left": SIDE,
+    "rear": ([(0, .95, 0, 3.6, "P200"), (5.85, 6.8, 0, 3.6, "P200"), (1.4, 5.4, .3, 3.35, "G")], {"thin": 1}),
+    "front": ([(0, 1.25, 0, 3.6, "P200"), (5.55, 6.8, 0, 3.6, "P200"), (2.4, 4.4, 0, 2.4, "P100")], {"thin": 1}),
+    "floor": ([(1.6, 5.2, 2.95, 6.25, "rug")], {"wood": 1}),
+    "ceiling": ([(.7, 6.1, 1.8, 7.4, "G")], {"QRD": 8, "gypsum": 8, "thin": 8}),
 }
 OTHER_AXES = [(1, 2), (0, 2), (0, 1)]
-
-
-def side_wall(y0, y1, z0=.35, z1=2.82):
-    rest = SIZE[1] * SIZE[2] - (y1 - y0) * (z1 - z0)
-    return [(y0, y1, z0, z1, "G")], {"QRD": 4, "gypsum": round(float(rest) - 8, 3), "thin": 4}
 
 
 def patches():
@@ -144,14 +143,12 @@ GROUPS = {"front L R C": [0, 1, 2], "side Ls Rs": [3, 4], "rear Lrs Rrs": [5, 6]
 
 
 def use_room(key):
-    global ROOM, NAME, RADIUS, LISTENER, PATCHES, AREA, ALPHA, SCATTER, PATCH_AT
-    ROOM, room = key, ROOMS[key]
-    LAYOUT["right (x=0)"] = LAYOUT["left (x=6)"] = side_wall(*room["panel"])
-    PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
-    assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
-    NAME, RADIUS = room["name"], room["radius"]
-    LISTENER = np.array([3.0 + room["shift"], 3.2, 1.2])
+    global ROOM, NAME, RADIUS
+    ROOM, NAME, RADIUS = key, ROOMS[key]["name"], ROOMS[key]["radius"]
 
+
+PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
+assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
 
 use_room("standard")
 
@@ -318,21 +315,36 @@ def sphere_rays(n, rng):
     return u @ (q * np.sign(np.diag(r))).T
 
 
+# Bands traced together. A diffuser scatters 5 % at 125 Hz and 95 % at 1 kHz: with one probability for
+# both, rays between facing diffusers gain energy at every bounce in some bands, right on average but
+# with rare, audible outliers in the decay.
+BAND_GROUPS = (slice(0, 3), slice(3, 4), slice(4, 9))
+
+
 def trace(index, directivity, seed, alpha=None, scatter=None, air=AIR_DB_PER_M, rays=RAYS,
           keep_pure_early=False, max_s=TAIL_S):
+    """trace_bands for all bands. Without scattering there is nothing to split."""
+    alpha = ALPHA if alpha is None else alpha
+    scatter = SCATTER if scatter is None else scatter
+    groups = BAND_GROUPS if scatter.any() else (slice(None),)
+    parts = [trace_bands(index, directivity, seed + 10 * i, alpha[:, g], scatter[:, g], air[g],
+                         directivity.octave[..., g], rays, keep_pure_early, max_s)
+             for i, g in enumerate(groups)]
+    return tuple(np.concatenate(x, axis=-1) for x in zip(*parts))
+
+
+def trace_bands(index, directivity, seed, alpha, scatter, air, table, rays, keep_pure_early, max_s):
     """Energy re. the direct sound at the receiver. Returns
     cell  (time bins, cells, bands): what the image sources do not cover,
     total (time bins, bands): every reflected path, for checks,
     pure  (2 windows, bands): specular-only paths 2.5-20 and 20-80 ms (gate)."""
-    alpha = ALPHA if alpha is None else alpha
-    scatter = SCATTER if scatter is None else scatter
     src, axis = source_of(index)
-    nt, nc, nb = len(EDGES) - 1, len(CELLS), len(BANDS)
+    nt, nc, nb = len(EDGES) - 1, len(CELLS), len(air)
     cell = np.zeros((nt * nc, nb))
     total = np.zeros((nt, nb))
     pure = np.zeros((2, nb))
-    # Branch probability per patch, the same for all bands; the band weights keep it unbiased.
-    prob = np.where(scatter.max(1) > 0, np.clip(scatter.mean(1), .15, .6), 0.0)
+    # Branch probability per patch, the same for these bands; the band weights keep it unbiased.
+    prob = np.where(scatter.max(1) > 0, np.clip(scatter.mean(1), .05, .95), 0.0)
     prob = np.where(scatter.min(1) >= 1, 1.0, prob)       # Pure Lambert (checks only).
     with np.errstate(divide="ignore", invalid="ignore"):
         w_scat = np.where(prob[:, None] > 0, (1 - alpha) * scatter / prob[:, None], 0.0)
@@ -346,7 +358,7 @@ def trace(index, directivity, seed, alpha=None, scatter=None, air=AIR_DB_PER_M, 
         rng = np.random.default_rng([seed, index, start])
         d = sphere_rays(n, rng)
         p = np.tile(src, (n, 1))
-        w = directivity.lookup(directivity.octave, axis, d) * norm
+        w = directivity.lookup(table, axis, d) * norm
         length = np.zeros(n)
         scattered = np.zeros(n, bool)
         bounces = 0
@@ -668,7 +680,8 @@ def room_json(p):
         image_materials="averaged over the first Fresnel zone of each bounce, per octave", image_limit_s=EARLY_S, image_counts=p["counts"],
         rays=dict(per_speaker=RAYS, receiver_radius_m=RECEIVER_M, max_s=TAIL_S, seed=RAY_SEED,
                   time_edges_s=EDGES.round(4).tolist(), direction_cells=len(CELLS), noise_seed=NOISE_SEED,
-                  branch_probability="per patch, clip(mean scattering, .15, .6)"),
+                  branch_probability="per patch, clip(mean scattering, .05, .95)",
+                  bands_traced_together=[[63, 125, 250], [500], [1000, 2000, 4000, 8000, 16000]]),
         highpass=dict(hz=HIGHPASS_HZ, order=4, on="specular and diffuse"),
         calibration=dict(full_to_hz=250, zero_from_hz=400, limit_db=6, hold_below_hz=40, zero_at_hz=18,
                          grid_hz=p["grid"].round(2).tolist(), curve_db=p["curve"].round(3).tolist()),
