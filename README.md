@@ -4,13 +4,14 @@ English | [简体中文](README_CN.md) | [Complete User Guide](docs/guides/COMPL
 
 A minimalist native macOS menu bar spatial audio engine, MIMO BRIR room convolver, and Audio Unit host for **all system audio**, **Apple Music**, and **Dolby Atmos 7.1.4** on Apple Silicon.
 
-Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) and zero third-party package dependencies.
+Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) with no third-party packages to install. The stereo upmix is based on the open-source [UpmixRT](https://github.com/sweetspotsoundsystem/upmix-rt), whose code is included.
 
-## Features (`v3.11.1`)
+## Features (`v3.12.0`)
 
 - **Source**: all system audio or selected apps with no virtual driver, or `Atmos 7.1.4` through BlackHole 16ch.
 - **Headphones**: save the plugin, its settings and the room setup as a preset; switch, import and export presets.
-- **Stage**: pick a room (built-in, three virtual rooms, the BRIR room pack or your own), with tail length, layout, `Center Focus` and `Surround 7.1.4` (Focused or Spacious).
+- **Stage**: pick a room (built-in, three virtual rooms, the BRIR room pack or your own), with tail length, layout and `Center Focus`.
+- **Surround 7.1.4 for stereo**: spreads any stereo music over 11 virtual speakers, overhead included, in a `Focused` or a `Spacious` sound.
 - **Plugin**: one Audio Unit slot for headphone EQ or other effects.
 - **Gain**: `Output Gain` with loudness `Match`, a separate `Atmos Gain`, and a peak limiter.
 - **Signal Monitor**: a live view of the sound field, level and load.
@@ -21,12 +22,18 @@ Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`
 
 ```mermaid
 flowchart LR
-    S["Stereo capture or Atmos 7.1.4"] --> R["Stage room"]
-    R --> AU["Audio Unit plugin"]
+    ST["Stereo capture"] -->|"Nearfield"| RM["Room"]
+    ST -->|"Surround 7.1.4"| UP["Upmix to 11 speakers"]
+    UP --> RM
+    ST -->|"Off"| AU["Audio Unit plugin"]
+    AT["Atmos 7.1.4 through BlackHole"] --> RM
+    RM --> AU
     AU --> OG["Output Gain"]
     OG --> LIM["Peak limiter"]
     LIM --> OUT["DAC or headphones"]
 ```
+
+The room creates the space, and the plugin corrects the headphones. `Surround 7.1.4` separates the direct sound from the ambience and places both around you before the room.
 
 ## Requirements
 
@@ -42,7 +49,7 @@ Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_G
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.11.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.12.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Remove the macOS quarantine flag once (ad-hoc signed open-source build):
    ```bash
@@ -50,7 +57,7 @@ Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_G
    ```
 4. Launch **AudioStage** from `/Applications` or Spotlight.
 
-> **Mainland China Mirror (Offline Bundle)**: If GitHub is slow or unreachable, download `AudioStage-v3.11.0-Offline-arm64.zip` (includes `AudioStage.app`, 11 rooms, the `ZL Equalizer 2` AU, offline docs and a one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not in the bundle: for `Atmos 7.1.4`, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
+> **Mainland China Mirror (Offline Bundle)**: If GitHub is slow or unreachable, download the older `AudioStage-v3.11.0-Offline-arm64.zip` (without `Surround 7.1.4`; includes `AudioStage.app`, 11 rooms, the `ZL Equalizer 2` AU, offline docs and a one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not in the bundle: for `Atmos 7.1.4`, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 #### Option B: Build from Source
 ```bash
@@ -73,7 +80,7 @@ Then choose `Source` → `Atmos 7.1.4`. In **Apple Music**, open `Music ▸ Sett
 
 ### 3. Add Rooms (Optional)
 
-Download `AudioStage-BRIR-Presets-v3.11.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases). Open `Settings` → `Open Rooms Folder` and copy the files there, keeping the `Virtual` subfolder as it is. Use `Import Room…` for your own. The [user guide](docs/guides/COMPLETE_USER_GUIDE.md) lists the eleven pack rooms.
+Download `AudioStage-BRIR-Presets-v3.12.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases). Open `Settings` → `Open Rooms Folder` and copy the files there, keeping the `Virtual` subfolder as it is. Use `Import Room…` for your own. The [user guide](docs/guides/COMPLETE_USER_GUIDE.md) lists the twelve pack rooms. If you have the v3.11 pack, replace the `Virtual` rooms: they are new versions.
 
 ### 4. First Run and Everyday Controls
 
@@ -90,4 +97,4 @@ Download `AudioStage-BRIR-Presets-v3.11.0.zip` from [GitHub Releases](https://gi
 
 ## License
 
-The app code is under the [MIT License](LICENSE). Each room file has its own license, listed in `ROOM_LICENSES.txt` in the pack (`Resources/licenses/ROOM_LICENSES.txt` in this repository). Seven of the rooms come from ASH-Listening-Set and are for non-commercial use only.
+The app code is under the [MIT License](LICENSE). It includes code from UpmixRT, also MIT ([license](Resources/licenses/UpmixRT.txt)). Each room file has its own license, listed in `ROOM_LICENSES.txt` in the pack (`Resources/licenses/ROOM_LICENSES.txt` in this repository). Seven of the rooms come from ASH-Listening-Set and are for non-commercial use only.

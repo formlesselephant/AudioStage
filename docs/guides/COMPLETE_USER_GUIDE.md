@@ -2,7 +2,7 @@
 
 English | [简体中文](COMPLETE_USER_GUIDE_CN.md) | [Docs Hub](../README.md)
 
-This guide describes `v3.11.1`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
+This guide describes `v3.12.0`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
 
 ## 1. How It Works
 
@@ -10,8 +10,12 @@ AudioStage captures the Mac's audio, places it in a room, runs one Audio Unit pl
 
 ```mermaid
 flowchart LR
-    S["Source"] --> R["Stage room"]
-    R --> AU["Plugin"]
+    ST["Stereo capture"] -->|"Nearfield"| RM["Room"]
+    ST -->|"Surround 7.1.4"| UP["Upmix to 11 speakers"]
+    UP --> RM
+    ST -->|"Off"| AU["Audio Unit plugin"]
+    AT["Atmos 7.1.4 through BlackHole"] --> RM
+    RM --> AU
     AU --> OG["Output Gain"]
     OG --> LIM["Peak limiter"]
     LIM --> OUT["DAC or headphones"]
@@ -19,18 +23,35 @@ flowchart LR
 
 The room handles space; headphone correction belongs in the plugin. Changing headphones then means changing the EQ, not the room.
 
+### How Surround 7.1.4 Works
+
+Stereo music has only two channels. `Surround 7.1.4` estimates, in eight frequency bands, where each sound sits and how diffuse it is, then spreads it over 11 virtual speakers: three in front, four at the sides and back, four overhead.
+
+```mermaid
+flowchart LR
+    IN["Stereo music"] --> AN["Analysis in 8 bands"]
+    AN --> SF["Sound field with direction and height"]
+    SF --> SP["11 virtual speakers"]
+    SP --> SO["Focused or Spacious sound"]
+    SO --> RM["Room"]
+```
+
+- Vocals and other centered sounds stay mostly in front. The ambience moves around and above you.
+- It runs live on any stereo source, needs no analysis of the song beforehand, and adds about 9 ms of delay.
+- It is an estimate from two channels, not a replacement for a real Atmos mix. Atmos tracks played through the Atmos source keep their own channels.
+
 ## 2. Install
 
 ### Download
 
-1. Download `AudioStage-v3.11.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
+1. Download `AudioStage-v3.12.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
 2. Remove the macOS quarantine flag once (ad-hoc signed, not notarized):
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
    ```
 3. Launch **AudioStage** from `/Applications/` or Spotlight.
 
-> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download `AudioStage-v3.11.0-Offline-arm64.zip` (app, 11 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
+> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download the older `AudioStage-v3.11.0-Offline-arm64.zip` (without `Surround 7.1.4`; app, 11 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 ### Build from Source
 
@@ -74,7 +95,7 @@ Click the menu bar icon. The panel stays open while you make several changes. Th
 
 ### Headphones (presets)
 
-A preset holds the plugin and its settings, and the Stage setup (rooms, tail, layout, checkboxes). Gains stay with the output device.
+A preset holds the plugin and its settings, and the Stage setup (rooms, tail, layout, sound, Center Focus). Gains stay with the output device.
 
 - **Save as New Preset…** creates one. Pick a name from the list to switch.
 - After a change, **Save** appears beside the name. Switching away with unsaved changes asks first.
@@ -93,9 +114,11 @@ Pick a room directly: **Built-in**, **Virtual**, **Rooms**, or **Personal**. The
 
 - **Mode** (Atmos source only): `Stereo` or `Atmos`, to set up the two rooms separately.
 - **Tail**: `Min`, `Short`, `Medium`, `Long`, `Full`.
-- **Layout** (stereo): `Off`, `Nearfield`, `Surround 4.0`, `Surround 6.0`. `Off` disables the room but keeps the plugin; choosing a room turns on `Nearfield`.
-- **Center Focus**: steadier center vocals, for rooms with a center speaker.
-- **Wide Envelopment**: wider sides, shown with a surround layout.
+- **Layout** (stereo): `Off` disables the room but keeps the plugin. `Nearfield` plays through two front speakers. `Surround 7.1.4` spreads the music over all of the room's speakers. Choosing a room while the layout is `Off` turns on `Nearfield`.
+- **Sound** (with `Surround 7.1.4`): `Focused` keeps vocals and the front firm. `Spacious` makes a larger space with a looser front.
+- **Center Focus** (with `Nearfield`): steadier center vocals, for rooms with a center speaker.
+
+`Surround 7.1.4` needs a room with surround speakers, so it is not available with **Built-in**. The choice is kept: until you pick a room that supports it, music plays in `Nearfield`. In a 7.1 room, which has no overhead speakers, the overhead sound is folded into the others.
 
 ### Output Gain and Atmos Gain
 
@@ -160,7 +183,7 @@ Stereo and multichannel tracks switch automatically. AudioStage tries 96, 48, th
 
 ## 9. Rooms
 
-Download `AudioStage-BRIR-Presets-v3.11.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), open `Settings` → `Open Rooms Folder` (`~/Library/Application Support/AudioStage/BRIRs/`) and copy the files in. Keep the `Virtual` subfolder as it is.
+Download `AudioStage-BRIR-Presets-v3.12.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), open `Settings` → `Open Rooms Folder` (`~/Library/Application Support/AudioStage/BRIRs/`) and copy the files in. Keep the `Virtual` subfolder as it is. If you have the v3.11 pack, replace its `Virtual` rooms: `Studio - Ideal` and `Cinema - Ideal` are new versions, and `Reference - Ideal` is new.
 
 | Room | Character |
 | :--- | :--- |
@@ -198,9 +221,13 @@ AudioStage retries once by itself where that is safe. If it still fails, the pan
 
 When the sound is muted because the plugin is missing or stopped, switching to Bypass lets you hear the original.
 
+**Surround 4.0, Surround 6.0 or Wide Envelopment is gone**: `Surround 7.1.4` replaces them since v3.12. Old settings and presets switch to it by themselves, with the `Focused` sound.
+
 **Old settings act up after a major update**: just reset them. Quit AudioStage, run `defaults delete io.github.formlesselephant.AudioStage` in Terminal, and set it up again. Saved presets and room files stay.
 
 **DAC disconnected**: the whole Mac goes silent rather than playing through the speakers. Reconnect the DAC and it resumes, or click **Play on …** to use another output.
+
+**Processing stopped after several tries**: if the audio stream keeps failing on the same output, AudioStage stops retrying instead of switching outputs back and forth. Click **Reconnect**, or choose another output.
 
 **Atmos has no sound or only two channels**: check that BlackHole is installed and you rebooted, set Dolby Atmos to Automatic, and check the audio recording permission.
 

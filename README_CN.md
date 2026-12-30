@@ -4,13 +4,14 @@
 
 面向 Apple Silicon 的极简原生 macOS 菜单栏空间音频引擎、MIMO BRIR 房间卷积器与 Audio Unit 宿主，支持**全系统音频**、**Apple Music** 与**原生 12 声道 Dolby Atmos 7.1.4**。
 
-100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，零第三方依赖。
+100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，不需要安装第三方组件。立体声上混基于开源的 [UpmixRT](https://github.com/sweetspotsoundsystem/upmix-rt)，代码已包含在内。
 
-## 功能（`v3.11.1`）
+## 功能（`v3.12.0`）
 
 - **Source**：捕获全系统或指定应用（无需虚拟驱动），或经 BlackHole 16ch 使用 `Atmos 7.1.4`。
 - **Headphones**：把插件、插件参数和房间设置存成预设，可切换、导入、导出。
-- **Stage**：选房间（内置、三间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`，`Surround 7.1.4` 可选 Focused 或 Spacious。
+- **Stage**：选房间（内置、三间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。
+- **立体声 Surround 7.1.4**：把任何立体声音乐铺到 11 只虚拟音箱，包括头顶，有 `Focused` 和 `Spacious` 两种声音。
 - **Plugin**：一个 Audio Unit 插槽，用于耳机 EQ 或其他效果。
 - **增益**：`Output Gain`（带 `Match` 响度匹配）、独立的 `Atmos Gain`、峰值限制器。
 - **Signal Monitor**：实时查看声场、电平和负载。
@@ -21,12 +22,18 @@
 
 ```mermaid
 flowchart LR
-    S["立体声捕获或 Atmos 7.1.4"] --> R["Stage 房间"]
-    R --> AU["Audio Unit 插件"]
+    ST["立体声捕获"] -->|"Nearfield"| RM["房间"]
+    ST -->|"Surround 7.1.4"| UP["上混到 11 只音箱"]
+    UP --> RM
+    ST -->|"Off"| AU["Audio Unit 插件"]
+    AT["经 BlackHole 的 Atmos 7.1.4"] --> RM
+    RM --> AU
     AU --> OG["Output Gain"]
     OG --> LIM["峰值限制器"]
     LIM --> OUT["DAC 或耳机"]
 ```
+
+房间负责空间，插件负责耳机校准。`Surround 7.1.4` 先把直接声和环境声分开，摆到四周和头顶，再送进房间。
 
 ## 运行环境
 
@@ -42,12 +49,12 @@ flowchart LR
 ### 一、安装 AudioStage
 
 #### 方式 1：国内高速离线完整包（免 GitHub / 零联网一键安装，推荐）
-内含已签名的 `AudioStage.app`、11 个房间、`ZL Equalizer 2` AU 插件、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 `Atmos 7.1.4` 请从[官网](https://existential.audio/blackhole/)下载安装（安装脚本会给出并可打开这个页面）。
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载最新版 `AudioStage-v3.11.0-Offline-arm64.zip`。
+目前网盘上是旧版 v3.11.0，没有 `Surround 7.1.4`。内含已签名的 `AudioStage.app`、11 个房间、`ZL Equalizer 2` AU 插件、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 `Atmos 7.1.4` 请从[官网](https://existential.audio/blackhole/)下载安装（安装脚本会给出并可打开这个页面）。
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.11.0-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后将其拖入回车），按提示 30 秒完成全部安装并自动启动。
 
 #### 方式 2：从 GitHub Releases 下载单应用包
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.11.1-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.12.0-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 首次打开前在终端执行一次解除自签名隔离命令：
    ```bash
@@ -76,7 +83,7 @@ open /Applications/AudioStage.app
 
 ### 三、添加房间（可选）
 
-从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.11.0.zip`。打开 `Settings` → `Open Rooms Folder`，把文件放进去，`Virtual` 子目录原样保留。自己的文件用 `Import Room…` 导入。房间包里的 11 个房间见[使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)。
+从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.12.0.zip`。打开 `Settings` → `Open Rooms Folder`，把文件放进去，`Virtual` 子目录原样保留。自己的文件用 `Import Room…` 导入。房间包里的 12 个房间见[使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)。用过 v3.11 房间包的，请替换 `Virtual` 里的房间，它们是新版。
 
 ### 四、首次使用与日常操作
 
@@ -93,4 +100,4 @@ open /Applications/AudioStage.app
 
 ## 开源协议
 
-应用代码基于 [MIT License](LICENSE) 开源。房间文件各有自己的许可，见房间包内的 `ROOM_LICENSES.txt`（仓库 `Resources/licenses/ROOM_LICENSES.txt`）。其中七间源自 ASH-Listening-Set，仅限非商用。
+应用代码基于 [MIT License](LICENSE) 开源，其中包含同为 MIT 的 UpmixRT 代码（[许可](Resources/licenses/UpmixRT.txt)）。房间文件各有自己的许可，见房间包内的 `ROOM_LICENSES.txt`（仓库 `Resources/licenses/ROOM_LICENSES.txt`）。其中七间源自 ASH-Listening-Set，仅限非商用。

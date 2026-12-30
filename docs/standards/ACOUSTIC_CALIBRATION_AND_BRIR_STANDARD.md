@@ -95,6 +95,25 @@ flowchart LR
 3. 苹果解码器不加这 10 dB，由 AudioStage 补，不得重复。房间文件不含 LFE，也不为它预留低频。
 4. Bypass 不含 LFE，避免过载；Match Dry Level 测量时给干声计入同比例的 LFE。
 
+### 3.2 立体声上混 Surround 7.1.4（v3.12.0）
+
+```mermaid
+flowchart LR
+    IN["立体声"] --> AN["8 频段分析 · 方向与扩散度"]
+    AN --> EN["一阶 Ambisonics 编码"]
+    EN --> DE["解码到 11 只音箱"]
+    DE --> EQ["Focused 或 Spacious 固定滤波与增益"]
+    EQ --> RM["房间卷积"]
+```
+
+- 分析与编码来自 UpmixRT（MIT，提交 `ca5d08d`），解码系数沿用其 7.1.4 布局；固定滤波与各路比例是本项目调定的。为避免低采样率无声，`FilterBank.cpp` 的分频点限制在采样率的 0.45 倍以内，44.1 kHz 以上不变。
+- 两种声音共用同一套引擎，只差固定参数：`Focused` 为调音版 D，默认；`Spacious` 为 C。声音已由用户听定，**不得单项微调**，改动须重新试听整体协调感。
+- 固定输出增益使两种声音与 Nearfield 等响：`Focused` 约 +2.3 dB，`Spacious` 约 +2.7 dB。不做动态响度调整。
+- **不产生 LFE**，低频留在 11 只主音箱里，§3.1 的 LFE 校准与它无关。双耳低频相对 Nearfield：20–120 Hz 相差不超过 0.8 dB；120–250 Hz 在 Reference、Studio 低 0–0.7 dB，在 `Cinema - Ideal` 低 1.1–1.4 dB，原因未查。
+- 按输出采样率运行，不降采样；48 kHz 下新增延迟 448 帧，约 9.3 ms。
+- 22 声道房间使用全部 11 只音箱；7 与 14 声道房间把天空声折叠进其他音箱。房间须有完整的环绕响应，否则按 Nearfield 播放，不改写用户的选择。
+- 调音与测量依据见[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 18–29 节。
+
 ## 4. Step 2 跨耳机单盲听测结论（2026-12-17）
 
 实验采用单盲对照设计（[盲测方案](../reports/STEP2_BRIR_BLIND_TEST_GUIDE.md) / [盲测报告](../reports/STEP2_BRIR_BLIND_TEST_REPORT.md)），覆盖 **`APM2 ANC`** 与 **`TMA-2 S05+E08`** 两副已校准耳机、**Apple Music 无损立体声 + 杜比全景声 7.1.4** 双曲库，共 4 组独立盲听矩阵，**3 组实验均取得 4/4（100%）跨耳机、跨制式完全一致结论**：
@@ -140,7 +159,7 @@ flowchart LR
    - 当系统首次检测到从未接管过的新物理输出设备（含新耳机、新外置声卡或首次切入 `7.1.4` 虚拟接收器）时，自动将物理输出与 BlackHole 虚拟接收器音量安全初始化为 **`42%` (`0.42`)**，彻底杜绝默认 `100%` 满音压轰耳；已记录的常用设备保留用户原有音量，不做干预。
 2. **BRIR Auto Level `-3.5 dB` 瞬态防削波余量**：
    - 在 `BRIRLibrary.computeFrontBroadbandAutoLevelGain` 中内置全局 `-3.5 dB`（`0.668344`）安全余量，解决高动态曲目（如 *Hotel California*、*Time*）在多声道卷积叠加时偶发少量瞬态削波的问题。
-3. **Signal Monitor Stereo 真实虚拟扬声器视图与窗口尺寸范围扩展**：
+3. **Signal Monitor Stereo 真实虚拟扬声器视图与窗口尺寸范围扩展**（v3.6.1 当时的实现。`SurroundHRTFEngine` 与 Surround 4.0 / 6.0 已在 v3.12.0 移除，由 §3.2 取代；窗口现为 3D 声场视图）：
    - 在 `MIMOConvolverEngine`、`SurroundHRTFEngine` 与 `RealtimeRenderEngine` 中新增零空载开销（仅在 Signal Monitor 打开时激活）、RT-safe 的立体声虚拟扬声器按声道 RMS 与位掩码遥测（兼容 BRIR 与 Built-in 双引擎，以及 Atmos 7.1.4 模式下播放 Stereo 曲目）。
    - `SignalMonitorWindowController` 采用动态显隐方案：`Off/Bypass` 显示直通 `L/R`；`Nearfield` 显示前弧 `L/R` 或 `L/C/R`（随 `Center Focus`）；`Surround 4.0 / 6.0` 显示实际激活的 4–7 只环绕虚拟扬声器极坐标环。窗口尺寸限制同步调整为默认 `420×244`、最小 `348×216`、最大 `820×460`，支持等比缩放。
 
@@ -151,5 +170,6 @@ flowchart LR
 - **`v1.0.5-step1` (2026-12-16)**：完成首批 B&K 5128 原生 ZL Equalizer 2 JSON 预设与 `2.0 dB` ISP 防削波余量升级；完成 `APM2 ANC` 与 `APP2 ANC` 实耳对齐验收；新增 `HEADPHONE_EQ_AI_PROMPT_GUIDE.md`。
 - **`v1.1-final` (2026-12-17)**：完成 TMA-2 (`E08`/`E04`) 预设定版、Step 2 跨耳机单盲听测（4/4 全票一致结论）、Step 3 正式 6 套生产 BRIR 全量重构与 8 项客观校验通过（含 ASH 拆分双预设），以及 `AudioStage v3.6.1` 安全初始音量与 `-3.5 dB` AutoLevel 余量上线。
 - **`v1.2-final` (2026-12-17)**：扩充至 9 套正式 BRIR（新增 `Studio - Salford`、`Cinema - ASH Wide`、`Hall - WDR` 800 ms，按空间开阔度递增排序）；`Room Tail` 升级至 `1.0 s` 档位；Engine 菜单升级为 `Built-in` / `BRIR Presets` / `BRIR Personal` 三分区；Signal Monitor 升级为 Stereo 真实虚拟扬声器动态视图并扩展窗口尺寸限制（`348×216` 至 `820×460`）。
+- **2026-12-31**：新增 §3.2，记录立体声上混 Surround 7.1.4，标明 Surround 4.0 / 6.0 与 `SurroundHRTFEngine` 已移除。
 - **2026-12-30**：新增 §3.1；三间 Ideal 改为同一间大房间，LFE 按房间校准，Built-in 与房间同响度。
 - **2026-12-29**：`Hall - WDR` 的源由 ASH `R11 C2` 换为混响更短的 `R11 C1`，用户同响度试听后决定。制作流程和文件名不变。

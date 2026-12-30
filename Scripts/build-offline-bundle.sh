@@ -126,6 +126,12 @@ AudioStage Offline Bundle — Licenses & Third-Party Attributions
 3. Rooms (BRIRs/)
    - See Docs/ROOM_LICENSES.txt. Seven rooms are for non-commercial use only.
 
+4. UpmixRT, commit ca5d08d (compiled into AudioStage.app)
+   - Author: Axel Delafosse
+   - License: MIT License (see Docs/UpmixRT.txt)
+   - Source: https://github.com/sweetspotsoundsystem/upmix-rt
+   - Modified: crossovers limited at low sample rates.
+
 BlackHole 16ch is not included. Download it from https://existential.audio/blackhole/
 EOF
 

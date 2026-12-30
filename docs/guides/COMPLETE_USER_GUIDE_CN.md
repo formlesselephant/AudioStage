@@ -2,7 +2,7 @@
 
 [English](COMPLETE_USER_GUIDE.md) | 简体中文 | [文档总导航](../README.md)
 
-本文描述 `v3.11.1`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
+本文描述 `v3.12.0`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
 
 ## 1. 工作方式
 
@@ -10,8 +10,12 @@ AudioStage 捕获 Mac 的声音，放进一个房间，经过一个 Audio Unit �
 
 ```mermaid
 flowchart LR
-    S["Source"] --> R["Stage 房间"]
-    R --> AU["Plugin"]
+    ST["立体声捕获"] -->|"Nearfield"| RM["房间"]
+    ST -->|"Surround 7.1.4"| UP["上混到 11 只音箱"]
+    UP --> RM
+    ST -->|"Off"| AU["Audio Unit 插件"]
+    AT["经 BlackHole 的 Atmos 7.1.4"] --> RM
+    RM --> AU
     AU --> OG["Output Gain"]
     OG --> LIM["峰值限制器"]
     LIM --> OUT["DAC 或耳机"]
@@ -19,16 +23,33 @@ flowchart LR
 
 房间负责空间感，耳机校准交给插件。换耳机只需换 EQ，房间不用动。
 
+### Surround 7.1.4 怎么工作
+
+立体声音乐只有两个声道。`Surround 7.1.4` 把声音分成八个频段，估计每个声音的位置和扩散程度，再铺到 11 只虚拟音箱：前方三只、侧后四只、头顶四只。
+
+```mermaid
+flowchart LR
+    IN["立体声音乐"] --> AN["分 8 个频段分析"]
+    AN --> SF["带方向和高度的声场"]
+    SF --> SP["11 只虚拟音箱"]
+    SP --> SO["Focused 或 Spacious 声音"]
+    SO --> RM["房间"]
+```
+
+- 人声等居中的声音主要留在前方，环境声移到四周和头顶。
+- 任何立体声来源都能实时处理，不用预先分析整首歌，增加约 9 毫秒延迟。
+- 它是从两个声道推算出来的，不能代替真正的 Atmos 混音。用 Atmos 来源播放的 Atmos 曲目仍走自己的声道。
+
 ## 2. 安装
 
 ### 下载
 
-**国内离线完整包**（含应用、11 个房间、`ZL Equalizer 2` AU、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 Atmos 7.1.4 请从[官网](https://existential.audio/blackhole/)下载安装，安装脚本会给出并可打开这个页面）：
+**国内离线完整包**（目前是旧版 v3.11.0，没有 `Surround 7.1.4`；含应用、11 个房间、`ZL Equalizer 2` AU、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 Atmos 7.1.4 请从[官网](https://existential.audio/blackhole/)下载安装，安装脚本会给出并可打开这个页面）：
 1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.11.0-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后拖入回车），按提示完成安装。
 
 **GitHub**：
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.11.1-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.12.0-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
 2. 首次打开前在终端执行一次解除隔离命令（ad-hoc 签名，未公证）：
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
@@ -77,7 +98,7 @@ open /Applications/AudioStage.app
 
 ### Headphones（预设）
 
-预设保存插件及其参数，以及 Stage 设置（房间、尾长、布局、勾选项）。增益跟着输出设备走，不进预设。
+预设保存插件及其参数，以及 Stage 设置（房间、尾长、布局、声音、Center Focus）。增益跟着输出设备走，不进预设。
 
 - **Save as New Preset…** 新建；点列表里的名字切换。
 - 有改动时，名字旁出现 **Save**。带着未保存的改动切换会先询问。
@@ -96,9 +117,11 @@ open /Applications/AudioStage.app
 
 - **Mode**（仅 Atmos 来源）：`Stereo` 或 `Atmos`，两套房间分别设置。
 - **Tail**：`Min`、`Short`、`Medium`、`Long`、`Full`。
-- **Layout**（立体声）：`Off`、`Nearfield`、`Surround 4.0`、`Surround 6.0`。`Off` 关掉房间但保留插件；手动选房间会打开 `Nearfield`。
-- **Center Focus**：让人声更稳地居中，需要房间带中置声道。
-- **Wide Envelopment**：两侧更宽，选了 Surround 布局才出现。
+- **Layout**（立体声）：`Off` 关掉房间但保留插件；`Nearfield` 用前方两只音箱播放；`Surround 7.1.4` 把音乐铺到房间的所有音箱。布局为 `Off` 时选房间，会打开 `Nearfield`。
+- **Sound**（选了 `Surround 7.1.4` 才出现）：`Focused` 人声和前方更实；`Spacious` 声场更大，前方较松。
+- **Center Focus**（用于 `Nearfield`）：让人声更稳地居中，需要房间带中置声道。
+
+`Surround 7.1.4` 需要有环绕音箱的房间，所以 **Built-in** 不能用。你的选择会保留：换到支持的房间之前，先按 `Nearfield` 播放。7.1 房间没有头顶音箱，头顶的声音会并入其他音箱。
 
 ### Output Gain 与 Atmos Gain
 
@@ -163,7 +186,7 @@ AirPlay 只能用于立体声来源，Atmos 7.1.4 不行。
 
 ## 9. 房间
 
-从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.11.0.zip`，打开 `Settings` → `Open Rooms Folder`（`~/Library/Application Support/AudioStage/BRIRs/`），把文件拷进去，`Virtual` 子目录原样保留。
+从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.12.0.zip`，打开 `Settings` → `Open Rooms Folder`（`~/Library/Application Support/AudioStage/BRIRs/`），把文件拷进去，`Virtual` 子目录原样保留。用过 v3.11 房间包的，请替换 `Virtual` 里的房间：`Studio - Ideal` 和 `Cinema - Ideal` 是新版，`Reference - Ideal` 是新增的。
 
 | 房间 | 特点 |
 | :--- | :--- |
@@ -201,9 +224,13 @@ AirPlay 只能用于立体声来源，Atmos 7.1.4 不行。
 
 插件缺失或停止导致静音时，切到 Bypass 可以听原声。
 
+**找不到 Surround 4.0、Surround 6.0 或 Wide Envelopment**：v3.12 起由 `Surround 7.1.4` 取代。旧设置和旧预设会自动换过去，声音为 `Focused`。
+
 **大版本更新后旧设置不对劲**：直接重置。退出 AudioStage，在终端运行 `defaults delete io.github.formlesselephant.AudioStage`，再重新设置。已存的预设和房间文件会保留。
 
 **DAC 断开**：整机静音，不会改从扬声器播放。接回 DAC 自动恢复，或点 **Play on …** 改用别的输出。
+
+**试了几次后停止处理**：同一输出设备的音频流反复出错时，AudioStage 会停止重试，不再来回切换设备。点 **Reconnect**，或换一个输出设备。
 
 **Atmos 没声音或只有两个声道**：确认已装 BlackHole 并重启过，杜比全景声设为“自动”，并检查录音权限。
 

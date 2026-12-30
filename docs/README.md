@@ -2,11 +2,11 @@
 
 English | [简体中文](#文档总导航)
 
-The guides describe the `v3.11.1` release. Development plans, candidate observations and engineering decisions below are not release announcements. Contributors: start with the [role-specific entry point](../AGENTS.md).
+The guides describe the `v3.12.0` release. Development plans, candidate observations and engineering decisions below are not release announcements. Contributors: start with the [role-specific entry point](../AGENTS.md).
 
 | Reader | Start here |
 |---|---|
-| Listener | [English guide](guides/COMPLETE_USER_GUIDE.md) · [中文指南](guides/COMPLETE_USER_GUIDE_CN.md) — v3.11.1 |
+| Listener | [English guide](guides/COMPLETE_USER_GUIDE.md) · [中文指南](guides/COMPLETE_USER_GUIDE_CN.md) — v3.12.0 |
 | Maintainer | [Design and evidence index](plans/README.md) · [Product decisions](plans/post-v3.8.0/decisions.md) · [Evidence gaps](plans/post-v3.8.0/risks.md) |
 | Project lead | [Control desk](management/CONTROL.md) for dispatch, recovery and holds |
 | Assigned worker | [Role-specific instructions](../AGENTS.md) first. Independent reviewers should not follow the history links below. |
@@ -16,15 +16,15 @@ The guides describe the `v3.11.1` release. Development plans, candidate observat
 ### User Guides (`guides/`)
 | Document | Description |
 | :--- | :--- |
-| [Complete User Guide (EN)](guides/COMPLETE_USER_GUIDE.md) | 3-layer guide: Layer 1 Rendering Architecture & Principles, Layer 2 Basic Setup, Layer 3 Advanced Operations & Complete Options Reference |
-| [全流程使用与进阶教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md) | 三层递进教程：第一层渲染架构与原理、第二层基础配置与日常操作、第三层进阶操作与全选项详解 |
+| [Complete User Guide (EN)](guides/COMPLETE_USER_GUIDE.md) | How it works, including `Surround 7.1.4` for stereo, installation, every panel option, Atmos, rooms and troubleshooting |
+| [全流程使用与进阶教程 (中文)](guides/COMPLETE_USER_GUIDE_CN.md) | 工作方式（含立体声 `Surround 7.1.4`）、安装、面板全部选项、Atmos、房间与排错 |
 | [Headphone EQ AI Prompt Guide](guides/HEADPHONE_EQ_AI_PROMPT_GUIDE.md) | Prompts & engineering guardrails for fitting minimum-phase B&K 5128 `ZL Equalizer 2` presets with AI |
 | [Headphone A/B Matcher Guide](guides/HEADPHONE_AB_MATCHER_GUIDE.md) | Real-time phase-coherent dual-headphone A/B tuning SOP, 15-band Delta EQ, shortcuts, and refit workflow |
 
 ### Acoustic Standards & Engineering (`standards/`)
 | Document | Description |
 | :--- | :--- |
-| [Acoustic Calibration & BRIR Standard (v1.2-final)](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) | Two-layer Route B architecture, B&K 5128 target curve, 8 objective BRIR acceptance checks, and 9 production presets |
+| [Acoustic Calibration & BRIR Standard (v1.2-final)](standards/ACOUSTIC_CALIBRATION_AND_BRIR_STANDARD.md) | Two-layer Route B architecture, B&K 5128 target curve, objective BRIR acceptance checks, the virtual rooms, LFE calibration and the stereo upmix |
 | [BRIR Production Spec (v3.3.3 Archive + v3.7.0 Notes)](standards/BRIR_PRODUCTION_SPEC.md) | Deterministic MIMO BRIR DSP pipeline, HeSuVi 14ch / Atmos 22ch channel maps, and acoustic measurement archive |
 | [Project Playbook](standards/PROJECT_PLAYBOOK.md) | Architecture, safety boundaries and handoff rules |
 | [Portable collaboration SOP](standards/ai-sop/README.md) | Roles, evidence, resource coordination and reusable handoff templates |
@@ -49,7 +49,7 @@ The guides describe the `v3.11.1` release. Development plans, candidate observat
 
 ## 文档总导航
 
-使用指南描述正式版 v3.11.1；开发计划和候选观察不代表已发布功能。新会话先按 [AGENTS](../AGENTS.md) 选择阅读范围。
+使用指南描述正式版 v3.12.0；开发计划和候选观察不代表已发布功能。新会话先按 [AGENTS](../AGENTS.md) 选择阅读范围。
 
 - **主会话接手**：[控制台与任务索引](management/CONTROL.md) → [路线图最后一条](plans/post-v3.8.0/README.md)核对阶段许可 → [汇合与验收](plans/post-v3.8.0/review.md)。[文档适配与演练](management/DOCUMENTATION_PLAN.md)记录本次改造。
 - **受托执行者**：只按 [AGENTS](../AGENTS.md) 进入本人任务，按需选用[本项目的协作模板](standards/ai-sop/README.md)。独立审查者不从本页继续读历史结论。
