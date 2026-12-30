@@ -1,11 +1,12 @@
 # AudioStage · 主会话控制台
 
-**当前 · 2026-12-30 · 立体声上混提供 Focused（D）与 Spacious（C）两种声音，F 退出，实时版 AS-312-DEV-001 审核通过，3.12.0 / 3120.0.3 已安装，待用户真机试听**：用户已任命新的 AS-LEAD-01（Claude Code 会话），[交接单](leader-handover-v312.md)已接收。分工为 GPT 实施、主会话审核。
+**当前 · 2026-12-30 · 立体声上混提供 Focused（D）与 Spacious（C）两种声音，F 退出，已安装的 3120.0.3 在 Atmos 来源下不可用，修复版 3120.0.4 已备好，待用户同意安装**：用户已任命新的 AS-LEAD-01（Claude Code 会话），[交接单](leader-handover-v312.md)已接收。分工为 GPT 实施、主会话审核。
 
-- **已确认方案**：[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 15 节，以 UpmixRT 作底，借用自写版的做法，Spatial 03 作对照。试听包为 `~/Music/test/upmixtest-r6/`，用户选 03 为最优；调优版 R7 在 `~/Music/test/upmixtest-r7/`，审核见第 18 节，试听结果与验证见第 19 节，整曲审核见第 20 节，人声优化要求与 R9 审核见第 21、22 节，合并要求与 R10 审核见第 23、24 节，包在 `~/Music/test/upmixtest-r8/`；用户已批准实时版并改为提供 C、D 两种声音，见第 25、26 节，实时版审核见第 27 节，另见[任务书](../tasks/AS-312-DEV-001/BRIEF.md)；第 14 节的 Spatial 主线已作废。
-- **现状**：已安装 3.12.0 / 3120.0.3，代码在分支 `development/v3.12.0`，未推送、未发布。
+- **已确认方案**：[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 15 节，以 UpmixRT 作底，借用自写版的做法，Spatial 03 作对照。试听包为 `~/Music/test/upmixtest-r6/`，用户选 03 为最优；调优版 R7 在 `~/Music/test/upmixtest-r7/`，审核见第 18 节，试听结果与验证见第 19 节，整曲审核见第 20 节，人声优化要求与 R9 审核见第 21、22 节，合并要求与 R10 审核见第 23、24 节，包在 `~/Music/test/upmixtest-r8/`；用户已批准实时版并改为提供 C、D 两种声音，见第 25、26 节，实时版审核见第 27 节，更正与修复见第 28 节，另见[任务书](../tasks/AS-312-DEV-001/BRIEF.md)；第 14 节的 Spatial 主线已作废。
+- **现状**：已安装的 3120.0.3 一播放就来回切换设备并卡死，原因与修复见第 28 节。候选 3120.0.4 在 `build/candidates/3120-04/`，323 项隔离测试通过，未安装。代码在分支 `development/v3.12.0`，未推送、未发布。
 - **3120.0.3 安装记录**：用户答「备份并安装」。ad-hoc，源码 `6c08219`；`d488c2f` 上 318 项隔离测试通过，之后只改版本号。旧版 SIGTERM 正常退出，默认输出为内置扬声器；22:23 +08:00 启动 PID 38591，偏好、房间、预设和插件状态未变，未见崩溃，未代放音。备份在 `build/backups/pre-3120-03/`，候选与摘要在 `build/candidates/3120-03/`。
-- **待试听**：Focused、Spacious（含 `Studio - Ideal`、`Cinema - Ideal`），切换时的爆音，CPU，看视频的口型同步。
+- **回退注意**：3120.0.2 读不出新版保存的 `surround714` 与缺少旧字段的设备配置档、预设，回退须同时恢复 `build/backups/pre-3120-03/` 的设置。
+- **待试听**：先确认播放立体声与 Atmos 时设备不再来回切换；再听 Focused、Spacious（含 `Studio - Ideal`、`Cinema - Ideal`），切换时的爆音，CPU，看视频的口型同步。
 
 **当前批 · 2026-12-30 · 3.12.0 / 3120.0.2 已安装，设置已重置，待日常试用**：影院版虚拟房间与 LFE 校准，见[总规划](../plans/post-v3.8.0/v312-rooms-plan.md)。用户答「行，开始吧」，并已回家可以试听。`Studio - Ideal` 与 `Reference - Ideal` 已在本机转正，未推送、未发布。
 
