@@ -49,8 +49,8 @@ flowchart LR
 ### 一、安装 AudioStage
 
 #### 方式 1：国内高速离线完整包（免 GitHub / 零联网一键安装，推荐）
-目前网盘上是旧版 v3.11.0，没有 `Surround 7.1.4`。内含已签名的 `AudioStage.app`、11 个房间、`ZL Equalizer 2` AU 插件、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 `Atmos 7.1.4` 请从[官网](https://existential.audio/blackhole/)下载安装（安装脚本会给出并可打开这个页面）。
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.11.0-Offline-arm64.zip`。
+内含已签名的 `AudioStage.app`、12 个房间、`ZL Equalizer 2` AU 插件、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 `Atmos 7.1.4` 请从[官网](https://existential.audio/blackhole/)下载安装（安装脚本会给出并可打开这个页面）。
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.12.0-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后将其拖入回车），按提示 30 秒完成全部安装并自动启动。
 
 #### 方式 2：从 GitHub Releases 下载单应用包

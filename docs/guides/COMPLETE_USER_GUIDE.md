@@ -51,7 +51,7 @@ flowchart LR
    ```
 3. Launch **AudioStage** from `/Applications/` or Spotlight.
 
-> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download the older `AudioStage-v3.11.0-Offline-arm64.zip` (without `Surround 7.1.4`; app, 11 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
+> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download `AudioStage-v3.12.0-Offline-arm64.zip` (app, 12 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 ### Build from Source
 

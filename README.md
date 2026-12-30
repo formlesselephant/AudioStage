@@ -57,7 +57,7 @@ Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_G
    ```
 4. Launch **AudioStage** from `/Applications` or Spotlight.
 
-> **Mainland China Mirror (Offline Bundle)**: If GitHub is slow or unreachable, download the older `AudioStage-v3.11.0-Offline-arm64.zip` (without `Surround 7.1.4`; includes `AudioStage.app`, 11 rooms, the `ZL Equalizer 2` AU, offline docs and a one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not in the bundle: for `Atmos 7.1.4`, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
+> **Mainland China Mirror (Offline Bundle)**: If GitHub is slow or unreachable, download `AudioStage-v3.12.0-Offline-arm64.zip` (includes `AudioStage.app`, 12 rooms, the `ZL Equalizer 2` AU, offline docs and a one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not in the bundle: for `Atmos 7.1.4`, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 #### Option B: Build from Source
 ```bash

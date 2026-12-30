@@ -44,8 +44,8 @@ flowchart LR
 
 ### 下载
 
-**国内离线完整包**（目前是旧版 v3.11.0，没有 `Surround 7.1.4`；含应用、11 个房间、`ZL Equalizer 2` AU、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 Atmos 7.1.4 请从[官网](https://existential.audio/blackhole/)下载安装，安装脚本会给出并可打开这个页面）：
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.11.0-Offline-arm64.zip`。
+**国内离线完整包**（含应用、12 个房间、`ZL Equalizer 2` AU、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 Atmos 7.1.4 请从[官网](https://existential.audio/blackhole/)下载安装，安装脚本会给出并可打开这个页面）：
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.12.0-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后拖入回车），按提示完成安装。
 
 **GitHub**：
