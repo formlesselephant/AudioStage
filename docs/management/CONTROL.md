@@ -1,8 +1,8 @@
 # AudioStage · 主会话控制台
 
-**当前 · 2026-12-30 · 立体声上混，r1 已退回，等 GPT 交 r2**：用户已任命新的 AS-LEAD-01（Claude Code 会话），[交接单](leader-handover-v312.md)已接收。分工为 GPT 实施、主会话审核。
+**当前 · 2026-12-30 · 立体声上混，r2 已通过技术审核，等用户试听**：用户已任命新的 AS-LEAD-01（Claude Code 会话），[交接单](leader-handover-v312.md)已接收。分工为 GPT 实施、主会话审核。
 
-- **收到 r2 后**：按[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 11 节核对双耳变化量、音色和代码，然后交用户试听。r1 实现正确但搬移太少，未试听。
+- **试听包**：`build/candidates/upmix-r2-listen/`，未启动。结论见[审阅回执](../plans/post-v3.8.0/research/upmix-research-review.md)第 12 节。没有明显优势就停止上混；明显更好再安排 GPT 写实时版。
 - **现状**：应用仍为 3.12.0 / 3120.0.2，代码未改。分支 `development/v3.12.0`，未推送。
 
 **当前批 · 2026-12-30 · 3.12.0 / 3120.0.2 已安装，设置已重置，待日常试用**：影院版虚拟房间与 LFE 校准，见[总规划](../plans/post-v3.8.0/v312-rooms-plan.md)。用户答「行，开始吧」，并已回家可以试听。`Studio - Ideal` 与 `Reference - Ideal` 已在本机转正，未推送、未发布。

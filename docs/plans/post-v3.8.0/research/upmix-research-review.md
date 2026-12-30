@@ -236,3 +236,21 @@ flowchart LR
 **房间数据**（只读）：`/Users/elephant/Developer/experiments/.worktrees/AudioStage/development/v3.10-dev/build/candidates/ideal-3.12/reference/Reference - Ideal.wav`，22 声道，按音箱 L R C Ls Rs Lrs Rrs Tfl Tfr Trl Trr 排列，每只音箱先左耳后右耳。WAV 槽 5/6 对应 Ls Rs，7/8 对应 Lrs Rrs。
 
 **交付**：原三首歌、相同片段，每首只要两版：Nearfield 与 r2。交付后停下。**这是试听前的最后一次修改**：主会话复核后直接交用户试听，没有明显优势就停止上混。
+
+## 12. BandMove r2 审核 · 2026-12-30
+
+**结论：通过技术审核，交用户试听。不再退回修改。** 独立重写算法后与交付文件相差约 −147 dB，三处修改都按第 11 节完成，没有越界。
+
+| 相对 Nearfield | Eagles | Billie | Adele | 目标 |
+|---|---:|---:|---:|---|
+| 双耳变化量，1–4 kHz，dB | −7.1 | −6.4 | −10.6 | −12 至 −8 |
+| 双耳电平，4–8 kHz，dB | −1.8 | −0.9 | −1.7 | ±1 |
+| 双耳电平，8–14 kHz，dB | +0.8 | +0.8 | −0.1 | ±1 |
+
+- 效果由 r1 的偏弱变为明显，前两首略超目标。短时响度稳定，与 Nearfield 相差多在 0.8 dB 以内。
+- 主会话的合成混音中，混响搬走 23%，直达声也搬走 17%。它是“部分乐器和混响一起移向侧后”，不是干净的环境声分离。
+- 侧后在 4.8 kHz 以上补偿 +9 dB，用来抵消双耳高频损失。它只对 `Reference - Ideal` 核过，换房间不保证。
+- **试听重点**：主唱变虚、齿音、鼓点前响。鼓点前的泄漏约比鼓点低 18 dB。
+- 试听包在 `build/candidates/upmix-r2-listen/`，由现有播放器改曲目数和文字而成，静默自测通过，未启动、未放音。
+
+用户判断没有明显优势就停止上混。若明显更好，再决定是否做实时版。
