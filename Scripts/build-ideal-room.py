@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds "Trial - Ideal v2", a 7.1.4 virtual listening room for headphones (22ch BRIR).
+"""Builds the 7.1.4 virtual listening rooms for headphones (22ch BRIR), see ROOMS.
 
 Reflections and decay both follow from one set of surfaces: image sources give the specular part up
 to 80 ms after the direct sound, ray tracing with the same surfaces gives everything scattered and
@@ -42,15 +42,18 @@ vr = load_rooms()
 np = vr.np
 SR, C, FRAMES, DIRECT, N_FFT = vr.SR, vr.C, vr.FRAMES, vr.DIRECT, vr.N_FFT
 
-NAME = "Trial - Ideal v2"
+# Same room and surfaces; only the array changes. shift: listener and speakers to the left of the
+# centre line, chosen per radius for the smallest left/right difference of C and L+R.
+ROOMS = {
+    "standard": dict(name="Trial - Ideal v2", radius=2.0, shift=.16, out="ideal-v2"),
+    "music": dict(name="Trial - Ideal Music", radius=1.5, shift=.06, out="ideal-music"),
+}
 VERSION = "1.0"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"
 
 # --- Room --------------------------------------------------------------------------------------
 
 SIZE = np.array([6.0, 7.0, 3.2])
-LISTENER = np.array([3.0 + .16, 3.2, 1.2])
-RADIUS = 2.0
 TOP = 35.3
 SPEAKERS = [(n, az, TOP if el else 0) for n, az, el, _ in vr.SPEAKERS]
 
@@ -97,6 +100,16 @@ FRAC_HALF = 32
 OCT = slice(1, 8)                                        # 125 Hz to 8 kHz
 GATE_SPEAKERS = ["C", "L", "Lrs", "Ltr"]
 GROUPS = {"front L R C": [0, 1, 2], "side Ls Rs": [3, 4], "rear Lrs Rrs": [5, 6], "top x4": [7, 8, 9, 10]}
+
+
+def use_room(key):
+    global NAME, RADIUS, LISTENER
+    room = ROOMS[key]
+    NAME, RADIUS = room["name"], room["radius"]
+    LISTENER = np.array([3.0 + room["shift"], 3.2, 1.2])
+
+
+use_room("standard")
 
 
 def db(p):
@@ -562,7 +575,7 @@ def room_json(p):
         surfaces_m2=SURFACES, scattering_qrd=SCATTER_QRD.tolist(), scattering_other=SCATTER_FLAT.tolist(),
         surface_absorption=dict(zip(SURFACES, ALPHA.round(5).tolist())),
         surface_scattering=dict(zip(SURFACES, SCATTER.round(5).tolist())),
-        air_db_per_m=AIR_DB_PER_M.tolist(), air_applied_over="path length minus the 2 m of the direct sound",
+        air_db_per_m=AIR_DB_PER_M.tolist(), air_applied_over=f"path length minus the {RADIUS:g} m of the direct sound",
         image_limit_s=EARLY_S, image_counts=p["counts"],
         rays=dict(per_speaker=RAYS, receiver_radius_m=RECEIVER_M, max_s=TAIL_S, seed=RAY_SEED,
                   time_edges_s=EDGES.round(4).tolist(), direction_cells=len(CELLS), noise_seed=NOISE_SEED,
@@ -674,12 +687,14 @@ def outputs(out):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build or verify the Ideal v2 virtual room.")
-    parser.add_argument("--out", type=Path, default=ROOT / "build/candidates/ideal-v2")
+    parser = argparse.ArgumentParser(description="Build or verify an Ideal virtual room.")
+    parser.add_argument("--room", choices=ROOMS, default="standard")
+    parser.add_argument("--out", type=Path, help="default: build/candidates/<room folder>")
     parser.add_argument("--overwrite", action="store_true", help="replace existing outputs")
     parser.add_argument("--verify", action="store_true", help="rebuild in memory and check; writes nothing")
     args = parser.parse_args()
-    out = args.out.resolve()
+    use_room(args.room)
+    out = (args.out or ROOT / "build/candidates" / ROOMS[args.room]["out"]).resolve()
     live = vr.SUPPORT.resolve()
     if str(out).lower() == str(live).lower() or str(out).lower().startswith(str(live).lower() + os.sep):
         raise SystemExit("Refusing to write into the live AudioStage data directory.")
