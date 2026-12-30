@@ -23,6 +23,8 @@ import sys
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")   # Stay out of the way of audio playback.
@@ -42,14 +44,15 @@ vr = load_rooms()
 np = vr.np
 SR, C, FRAMES, DIRECT, N_FFT = vr.SR, vr.C, vr.FRAMES, vr.DIRECT, vr.N_FFT
 
-# Same room and surfaces; only the array changes. shift: listener and speakers to the left of the
+# Same room and materials; only the array and the width of the side panels change. panel: the wool on
+# the side walls, from y to y, just wide enough for the first reflections of this array. shift: listener and speakers to the left of the
 # centre line, chosen per radius for a small left/right difference of C and L+R (octaves 125-4k); of
 # near-equal positions the larger shift, so that the reflections differ more between the ears.
 ROOMS = {
-    "standard": dict(name="Trial - Ideal v3", radius=2.0, shift=.16, out="ideal-v3"),
-    "music": dict(name="Trial - Ideal Music v2", radius=1.5, shift=.14, out="ideal-music-v2"),
+    "standard": dict(name="Trial - Ideal v4", radius=2.0, shift=.16, panel=(1.9, 4.7), out="ideal-v4"),
+    "music": dict(name="Trial - Ideal Music v3", radius=1.5, shift=.14, panel=(2.1, 4.5), out="ideal-music-v3"),
 }
-VERSION = "2.1"
+VERSION = "2.2"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"
 
 # --- Room --------------------------------------------------------------------------------------
@@ -75,16 +78,21 @@ SCATTER_FLAT = np.array([.05, .05, .05, .07, .10, .10, .10, .10, .10])
 AIR_DB_PER_M = np.array([.0001, .0003, .0011, .002, .0047, .009, .03, .105, .36])
 # Per wall, in the order 2 * axis + (far side): patches as (u0, u1, v0, v1, material) in metres, u and v
 # being the two other axes in the order x, y, z; then what covers the rest, as shares of a mix.
-SIDE = ([(1.2, 5.2, .35, 2.82, "G")], {"QRD": 1.4, "gypsum": 7.1, "thin": 4})
+# Wool only where the first reflections are; the rest of the side walls and the rear wall scatter.
 LAYOUT = {
-    "right (x=0)": SIDE,
-    "left (x=6)": SIDE,
-    "rear (y=0)": ([(0, .95, 0, 3.2, "P200"), (5.05, 6, 0, 3.2, "P200"), (1.5, 4.5, .3, 2.95, "QRD")], {"thin": 1}),
+    "right (x=0)": None,                                   # Both side walls: set by use_room.
+    "left (x=6)": None,
+    "rear (y=0)": ([(0, .95, 0, 3.2, "QRD"), (5.05, 6, 0, 3.2, "QRD"), (1.5, 4.5, .3, 2.95, "QRD")], {"thin": 1}),
     "front (y=7)": ([(0, 1.25, 0, 3.2, "P200"), (4.75, 6, 0, 3.2, "P200"), (2, 4, .4, 2.4, "P100")], {"thin": 1}),
     "floor": ([(1.2, 4.8, 1.55, 4.85, "rug")], {"wood": 1}),
     "ceiling": ([(.75, 5.25, 1.2, 5.2, "G")], {"QRD": 8, "gypsum": 8, "thin": 8}),
 }
 OTHER_AXES = [(1, 2), (0, 2), (0, 1)]
+
+
+def side_wall(y0, y1, z0=.35, z1=2.82):
+    rest = SIZE[1] * SIZE[2] - (y1 - y0) * (z1 - z0)
+    return [(y0, y1, z0, z1, "G")], {"QRD": 4, "gypsum": round(float(rest) - 8, 3), "thin": 4}
 
 
 def patches():
@@ -105,10 +113,6 @@ def patches():
     return names, np.array(area), np.array(alpha), np.array(scatter), where
 
 
-PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
-assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
-
-
 def patch_at(wall, points):
     """Patch index for points (n, 3) on the given walls (n,)."""
     out = np.zeros(len(points), int)
@@ -126,6 +130,7 @@ def patch_at(wall, points):
 
 EARLY_S = .080                                   # Image sources up to here, after the direct sound.
 TAIL_S = .500
+WORKERS = 4                                       # Speakers computed at the same time.
 RAYS, RAY_CHUNK, RECEIVER_M = 600_000, 100_000, .30
 RAY_SEED, NOISE_SEED = 7100, 7200
 EDGES = np.concatenate([np.arange(0, 20, 1), np.arange(20, 500, 4), [500]]) / 1000.0   # seconds
@@ -139,8 +144,11 @@ GROUPS = {"front L R C": [0, 1, 2], "side Ls Rs": [3, 4], "rear Lrs Rrs": [5, 6]
 
 
 def use_room(key):
-    global NAME, RADIUS, LISTENER
-    room = ROOMS[key]
+    global ROOM, NAME, RADIUS, LISTENER, PATCHES, AREA, ALPHA, SCATTER, PATCH_AT
+    ROOM, room = key, ROOMS[key]
+    LAYOUT["right (x=0)"] = LAYOUT["left (x=6)"] = side_wall(*room["panel"])
+    PATCHES, AREA, ALPHA, SCATTER, PATCH_AT = patches()
+    assert np.isclose(AREA.sum(), 2 * (SIZE[0] * SIZE[1] + SIZE[1] * SIZE[2] + SIZE[0] * SIZE[2]))
     NAME, RADIUS = room["name"], room["radius"]
     LISTENER = np.array([3.0 + room["shift"], 3.2, 1.2])
 
@@ -310,12 +318,14 @@ def sphere_rays(n, rng):
     return u @ (q * np.sign(np.diag(r))).T
 
 
-def trace(index, directivity, seed, alpha=ALPHA, scatter=SCATTER, air=AIR_DB_PER_M, rays=RAYS,
+def trace(index, directivity, seed, alpha=None, scatter=None, air=AIR_DB_PER_M, rays=RAYS,
           keep_pure_early=False, max_s=TAIL_S):
     """Energy re. the direct sound at the receiver. Returns
     cell  (time bins, cells, bands): what the image sources do not cover,
     total (time bins, bands): every reflected path, for checks,
     pure  (2 windows, bands): specular-only paths 2.5-20 and 20-80 ms (gate)."""
+    alpha = ALPHA if alpha is None else alpha
+    scatter = SCATTER if scatter is None else scatter
     src, axis = source_of(index)
     nt, nc, nb = len(EDGES) - 1, len(CELLS), len(BANDS)
     cell = np.zeros((nt * nc, nb))
@@ -573,6 +583,17 @@ def calibration(total):
 
 # --- Build -------------------------------------------------------------------------------------
 
+def start_worker(key):
+    global WORKER
+    use_room(key)
+    WORKER = Directivity()
+
+
+def energies(index):
+    """Image sources and ray tracing of one speaker; seeds depend on the speaker only."""
+    return images(index, WORKER), trace(index, WORKER, RAY_SEED)[:2]
+
+
 def assemble():
     start = time.time()
     head, directivity = vr.Head(), Directivity()
@@ -582,9 +603,12 @@ def assemble():
     print("Directivity index, octaves (dB): " + " ".join(
         f"{v:.1f}" for v in -db(directivity.lookup(
             directivity.octave, np.array([0.0, 1, 0]), sphere_rays(100_000, np.random.default_rng(2))).mean(0))))
+    pool = ProcessPoolExecutor(WORKERS, get_context("spawn"), start_worker, (ROOM,))
+    jobs = [pool.submit(energies, i) for i in range(len(SPEAKERS))]
     ok, gate_table = gate(directivity)
     lossless = conservation(directivity)
     if not ok:
+        pool.shutdown(cancel_futures=True)
         raise SystemExit("Gate failed: no synthesis.")
 
     peak = int(np.argmax(abs(head.pair(vr.direction(30.0, 0.0))[:, 0])))
@@ -597,9 +621,8 @@ def assemble():
     counts = []
     for i, (name, az, el) in enumerate(SPEAKERS):
         direct[i] = place(head.pair(vr.direction(float(az), float(el))), peak)
-        im = images(i, directivity)
+        im, (cell, total) = jobs[i].result()
         counts.append(len(im["tau"]))
-        cell, total, _ = trace(i, directivity, RAY_SEED)
         cell_all[i], total_all[i] = cell, total
         spec[i] = filtered(place(specular(head, im), peak), hp)
         diff[i] = filtered(place(diffuse(head, i, cell), peak), hp)
@@ -612,6 +635,7 @@ def assemble():
             windows[i, w] = scat[bins].sum(0) + (im["octave"][im_m].sum(0) if w < 2 else 0)
         print(f"  synthesized {name}: {counts[-1]} image sources ({time.time() - start:.0f} s)")
 
+    pool.shutdown()
     total = direct + spec + diff
     response, grid, curve = calibration(total)
     mixed = filtered(total, response)                        # (speakers, frames, ears)
