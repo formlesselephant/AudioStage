@@ -244,6 +244,7 @@ Alpha 2 实机不通过后，用户任命 Claude Code 主会话为唯一 AS-LEAD
 - **大房间版试听通过 · 2026-12-30**：Ideal v5 与 Ideal Music v4，「这次的空间布局和Apple自己渲染出来的更接近了，应该是更标准了，很好」「空间感应该是更好了」「都挺好的，没有什么明显的缺陷」。- **转为正式房间 · 2026-12-30**：用户「转为正式房间」。Ideal Music v4 → `Virtual/Studio - Ideal.wav`（替换 3.11 旧版），Ideal v5 → `Virtual/Reference - Ideal.wav`（新增），与试听文件逐字节一致。旧的 Studio 与 Cinema 备份在 `~/Library/Application Support/AudioStage/Backup_BRIRs_v3.11.1/Virtual/`。`Cinema - Ideal` 暂留旧版，等新影院版。仅本机，未推送、未发布；公开的 3.11 房间包仍是旧版，下次发布时一并更新链接与版本。Personal 里的试听文件待用户同意后清理。
 - **下一阶段方向 · 2026-12-30**：Personal 的 12 个试听文件经用户同意已删除（项目内有逐字节相同的副本）。影院版按家庭版 Atmos 混音室设计，参数经用户确认后再做初版。LFE「查清楚之后再给所有的房间做一次优化」。音乐版「之后肯定有需要调的」，现在不动，影院版试听或 LFE 批次时提醒用户。依据与方案见[影院版与 LFE 研究](research/cinema-room-and-lfe.md)。
 - **LFE 查清并开工 · 2026-12-30**：用户「行，开始吧」批准[总规划](v312-rooms-plan.md)；Built-in「这个要做了，到时候改应用的时候一起改了吧」；试听房间「之后你就直接复制吧，不用问我了」。已实施，未安装，结果见[研究记录](research/cinema-room-and-lfe.md)。
+- **影院版与 LFE 初次试听 · 2026-12-30**：低频「比之前舒服多了，而且平衡做的非常好，不同房间都很一致」，试一首重低音未轰；影院版在电影原声上优于 Reference 与 Studio。大房间的尺寸和布置固定；先做 1.5 米和 2 米试听版，再定小房间去留和最终名称。Built-in「平常几乎就不用」，立体声部分好改就下次顺带改。
 
 ## 记录变更
 

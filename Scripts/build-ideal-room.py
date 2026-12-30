@@ -51,6 +51,8 @@ ROOMS = {
     "standard": dict(name="Reference - Ideal", radius=2.0, out="reference-ideal", space="listening"),
     "music": dict(name="Studio - Ideal", radius=1.5, out="studio-ideal-3.12", space="listening"),
     "cinema": dict(name="Trial - Ideal Cinema", radius=2.5, out="ideal-cinema", space="cinema"),
+    "large-music": dict(name="Trial - Ideal Large Studio", radius=1.5, out="ideal-large-studio", space="cinema"),
+    "large-standard": dict(name="Trial - Ideal Large Reference", radius=2.0, out="ideal-large-reference", space="cinema"),
 }
 VERSION = "3.2"
 ZIP = ROOT / "build/downloads/aalto-directivity-10255555/Genelec_8030B.zip"
