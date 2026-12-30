@@ -639,7 +639,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             stereoSpeakerMask: stereoSpeakerMaskAtomic.load(ordering: .relaxed),
             sampleRate: Double(bitPattern: lastSampleRateBits.load(ordering: .relaxed)),
             bufferFrames: max(1, lastBufferFramesAtomic.load(ordering: .relaxed)),
-            schedulingDelayFrames: schedulingDelayAtomic.load(ordering: .relaxed),
+            schedulingDelayFrames: schedulingDelayAtomic.load(ordering: .relaxed) +
+                (spatialMode.isSurround && !liveMultichannelFlag.load(ordering: .relaxed) ? upmix.latency : 0),
             channelRMS: [
                 Float(bitPattern: chRMS0Bits.load(ordering: .relaxed)),
                 Float(bitPattern: chRMS1Bits.load(ordering: .relaxed)),

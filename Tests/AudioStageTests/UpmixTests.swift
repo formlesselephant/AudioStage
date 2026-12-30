@@ -100,8 +100,10 @@ struct UpmixTests {
         for i in 0..<512 { rig.x[2*i] = 0.12; rig.x[2*i+1] = 0.08 }
         rig.run(12)
         #expect(rt.upmix.renderCount == 0)
+        let delay = rt.readTelemetrySnapshot().schedulingDelayFrames
         rt.spatialMode = .surround714
         rig.run(12)
+        #expect(rt.readTelemetrySnapshot().schedulingDelayFrames == delay + rt.upmix.latency)
         #expect(rt.upmix.renderCount == 12 && room.lastStereoActiveMask == 2047)
         let incoming = try Self.room()
         rt.beginMusicBRIRCrossfade(to: incoming)
@@ -131,6 +133,7 @@ struct UpmixTests {
         let parked = rt.upmix.renderCount
         rig.run(5)
         #expect(rt.upmix.renderCount == parked)
+        #expect(rt.readTelemetrySnapshot().schedulingDelayFrames == delay)
         rig.x.update(repeating: 0, count: 1024)
         rig.run(8); rt.spatialMode = .surround714
         #expect(rig.run(12) < 1e-6)
