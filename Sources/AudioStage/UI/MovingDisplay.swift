@@ -1,6 +1,7 @@
 import AppKit
 
 struct MovingDisplay: Equatable {
+    static let onsetRMS = powf(10, -42 / 20)
     var azimuth = 0.0, elevation = 0.0, level = 0.0, alpha = 0.0
     private var above = 0.0, below = 0.0, db = -120.0
     private var visible = false
@@ -16,7 +17,7 @@ struct MovingDisplay: Equatable {
     }
     mutating func update(_ p:MovingPoint,dt:Double,reduce:Bool) {
         let power = 20*log10(max(1e-6,Double(p.rms)))
-        above = power > -42 ? above+dt : 0; below = power < -48 ? below+dt : 0
+        above = p.rms > Self.onsetRMS ? above+dt : 0; below = power < -48 ? below+dt : 0
         if above >= 0.08 { visible=true }
         if below >= 0.3 { visible=false }
         let turn = (p.azimuth-azimuth).remainder(dividingBy:360)

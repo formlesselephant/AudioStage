@@ -106,24 +106,36 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         set { fullAtmos.store(newValue,ordering:.relaxed) }
     }
     private let movingLive = Atomic<Int>(0)
-    private let movingDry = MovingDelay()
-    private let movingFront = MovingDelay()
-    private let routeMusic = MovingDelay(), routeAtmos = MovingDelay()
-    private var routingMoving = false
+    let movingSlot = RenderSlot<MovingBank>()
+    // A single acquired address for both chains, valid until gate.leave(). Only
+    // control-side code reads slot.current; the gate pins any retired owner.
+    private var bankAddress: UInt = 0
+    private var bank: MovingBank? {
+        guard let p = UnsafeRawPointer(bitPattern: bankAddress) else { return nil }
+        return Unmanaged<MovingBank>.fromOpaque(p).takeUnretainedValue()
+    }
+    private var retireMoving = false
+    private var movingDry: MovingDelay? { bank?.dry }
+    private var movingFront: MovingDelay? { bank?.front }
+    private var routeMusic: MovingDelay? { bank?.musicRoute }
+    private var routeAtmos: MovingDelay? { bank?.atmosRoute }
     private var dryRelease: Float = 0
     private var dryOffset = 0
-    private var movingCold = true
-    private(set) var movingMusic: MovingPath?, movingAtmos: MovingPath?
+    private var movingCold = false
+    var movingMusic: MovingPath? { movingSlot.current?.music }
+    var movingAtmos: MovingPath? { movingSlot.current?.atmos }
     var movingSpeakers: Bool {
         get { movingFlag.load(ordering:.relaxed) }
         set { movingFlag.store(newValue, ordering:.relaxed) }
     }
     func configureMoving(_ head: [Float]?) {
-        movingMusic = head.flatMap { MovingPath(rate:currentSampleRate,head:$0) }
-        movingAtmos = head.flatMap { MovingPath(rate:currentSampleRate,head:$0) }
-        movingLive.store(0,ordering:.releasing); movingCold=true
-        movingDry.clear(); movingFront.clear();routeMusic.clear();routeAtmos.clear()
-        routingMoving=false;dryRelease=0;dryOffset=0
+        precondition(gate.drained)
+        movingSlot.replaceWhileDrained(head.flatMap { MovingBank(rate:currentSampleRate,head:$0) })
+        bankAddress = movingSlot.active.load(ordering:.acquiring)
+        // Only the finite-clip test entry points start with a fixed, fully wet delay.
+        movingCold = head != nil
+        movingLive.store(0,ordering:.releasing)
+        retireMoving=false;dryRelease=0;dryOffset=0
     }
 
     /// Discrete 12-channel Atmos 7.1.4 virtual receiver mode (only mutated while stopped or render-suspended).
@@ -813,7 +825,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         let sr = max(8_000.0, sampleRate)
         if currentSampleRate != sr { upmix = SurroundBus(rate: sr) } else { upmix.reset() }
         currentSampleRate = sr
-        configureMoving(MovingRoom.bundled)
+        if movingSlot.current != nil { configureMoving(nil) }
         lastSampleRateBits.store(sr.bitPattern, ordering: .relaxed)
         crossfeedAlpha = Float(exp(-2.0 * .pi * Self.crossfeedCutoffHz / sr))
         builtInTrim = Discrete71HRTFEngine.roomLevelTrim(crossfeedAlpha: crossfeedAlpha, sampleRate: sr)
@@ -905,7 +917,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     /// Configures optional Custom BRIR MIMO convolver for Stereo / Music tracks (stopped or render-suspended).
     func setMusicBRIREngine(_ engine: MIMOConvolverEngine?) {
         upmix.reset()
-        movingMusic?.stop();movingFront.clear()
+        movingMusic?.stop();movingSlot.current?.front.clear()
         music.replaceWhileDrained(engine)
         lastMusicCandidate = 0
         musicBRIRSwapDoneFlag.store(true, ordering: .releasing)
@@ -973,6 +985,19 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             return noErr
         }
         defer { gate.leave() }
+        bankAddress = movingSlot.active.load(ordering:.acquiring)
+        movingCold = false
+        retireMoving = bank?.retiring.load(ordering:.acquiring) == true
+        if retireMoving && bank?.idle.load(ordering:.acquiring) == true { bankAddress = 0 }
+        let movingMusic = bank?.music, movingAtmos = bank?.atmos
+        defer {
+            if let bank {
+                let idle = !bank.music.running && !bank.atmos.running && dryRelease == 0
+                    && !bank.musicRoute.compensating && !bank.atmosRoute.compensating
+                bank.idle.store(idle,ordering:.releasing)
+            }
+            bankAddress = 0
+        }
         let matchTicket = match.capture()
         let clipTicket = clipRequests.capture()
         // A later well-formed block cannot rehabilitate an invalid graph while the
@@ -1143,8 +1168,8 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 let needMC = (targetMC > 0.0 || multichannelProgress > 0.0)
                 let needStereo = (targetMC < 1.0 || multichannelProgress < 1.0)
 
-                if !needStereo { stereoAlignment.clear(); movingMusic?.stop(); movingFront.clear();routeMusic.clear() }
-                if !needMC { multichannelAlignment.clear(); movingAtmos?.stop();routeAtmos.clear() }
+                if !needStereo { stereoAlignment.clear(); movingMusic?.stop(); movingFront?.clear();routeMusic?.clear() }
+                if !needMC { multichannelAlignment.clear(); movingAtmos?.stop();routeAtmos?.clear() }
                 if needStereo && !needMC {
                     // Steady-state Stereo track in Atmos 7.1.4 mode (0% CPU on 12ch engine!)
                     if atmosBRIRNeedsReset {
@@ -1202,15 +1227,15 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     let mcMoving = movingAtmos?.running == true
                     let stereoMoving = movingMusic?.running == true
                     var ready = true
-                    if mcMoving || stereoMoving {
+                    if let routeMusic, let routeAtmos,
+                       mcMoving || stereoMoving || routeMusic.compensating || routeAtmos.compensating {
                         let mcDelay = mcMoving ? movingAtmos!.latency : 0
-                        let stereoDelay = (stereoMoving ? movingMusic!.latency : 0) + (modeRaw == 2 ? upmix.latency : 0)
+                        let stereoDelay = (stereoMoving ? movingMusic!.latency : 0) + ((mcMoving || stereoMoving) && modeRaw == 2 ? upmix.latency : 0)
                         let musicReady = routeMusic.route(spatialLeft,spatialRight,frames:frames,
                             extra:max(0,mcDelay-stereoDelay),step:2*multichannelStep)
                         let atmosReady = routeAtmos.route(altSpatialLeft,altSpatialRight,frames:frames,
                             extra:max(0,stereoDelay-mcDelay),step:2*multichannelStep)
                         ready = musicReady && atmosReady && (!mcMoving || movingAtmos!.aligned) && (!stereoMoving || movingMusic!.aligned)
-                        routingMoving=true
                     }
                     let mcStep: Float = ready ? multichannelStep : 0
                     var mcProg = multichannelProgress
@@ -1227,10 +1252,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     }
                     multichannelProgress = mcProg
                 }
-                if needMC != needStereo && (movingSpeakers || routingMoving) {
-                    let line = needMC ? routeAtmos : routeMusic
+                if needMC != needStereo, let line = needMC ? routeAtmos : routeMusic,
+                   movingSpeakers || line.compensating {
                     _ = line.route(spatialLeft,spatialRight,frames:frames,extra:0,step:2*multichannelStep)
-                    routingMoving=false
                 }
             } else {
                 // Stage 1 (Stereo Capture Mode): Music/Stereo chain directly on `inLeft / inRight`.
@@ -1246,10 +1270,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 )
             }
 
-            movingCold = false
             let heardMC = isDiscreteAtmos && multichannelProgress >= 0.5
             let source = heardMC ? movingAtmos : movingMusic
-            if let source, source.running {
+            if let source, source.running, let movingDry {
                 movingLive.store(heardMC ? 2 : 1,ordering:.releasing)
                 let delay = source.latency + (heardMC ? 0 : upmix.latency) + (isDiscreteAtmos ? 0 : graphDelay)
                 dryOffset=delay;dryRelease=source.amount(frames-1)
@@ -1258,7 +1281,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     inLeft[i]=dry.x; inRight[i]=dry.y
                 }
             } else if movingLive.load(ordering:.relaxed) != 0 {
-                movingLive.store(0,ordering:.releasing);movingDry.clear();dryRelease=0
+                movingLive.store(0,ordering:.releasing);movingDry?.clear();dryRelease=0
             }
             // Stage 2: Headphone Calibration AU (e.g. AIAIAI TMA-2 EQ Machine).
             var postAULeft: UnsafePointer<Float> = UnsafePointer(spatialLeft)
@@ -1485,7 +1508,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 partitionEpoch &+= 1
                 renderedSinceDry = false
                 movingMusic?.stop();movingAtmos?.stop();movingLive.store(0,ordering:.releasing)
-                movingFront.clear();movingCold=false;routeMusic.clear();routeAtmos.clear();routingMoving=false
+                movingFront?.clear();routeMusic?.clear();routeAtmos?.clear()
                 if !isDiscreteAtmos { peakLimiter.reset() }
                 upmix.reset()
                 if hasAUOwner || discrete71Engine != nil {
@@ -1494,7 +1517,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     events.post(.wetReset)
                 }
             }
-            if dryRelease > 0 {
+            if dryRelease > 0, let movingDry {
                 for i in 0..<frames {
                     dryRelease=max(0,dryRelease-2*multichannelStep)
                     let dry=movingDry.aligned(.init(inLeft[i],inRight[i]),delay:dryOffset,amount:dryRelease)
@@ -1904,6 +1927,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         // Load incoming BEFORE active to pair lock-free with commitAtmosBRIRCrossfade (which writes active then clears incoming).
         let incomingBits = atmos.incoming.load(ordering: .acquiring)
         let activeBits = atmos.active.load(ordering: .acquiring)
+        let movingAtmos = bank?.atmos
         if incomingBits != lastAtmosCandidate {
             atmosBRIRCrossfadeProgress = 0
             lastAtmosCandidate = incomingBits
@@ -1921,7 +1945,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             activeBRIR.enterPartitionEpoch(partitionEpoch)
             let candidate = UnsafeRawPointer(bitPattern:incomingBits).map { Unmanaged<MIMOConvolverEngine>.fromOpaque($0).takeUnretainedValue() }
             let eligible = (atmosBRIRCrossfadeProgress < 1 && activeBRIR.movingGain != nil) || candidate?.movingGain != nil || (candidate == nil && activeBRIR.movingGain != nil)
-            let enabled = movingSpeakers && movingAtmosAllowed && eligible
+            let enabled = !retireMoving && movingSpeakers && movingAtmosAllowed && eligible
             let path = (enabled || movingAtmos?.running == true) && eligible ? movingAtmos : nil
             if let path {
                 path.copy(discreteCh0,0,frames);path.copy(discreteCh1,1,frames);path.copy(discreteCh2,2,frames)
@@ -2126,6 +2150,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         // Load incoming BEFORE active to pair lock-free with commitMusicBRIRCrossfade (which writes active then clears incoming).
         let incomingBits = music.incoming.load(ordering: .acquiring)
         let activeBits = music.active.load(ordering: .acquiring)
+        let movingMusic = bank?.music
         if incomingBits != lastMusicCandidate {
             musicBRIRCrossfadeProgress = 0
             lastMusicCandidate = incomingBits
@@ -2144,7 +2169,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             let centerFocus = centerFocusFlag.load(ordering: .relaxed)
             let candidate = UnsafeRawPointer(bitPattern:incomingBits).map { Unmanaged<MIMOConvolverEngine>.fromOpaque($0).takeUnretainedValue() }
             let eligible = (musicBRIRCrossfadeProgress < 1 && activeBRIR.movingGain != nil) || candidate?.movingGain != nil || (candidate == nil && activeBRIR.movingGain != nil)
-            let enabled = movingSpeakers && eligible && modeRaw == 2 && bus != nil
+            let enabled = !retireMoving && movingSpeakers && eligible && modeRaw == 2 && bus != nil
             let path = (enabled || movingMusic?.running == true) && eligible ? movingMusic : nil
             if let path {
                 path.copy(bus,frames)
@@ -2242,7 +2267,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                         let gWet = Self.raisedCosine(nfProg)
                         let gDry = 1.0 - gWet
                         var pair = stereoAlignment.push(srcLeft[frame], srcRight[frame], delay: graphDelay)
-                        if let path { pair = movingFront.aligned(pair,delay:path.latency,amount:path.amount(frame)) }
+                        if let path, let movingFront { pair = movingFront.aligned(pair,delay:path.latency,amount:path.amount(frame)) }
                         destLeft[frame] = pair.x * gDry + destLeft[frame] * gWet
                         destRight[frame] = pair.y * gDry + destRight[frame] * gWet
                     }
@@ -2251,7 +2276,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     // Keep the parallel front path warm before a spatial-mode change.
                     for i in 0..<frames {
                         let pair = stereoAlignment.push(srcLeft[i],srcRight[i],delay:graphDelay)
-                        if let path { _ = movingFront.push(pair,path.latency) }
+                        if let path { _ = movingFront?.push(pair,path.latency) }
                     }
                 }
 

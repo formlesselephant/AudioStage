@@ -3,12 +3,17 @@ import CryptoKit
 import Testing
 @testable import AudioStage
 
-// The same probe builds against 556ad52 without importing MovableDSP.
+func movingFixtures(_ paths: [String]) -> Bool {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build")
+    return paths.allSatisfy { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
+}
+
+// PCM hashes measured against 556ad52 with the same callback sequence.
 struct MovingBaselineTests {
-    @Test func offPCM() throws {
+    @Test(.enabled(if: movingFixtures(["rooms/Reference - Ideal.wav"]), "Requires local Reference Ideal"))
+    func offPCM() throws {
         let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let url = root.appendingPathComponent(".build/rooms/Reference - Ideal.wav")
-        guard FileManager.default.fileExists(atPath:url.path) else { return }
         let library=BRIRLibrary(directoryURL:url.deletingLastPathComponent())
         let preset=try #require(library.preset(forFilename:url.lastPathComponent))
         let ir=try library.loadAndPrepare(preset:preset,targetSampleRate:48000,roomTail:.full,autoLevel:true,usage:.music)
@@ -26,7 +31,6 @@ struct MovingBaselineTests {
             let room=try #require(MIMOConvolverEngine(prepared:ir))
             if mode==4 { rt.setAtmosBRIREngine(room) } else { rt.setMusicBRIREngine(room) }
             rt.configureSchedule(fixedFrames:512)
-            rt.configureMoving(try #require(MovingRoom.load(root.appendingPathComponent("Resources/MovableDSP/Ideal.f32"))))
             rt.gate.open()
             var digest=SHA256()
             for b in 0..<64 {
@@ -36,7 +40,7 @@ struct MovingBaselineTests {
             let result=digest.finalize().map { String(format:"%02x",$0) }.joined()
             #expect(result == frozen[mode])
             #expect(rt.readTelemetrySnapshot().schedulingDelayFrames == [0,0,448,448,0][mode])
-            #expect(rt.movingMusic?.calls == 0 && rt.movingAtmos?.calls == 0)
+            #expect(rt.movingSlot.current == nil)
         }
     }
 }

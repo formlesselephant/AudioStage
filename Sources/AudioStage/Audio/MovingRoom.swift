@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import CryptoKit
 import MovableDSP
 
@@ -36,7 +37,9 @@ enum MovingRoom {
         default: return nil
         }
     }
-    static let bundled = Bundle.main.url(forResource:"Ideal",withExtension:"f32",subdirectory:"MovableDSP").flatMap(load)
+    static func bundled() -> [Float]? {
+        Bundle.main.url(forResource:"Ideal",withExtension:"f32",subdirectory:"MovableDSP").flatMap(load)
+    }
     static func load(_ url: URL) -> [Float]? {
         guard let data = try? Data(contentsOf:url),
               digest(data) == "e6bbaa6fbac5de5b7b0fa0e3132846ecfb51f87af3ca7608ae67e1dda8f8464a" else { return nil }
@@ -57,6 +60,7 @@ final class MovingDelay {
     private var cursor = 0, valid = 0
     private var offset = 0
     private var mix: Float = 0
+    var compensating: Bool { mix > 0 }
     // Retain the shorter path's history during steady playback. Engage compensation
     // before the router fades, then release it after the handoff, not mid-fade.
     func route(_ l:UnsafeMutablePointer<Float>,_ r:UnsafeMutablePointer<Float>,frames:Int,
@@ -88,14 +92,31 @@ final class MovingDelay {
     }
 }
 
-// Single audio-thread writer. Room convolvers own their respective delay histories;
-// both candidates consume one correction buffer and one envelope during a swap.
+// Published as a unit. Only the admitted callback mutates histories. The UI reads
+// the module's atomic meter and the retirement acknowledgement, never the histories.
+final class MovingBank: @unchecked Sendable {
+    let music: MovingPath, atmos: MovingPath
+    let dry = MovingDelay(), front = MovingDelay()
+    let musicRoute = MovingDelay(), atmosRoute = MovingDelay()
+    let retiring = Atomic<Bool>(false)
+    let idle = Atomic<Bool>(true)
+    init?(rate: Double, head: [Float]) {
+        guard let music = MovingPath(rate: rate, head: head), !Task.isCancelled,
+              let atmos = MovingPath(rate: rate, head: head) else { return nil }
+        self.music = music; self.atmos = atmos
+    }
+}
+
+// Two preallocated room histories follow active and incoming identities through commit.
 final class MovingPath {
     private let dsp: OpaquePointer
     let latency: Int
     let input: UnsafeMutablePointer<Float>
     private let delta: UnsafeMutablePointer<Float>, blend: UnsafeMutablePointer<Float>
     private let correction = MovingDelay()
+    private let first = MovingDelay(), second = MovingDelay()
+    private var firstRoom: ObjectIdentifier?, secondRoom: ObjectIdentifier?
+    private var lastWasFirst = false
     private let step: Float
     private var progress: Float = 0
     func amount(_ i:Int) -> Float { blend[i] }
@@ -117,6 +138,7 @@ final class MovingPath {
     func stop() {
         guard running else { return }
         ASMovableStop(dsp);running=false;progress=0;draining=false;correction.clear()
+        firstRoom=nil;secondRoom=nil
     }
     func copy(_ src: UnsafePointer<Float>,_ c:Int,_ n:Int) {
         for i in 0..<n { input[11*i+c]=src[i] }
@@ -142,7 +164,17 @@ final class MovingPath {
         }
     }
     func apply(_ room:MIMOConvolverEngine,_ l:UnsafeMutablePointer<Float>,_ r:UnsafeMutablePointer<Float>,_ frames:Int) {
-        guard let gain=room.movingGain,let line=room.movingDelay else { return }
+        guard let gain=room.movingGain else { return }
+        let key = ObjectIdentifier(room)
+        if key == firstRoom { lastWasFirst = true }
+        else if key == secondRoom { lastWasFirst = false }
+        else {
+            lastWasFirst.toggle()
+            if lastWasFirst { firstRoom = key } else { secondRoom = key }
+            room.movingNeedsReset = true
+        }
+        let line = lastWasFirst ? first : second
+        if room.movingNeedsReset { line.clear(); room.movingNeedsReset = false }
         for i in 0..<frames {
             let x=SIMD2(l[i],r[i]), y=line.push(x,latency)+SIMD2(delta[2*i],delta[2*i+1])*gain
             let v=blend[i]==1 ? y : x*(1-blend[i])+y*blend[i]

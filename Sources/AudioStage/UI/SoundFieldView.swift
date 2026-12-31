@@ -293,7 +293,7 @@ final class SoundFieldView: NSView {
         var changed = next != picture
         if !moving.isEmpty || !movers.isEmpty || tracksActive {
             let previous=movers
-            tracksActive = isRunning && !moving.isEmpty
+            tracksActive = isRunning && !moving.isEmpty && (!movers.isEmpty || moving.contains { $0.rms > MovingDisplay.onsetRMS })
             for i in tracks.indices {
                 if tracksActive && i<moving.count { tracks[i].update(moving[i],dt:dt,reduce:reducesMotion) }
                 else { tracks[i]=MovingDisplay() }

@@ -8,21 +8,14 @@ struct MovingCPUTests {
     private static let warmup = 600
     private static let samples = 3_000
 
-    @Test func offlineCPU() async throws {
-        #if DEBUG
-        print("MOVING CPU skipped: run the Release test in isolation")
-        #else
+    @Test(.enabled(if: movingFixtures(["rooms/Reference - Ideal.wav", "rooms/Studio - Ideal.wav"]) && !_isDebugAssertConfiguration(), "Requires Release and local Reference/Studio Ideal rooms"))
+    func offlineCPU() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let rooms = root.appendingPathComponent(".build/rooms", isDirectory: true)
         let reference = rooms.appendingPathComponent("Reference - Ideal.wav")
         let studio = rooms.appendingPathComponent("Studio - Ideal.wav")
         let head = root.appendingPathComponent("Resources/MovableDSP/Ideal.f32")
-        let missing = [reference, studio, head].filter { !FileManager.default.fileExists(atPath: $0.path) }
-        guard missing.isEmpty else {
-            print("MOVING CPU skipped: missing local fixtures:", missing.map(\.path).joined(separator: ", "))
-            return
-        }
 
         // Room preparation recognizes Ideal content only off the main thread. Keep all
         // renderers and measurements local to the same worker; no HAL or UI is created.
@@ -31,7 +24,6 @@ struct MovingCPUTests {
                 done.resume(with: Result { try Self.matrix(reference: reference, studio: studio, head: head) })
             }
         }
-        #endif
     }
 
     private enum Path: String, CaseIterable {
@@ -178,7 +170,6 @@ struct MovingCPUTests {
         while times.count < samples {
             let incoming = swaps.isMultiple(of: 2) ? stu : ref
             incoming.resetState()  // An unpublished candidate, as with a freshly prepared room.
-            incoming.movingDelay?.clear()
             if isAtmos { rt.beginAtmosBRIRCrossfade(to: incoming) }
             else { rt.beginMusicBRIRCrossfade(to: incoming) }
             let startCount = times.count

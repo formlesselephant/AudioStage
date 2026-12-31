@@ -116,9 +116,9 @@ struct MovableTests {
         }
     }
 
-    @Test func offlineBudget() throws {
+    @Test(.enabled(if: movingFixtures(["ref/mix-in.f32", "ref/mix-96000-in.f32"]), "Requires local 48/96 kHz module fixtures"))
+    func offlineBudget() throws {
         // Full synthetic input is local only. Measure the module, never the device.
-        guard FileManager.default.fileExists(atPath: root.appendingPathComponent(".build/ref/mix-96000-in.f32").path) else { return }
         for rate in [48000,96000] {
             let input = try floats(rate == 48000 ? ".build/ref/mix-in.f32" : ".build/ref/mix-96000-in.f32")
             for block in [128,512] {

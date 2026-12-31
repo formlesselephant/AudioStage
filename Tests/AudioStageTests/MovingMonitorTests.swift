@@ -113,6 +113,21 @@ struct MovingMonitorTests {
         }
     }
 
+    @Test("Silent moving-speaker telemetry lets Monitor return to its idle refresh rate")
+    func silentTelemetrySettles() throws {
+        let view = try makeView()
+        let silent = (0..<29).map { index in
+            MovingPoint(azimuth: Double(index) * (360.0 / 29), elevation: 0, rms: 0)
+        }
+        for _ in 0..<12 {
+            view.update(isRunning: true, isMultichannel: true, roomMask: nil,
+                        channelRMS: Array(repeating: 0, count: 12), peakL: 0, peakR: 0,
+                        reducesMotion: true, moving: silent)
+        }
+        #expect(view.movers.isEmpty)
+        #expect(view.isSettled)
+    }
+
     @Test("The same left, right and high directions project on the correct side in both views")
     func directions() throws {
         let view = try makeView()

@@ -129,12 +129,12 @@ AudioStage Offline Bundle — Licenses & Third-Party Attributions
 4. UpmixRT, commit ca5d08d (compiled into AudioStage.app)
    - Author: Axel Delafosse
    - License: MIT License (see Docs/UpmixRT.txt)
+   - Source: https://github.com/sweetspotsoundsystem/upmix-rt
+   - Modified: crossovers limited at low sample rates.
 
 5. Moving Speakers direct responses (SADIE II, University of York)
    - Changes: AudioStage.app/Contents/Resources/MovableDSP/NOTICE.txt
    - License: Apache 2.0 (see Docs/Apache-2.0.txt)
-   - Source: https://github.com/sweetspotsoundsystem/upmix-rt
-   - Modified: crossovers limited at low sample rates.
 
 BlackHole 16ch is not included. Download it from https://existential.audio/blackhole/
 EOF

@@ -468,6 +468,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
         movingRow = checkRow(moving)
         centerRow.height = soundControl.intrinsicContentSize.height
         soundRow.height = soundControl.intrinsicContentSize.height
+        movingRow.height = centerRow.height
         rows.yPlacement = .center
         rows.rowSpacing = PanelColumns.spacing
         rows.columnSpacing = PanelColumns.spacing
