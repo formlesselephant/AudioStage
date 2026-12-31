@@ -85,8 +85,12 @@ final class AudioPipelineCoordinator {
     // first requested load fails, suppress both rows for this installation.
     private var movingUnavailable = false
     private var movingStatusChanged: (@MainActor @Sendable () -> Void)?
-    var musicIdeal: Bool { !movingUnavailable && musicBRIREngine?.movingGain != nil }
-    var atmosIdeal: Bool { !movingUnavailable && atmosBRIREngine?.movingGain != nil }
+    var musicIdeal: Bool { canMove(musicBRIREngine) }
+    var atmosIdeal: Bool { canMove(atmosBRIREngine) }
+    private func canMove(_ room: MIMOConvolverEngine?) -> Bool {
+        guard !movingUnavailable, let room, room.movingGain != nil else { return false }
+        return MovingRoom.rates.contains(room.sampleRate)
+    }
 
     // Only main-actor control events change demand. Cancelled builds cannot publish
     // into a later session; serialize construction to bound the cost of fast toggles.

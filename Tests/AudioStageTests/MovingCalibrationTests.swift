@@ -53,12 +53,42 @@ struct MovingCalibrationTests {
         }
     }
 
-    private func room(_ eligible:Bool) throws -> MIMOConvolverEngine {
+    private func room(_ eligible: Bool, _ rate: Double = 48000) throws -> MIMOConvolverEngine {
             let preset = BRIRPreset(filename:"fixture.wav",displayName:"Fixture",url:resource,channelCount:22,format:.atmos714_22ch,sourceSampleRate:48000,durationSeconds:1)
             var ir = [[Float]](repeating:[Float](repeating:0,count:1024),count:22)
             for i in 0..<22 { ir[i][20]=0.08 }
-            return try #require(MIMOConvolverEngine(prepared:PreparedBRIR(preset:preset,sampleRate:48000,roomTail:.full,autoLevelApplied:false,appliedAutoGainDB:0,directPeakDelaySamples:20,format:.atmos714_22ch,speakerIRs:ir,activeSpeakers:Array(repeating:true,count:11),maxIRLength:1024,movingGain:eligible ? 1 : nil)))
+            return try #require(MIMOConvolverEngine(prepared:PreparedBRIR(preset:preset,sampleRate:rate,roomTail:.full,autoLevelApplied:false,appliedAutoGainDB:0,directPeakDelaySamples:20,format:.atmos714_22ch,speakerIRs:ir,activeSpeakers:Array(repeating:true,count:11),maxIRLength:1024,movingGain:eligible ? 1 : nil)))
         }
+
+    @Test @MainActor func unsupportedClockAndShortBypass() async throws {
+        let url = resource
+        func start(_ rate: Double) throws -> (BypassHistoryTests.Rig, AudioPipelineCoordinator) {
+            let rig = BypassHistoryTests.Rig(rate: 48000)
+            let p = AudioPipelineCoordinator(renderEngine: rig.rt, hardware: RenderLifetimeTests.FakeHAL())
+            p.loadMovingHead = { MovingRoom.load(url) }
+            p.setMusicBRIREngineWhileStopped(try room(true, rate))
+            p.setSpatialMode(.surround714)
+            let device = OutputDeviceInfo(id: 101, uid: "offline", name: "mock", sampleRate: rate, availableSampleRates: [])
+            #expect(p.start(mode: .running(.allSystem(excludedProcessIDs: [])), explicitOutputDevice: device) == .running(device))
+            p.movingSpeakers = true
+            return (rig, p)
+        }
+        // The row must not offer what cannot run at this clock.
+        let (odd, idle) = try start(32000)
+        #expect(!idle.musicIdeal && odd.rt.movingSlot.current == nil && idle.movingSpeakers)
+        #expect(idle.stop())
+        // Leaving a Bypass that had only just parked must still let the instances go.
+        for blocks in 4...6 {
+            let (rig, p) = try start(48000)
+            for _ in 0..<500 where rig.rt.movingSlot.current == nil { try await Task.sleep(for: .milliseconds(2)) }
+            try #require(rig.rt.movingSlot.current != nil)
+            rig.run(30); p.isBypassed = true; rig.run(blocks); p.isBypassed = false
+            p.setSpatialMode(.off); rig.run(30); p.movingSpeakers = false
+            for _ in 0..<200 where rig.rt.movingSlot.current != nil { rig.run(); try await Task.sleep(for: .milliseconds(2)) }
+            #expect(rig.rt.movingSlot.current == nil)
+            #expect(p.stop())
+        }
+    }
 
     @Test @MainActor func demandAndRetirement() async throws {
         let rig = BypassHistoryTests.Rig(rate: 48000), rt = rig.rt

@@ -1282,6 +1282,9 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                 }
             } else if movingLive.load(ordering:.relaxed) != 0 {
                 movingLive.store(0,ordering:.releasing);movingDry?.clear();dryRelease=0
+            } else {
+                // Bypass can end before its own release does, with no path left to take over.
+                releaseMovingDry(frames)
             }
             // Stage 2: Headphone Calibration AU (e.g. AIAIAI TMA-2 EQ Machine).
             var postAULeft: UnsafePointer<Float> = UnsafePointer(spatialLeft)
@@ -1517,14 +1520,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
                     events.post(.wetReset)
                 }
             }
-            if dryRelease > 0, let movingDry {
-                for i in 0..<frames {
-                    dryRelease=max(0,dryRelease-2*multichannelStep)
-                    let dry=movingDry.aligned(.init(inLeft[i],inRight[i]),delay:dryOffset,amount:dryRelease)
-                    inLeft[i]=dry.x;inRight[i]=dry.y
-                }
-                if dryRelease==0 { movingDry.clear() }
-            }
+            releaseMovingDry(frames)
             resumePriming = graphDelay
             // A future render failure must never fade out a pre-Bypass sample.
             auSafety.discardHistory()
@@ -1913,6 +1909,19 @@ final class RealtimeRenderEngine: @unchecked Sendable {
         rtBassZ1 = abs(z1) >= 1e-20 ? z1 : 0
         rtBassZ2 = abs(z2) >= 1e-20 ? z2 : 0
         return Float((sumSq / Double(max(1, frames))).squareRoot())
+    }
+
+    /// Returns the dry reference from the moving speakers' delay to its own time.
+    @inline(__always)
+    private func releaseMovingDry(_ frames: Int) {
+        guard dryRelease > 0 else { return }
+        guard let movingDry else { dryRelease = 0; return }
+        for i in 0..<frames {
+            dryRelease = max(0, dryRelease - 2 * multichannelStep)
+            let dry = movingDry.aligned(.init(inLeft[i], inRight[i]), delay: dryOffset, amount: dryRelease)
+            inLeft[i] = dry.x; inRight[i] = dry.y
+        }
+        if dryRelease == 0 { movingDry.clear() }
     }
 
     // MARK: - Stage 1 Sub-Chains (RT-Safe)

@@ -9,6 +9,8 @@ struct MovingPoint: Sendable, Equatable {
 
 enum MovingRoom {
     static let reference = 0.8472610190781418
+    /// The clocks that MovableDSP is built for.
+    static let rates: Set<Double> = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x",$0) }.joined()
     }
