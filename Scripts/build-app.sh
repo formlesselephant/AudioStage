@@ -48,6 +48,8 @@ done
 [[ $(shasum -a 256 "$RES/MovableDSP/Ideal.f32" | cut -d' ' -f1) == e6bbaa6fbac5de5b7b0fa0e3132846ecfb51f87af3ca7608ae67e1dda8f8464a ]]
 
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+# Debug symbols name the folders of this Mac.
+strip -S "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "${PROJECT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 if [[ -f "${PROJECT_DIR}/Resources/AppIcon.icns" ]]; then
     cp "${PROJECT_DIR}/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
