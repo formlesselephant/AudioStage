@@ -4,6 +4,8 @@
 
 **修订 1 · 2026-12-31**：用户决定扩大范围。除 Atmos 7.1.4 外，**Atmos 模式下的其他多声道**（5.1、7.1 等）和**立体声的 Surround 7.1.4 上混**也支持。涉及“何时生效”“声音接入”“切换”“CPU”“面板”“Monitor”和“测试”，以下正文已全部更新。
 
+**修订 2 · 2026-12-31**：更正中置校准与一致性验收的矛盾。原文要求模块的中置做同样校准，又要求与未校准的 `reference-live` 一致，两者不能同时成立，属任务书错误。已改正“声音接入”的“中置”与“一致性验收”，并提供校准后的参考 `reference-app/`。其他要求不变，请继续。
+
 ## 目标
 
 把已审核的 `MovableDSP` 接入应用，成为可选功能 `Moving Speakers`，**默认关闭**，并在 Monitor 中显示移动音箱。声音和 Monitor 同批交付，缺一不可。
@@ -17,6 +19,7 @@
   - `docs/tasks/AS-312-DEV-002/` 的 `BRIEF.md`、`REPORT.md`、`check.py`。
   - `docs/plans/post-v3.8.0/research/movable-speaker-plan.md` 的“实时原型审核”与“接入应用时与 Monitor 联动”两节。
   - 样图 `docs/plans/post-v3.8.0/monitor-10.html`，外观、位置和动作以它为准。
+  - `build/research/height-image/reference-app/`，中置已按应用校准的参考，由原算法生成，格式同 `reference-live`；`centre.f32` 为校准后的中置响应，先左耳 700 个，后右耳 700 个。
   - `build/research/height-image/reference-live/`，`build/candidates/ideal-3.12/*/* - Ideal.wav`。
 - Python 与歌曲文件的规则同 AS-312-DEV-002：可用同一解释器，歌曲及衍生音频只放 `.build/`，不提交。
 - 不改开发树。不推送、不安装、不启动应用、不放音、不碰音频设备和系统设置，不读取用户真实偏好。
@@ -51,8 +54,10 @@
 - **相加**：在该路径的房间输出之后、多声道的 Atmos 增益之前，两条路径混合之前，把修正量加到延迟了相同时间的房间输出上，LFE 一起延迟。后面的增益、插件、限幅因此同时作用于两者。
 - **时间对齐**：房间卷积本身另有 `graphDelay`，修正量须一并补上。现有 `AlignmentDelay` 只有 512 帧，不够用，需另备延迟线。
 - **增益**：修正量乘以该房间的 `final_gain` 之比，再乘以加载时 Auto Level 实际用于脉冲响应的倍数。Auto Level 开或关都须正确。
-- **中置**：加载时 `calibrateCenterChannel` 会重新校准中置的脉冲响应。先查明它对三间 Ideal 的影响；若有改变，模块里的中置响应也须经过同样的校准，不得改动现有校准本身。
-- **一致性验收**：用只含直达声的测试房间，经完整的房间路径加修正量，与 `reference-live` 的 `mix-out`、`steps-out` 比较，扣除固定延迟和增益后残差不高于 −60 dB。`single` 的输出与功能关闭时一致，残差不高于 −100 dB。上混路径用同样方法验收：以立体声合成信号得到的 11 路上混输出为输入，与单独运行模块的结果比较，残差不高于 −60 dB。
+- **中置**：`calibrateCenterChannel` 对三间 Ideal 的作用只是整体提前，48 kHz 下 Reference 与 Studio 为 3.75 个采样，Cinema 为 3.625 个，音色和左右不变。现有校准和房间声音都不改。
+  - 创建模块前，用 `Ideal.f32` 里 L、R、C 的直达响应，按 48 kHz 调用同一个 `calibrateCenterChannel`，以结果替换传给模块的中置响应，即方向网格第 3 项。不写死偏移量，不改 `Ideal.f32` 文件和 `MovableDSP`。
+  - 三间房间共用这一份。主会话已测，Cinema 因此产生的频段差最大 0.16 dB，可以接受。
+- **一致性验收**：用只含直达声的测试房间，经完整的房间路径加修正量，与 `reference-app` 的 `mix-out`、`steps-out` 比较，扣除固定延迟和增益后残差不高于 −60 dB。`single` 的输出与功能关闭时一致，残差不高于 −100 dB。上混路径用同样方法验收：以立体声合成信号得到的 11 路上混输出为输入，与单独运行模块的结果比较，残差不高于 −60 dB。
 
 **延迟**：模块多用一个步长，把计算摊到多个回调，48 与 96 kHz 共 26.7 ms，44.1 kHz 共 29.0 ms，任何采样率都不超过 30 ms。这是模块自身增加的延迟，上混原有延迟另计，不改动。摊开前后的输出须逐样本相同，只差固定延迟。只在功能生效时增加延迟，并计入 `schedulingDelayFrames`。
 
