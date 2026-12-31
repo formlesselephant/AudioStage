@@ -1,0 +1,10 @@
+Ideal.f32 — SADIE II Database, University of York, subject D1 (Neumann KU100)
+Source: https://zenodo.org/records/12092466
+Apache License 2.0; see ../licenses/Apache-2.0.txt and ../licenses/ROOM_LICENSES.txt.
+
+Modified for AudioStage: direction sampling, alignment, 700-sample direct
+responses with Reference - Ideal level, upper hemisphere selection, and
+repacking with direction and region vectors as interleaved little-endian
+Float32. No room reflection or music samples are included. The first 11
+responses also serve as the original speakers. Other rates are resampled
+in memory and Studio/Cinema use a scalar relative to Reference.
