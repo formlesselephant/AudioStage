@@ -2,7 +2,7 @@
 
 English | [简体中文](COMPLETE_USER_GUIDE_CN.md) | [Docs Hub](../README.md)
 
-This guide describes `v3.12.0`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
+This guide describes `v3.12.1`: Apple Silicon, macOS 27.0 or later. On macOS 15 to 26, use the older `v3.8.0`, whose menus differ.
 
 ## 1. How It Works
 
@@ -44,14 +44,14 @@ flowchart LR
 
 ### Download
 
-1. Download `AudioStage-v3.12.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
+1. Download `AudioStage-v3.12.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), unzip it, and move `AudioStage.app` to `/Applications/`.
 2. Remove the macOS quarantine flag once (ad-hoc signed, not notarized):
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
    ```
 3. Launch **AudioStage** from `/Applications/` or Spotlight.
 
-> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download `AudioStage-v3.12.0-Offline-arm64.zip` (app, 12 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
+> **Mainland China Offline Bundle**: If GitHub is slow or blocked, download `AudioStage-v3.12.1-Offline-arm64.zip` (app, 12 rooms, `ZL Equalizer 2` AU, offline docs, one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not included: for Atmos 7.1.4, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 ### Build from Source
 
@@ -116,6 +116,7 @@ Pick a room directly: **Built-in**, **Virtual**, **Rooms**, or **Personal**. The
 - **Tail**: `Min`, `Short`, `Medium`, `Long`, `Full`.
 - **Layout** (stereo): `Off` disables the room but keeps the plugin. `Nearfield` plays through two front speakers. `Surround 7.1.4` spreads the music over all of the room's speakers. Choosing a room while the layout is `Off` turns on `Nearfield`.
 - **Sound** (with `Surround 7.1.4`): `Focused` keeps vocals and the front firm. `Spacious` makes a larger space with a looser front.
+- **Moving Speakers** (in the three `Ideal` rooms, with an Atmos source or `Surround 7.1.4`): off by default. A sound between two speakers normally comes from both of them and can turn vague. This gives it a virtual speaker of its own, in the direction it comes from, that moves along with it. It adds just under 30 ms of delay, and very wide stereo mixes may sound wider still.
 - **Center Focus** (with `Nearfield`): steadier center vocals, for rooms with a center speaker.
 
 `Surround 7.1.4` needs a room with surround speakers, so it is not available with **Built-in**. The choice is kept: until you pick a room that supports it, music plays in `Nearfield`. In a 7.1 room, which has no overhead speakers, the overhead sound is folded into the others.
@@ -167,7 +168,7 @@ Status dot: **green** stereo, **teal** Atmos, **orange** Bypass, **blue** standb
 
 ## 7. Signal Monitor
 
-A resizable window showing the sound around you. Its title gives the mode and room, or why nothing plays. Point at it to see speaker names, the processing chain, sample rate, delay, load and peak. The title bar buttons pin it on top, switch between room and top view, and hide the sound field.
+A resizable window showing the sound around you. Its title gives the mode and room, or why nothing plays. Point at it to see speaker names, the processing chain, sample rate, delay, load and peak. The title bar buttons pin it on top, switch between room and top view, and hide the sound field. With `Moving Speakers` on, small blue cubes show where the extra virtual speakers are.
 
 Badges: **Clip** (click to clear), **High Load** (audio blocks ran late), **Limiting** (the limiter is reducing peaks).
 
@@ -183,7 +184,7 @@ Stereo and multichannel tracks switch automatically. AudioStage tries 96, 48, th
 
 ## 9. Rooms
 
-Download `AudioStage-BRIR-Presets-v3.12.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases), open `Settings` → `Open Rooms Folder` (`~/Library/Application Support/AudioStage/BRIRs/`) and copy the files in. Keep the `Virtual` subfolder as it is. If you have the v3.11 pack, replace its `Virtual` rooms: `Studio - Ideal` and `Cinema - Ideal` are new versions, and `Reference - Ideal` is new.
+Download `AudioStage-BRIR-Presets-v3.12.0.zip` from the [v3.12.0 release](https://github.com/formlesselephant/AudioStage/releases/tag/v3.12.0) (the rooms have not changed since), open `Settings` → `Open Rooms Folder` (`~/Library/Application Support/AudioStage/BRIRs/`) and copy the files in. Keep the `Virtual` subfolder as it is. If you have the v3.11 pack, replace its `Virtual` rooms: `Studio - Ideal` and `Cinema - Ideal` are new versions, and `Reference - Ideal` is new.
 
 | Room | Character |
 | :--- | :--- |

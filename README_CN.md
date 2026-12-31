@@ -6,7 +6,7 @@
 
 100% 基于 Apple 原生框架（`CoreAudio`、`AudioToolbox`、`AVFAudio`、`Accelerate`、`CoreAudioKit`、`AppKit`、`ServiceManagement`）构建，不需要安装第三方组件。立体声上混基于开源的 [UpmixRT](https://github.com/sweetspotsoundsystem/upmix-rt)，代码已包含在内。
 
-## 功能（`v3.12.0`）
+## 功能（`v3.12.1`）
 
 - **Source**：捕获全系统或指定应用（无需虚拟驱动），或经 BlackHole 16ch 使用 `Atmos 7.1.4`。
 - **Headphones**：把插件、插件参数和房间设置存成预设，可切换、导入、导出。
@@ -50,11 +50,11 @@ flowchart LR
 
 #### 方式 1：国内高速离线完整包（免 GitHub / 零联网一键安装，推荐）
 内含已签名的 `AudioStage.app`、12 个房间、`ZL Equalizer 2` AU 插件、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 `Atmos 7.1.4` 请从[官网](https://existential.audio/blackhole/)下载安装（安装脚本会给出并可打开这个页面）。
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.12.0-Offline-arm64.zip`。
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.12.1-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后将其拖入回车），按提示 30 秒完成全部安装并自动启动。
 
 #### 方式 2：从 GitHub Releases 下载单应用包
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.12.0-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.12.1-arm64.zip`。
 2. 解压后将 `AudioStage.app` 拖入 `/Applications/`。
 3. 首次打开前在终端执行一次解除自签名隔离命令：
    ```bash
@@ -83,7 +83,7 @@ open /Applications/AudioStage.app
 
 ### 三、添加房间（可选）
 
-从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.12.0.zip`。打开 `Settings` → `Open Rooms Folder`，把文件放进去，`Virtual` 子目录原样保留。自己的文件用 `Import Room…` 导入。房间包里的 12 个房间见[使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)。用过 v3.11 房间包的，请替换 `Virtual` 里的房间，它们是新版。
+从 [v3.12.0 发布页](https://github.com/formlesselephant/AudioStage/releases/tag/v3.12.0) 下载 `AudioStage-BRIR-Presets-v3.12.0.zip`（之后房间没有变化）。打开 `Settings` → `Open Rooms Folder`，把文件放进去，`Virtual` 子目录原样保留。自己的文件用 `Import Room…` 导入。房间包里的 12 个房间见[使用教程](docs/guides/COMPLETE_USER_GUIDE_CN.md)。用过 v3.11 房间包的，请替换 `Virtual` 里的房间，它们是新版。
 
 ### 四、首次使用与日常操作
 

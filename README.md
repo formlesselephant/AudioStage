@@ -6,7 +6,7 @@ A minimalist native macOS menu bar spatial audio engine, MIMO BRIR room convolve
 
 Built with 100% native Apple frameworks (`CoreAudio`, `AudioToolbox`, `AVFAudio`, `Accelerate`, `CoreAudioKit`, `AppKit`, `ServiceManagement`) with no third-party packages to install. The stereo upmix is based on the open-source [UpmixRT](https://github.com/sweetspotsoundsystem/upmix-rt), whose code is included.
 
-## Features (`v3.12.0`)
+## Features (`v3.12.1`)
 
 - **Source**: all system audio or selected apps with no virtual driver, or `Atmos 7.1.4` through BlackHole 16ch.
 - **Headphones**: save the plugin, its settings and the room setup as a preset; switch, import and export presets.
@@ -49,7 +49,7 @@ Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_G
 ### 1. Install AudioStage
 
 #### Option A: Download Prebuilt App (Recommended)
-1. Download `AudioStage-v3.12.0-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
+1. Download `AudioStage-v3.12.1-arm64.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases).
 2. Unzip and move `AudioStage.app` into `/Applications/`.
 3. Remove the macOS quarantine flag once (ad-hoc signed open-source build):
    ```bash
@@ -57,7 +57,7 @@ Full instructions are in the **[Complete User Guide](docs/guides/COMPLETE_USER_G
    ```
 4. Launch **AudioStage** from `/Applications` or Spotlight.
 
-> **Mainland China Mirror (Offline Bundle)**: If GitHub is slow or unreachable, download `AudioStage-v3.12.0-Offline-arm64.zip` (includes `AudioStage.app`, 12 rooms, the `ZL Equalizer 2` AU, offline docs and a one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not in the bundle: for `Atmos 7.1.4`, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
+> **Mainland China Mirror (Offline Bundle)**: If GitHub is slow or unreachable, download `AudioStage-v3.12.1-Offline-arm64.zip` (includes `AudioStage.app`, 12 rooms, the `ZL Equalizer 2` AU, offline docs and a one-click installer) from **[Lanzou Cloud](https://wwbwb.lanzouc.com/b01jtn2uwd)** (password: **`hp5c`**). `BlackHole 16ch` is not in the bundle: for `Atmos 7.1.4`, install it from [the official site](https://existential.audio/blackhole/) (the installer shows the page and can open it).
 
 #### Option B: Build from Source
 ```bash
@@ -80,7 +80,7 @@ Then choose `Source` → `Atmos 7.1.4`. In **Apple Music**, open `Music ▸ Sett
 
 ### 3. Add Rooms (Optional)
 
-Download `AudioStage-BRIR-Presets-v3.12.0.zip` from [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases). Open `Settings` → `Open Rooms Folder` and copy the files there, keeping the `Virtual` subfolder as it is. Use `Import Room…` for your own. The [user guide](docs/guides/COMPLETE_USER_GUIDE.md) lists the twelve pack rooms. If you have the v3.11 pack, replace the `Virtual` rooms: they are new versions.
+Download `AudioStage-BRIR-Presets-v3.12.0.zip` from the [v3.12.0 release](https://github.com/formlesselephant/AudioStage/releases/tag/v3.12.0) (the rooms have not changed since). Open `Settings` → `Open Rooms Folder` and copy the files there, keeping the `Virtual` subfolder as it is. Use `Import Room…` for your own. The [user guide](docs/guides/COMPLETE_USER_GUIDE.md) lists the twelve pack rooms. If you have the v3.11 pack, replace the `Virtual` rooms: they are new versions.
 
 ### 4. First Run and Everyday Controls
 

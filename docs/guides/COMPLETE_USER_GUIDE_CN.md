@@ -2,7 +2,7 @@
 
 [English](COMPLETE_USER_GUIDE.md) | 简体中文 | [文档总导航](../README.md)
 
-本文描述 `v3.12.0`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
+本文描述 `v3.12.1`，需要 Apple Silicon、macOS 27.0 或更高。macOS 15 至 26 请用旧版 `v3.8.0`，菜单与本文不同。
 
 ## 1. 工作方式
 
@@ -45,11 +45,11 @@ flowchart LR
 ### 下载
 
 **国内离线完整包**（含应用、12 个房间、`ZL Equalizer 2` AU、离线文档和一键安装脚本。不含 `BlackHole 16ch`：需要 Atmos 7.1.4 请从[官网](https://existential.audio/blackhole/)下载安装，安装脚本会给出并可打开这个页面）：
-1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.12.0-Offline-arm64.zip`。
+1. 前往 **[蓝奏云免登下载](https://wwbwb.lanzouc.com/b01jtn2uwd)**（提取码：**`hp5c`**）下载 `AudioStage-v3.12.1-Offline-arm64.zip`。
 2. 解压后右键打开 **`安装 AudioStage.command`**（或在终端输入 `bash ` 后拖入回车），按提示完成安装。
 
 **GitHub**：
-1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.12.0-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
+1. 前往 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-v3.12.1-arm64.zip`，解压后将 `AudioStage.app` 拖入 `/Applications/`。
 2. 首次打开前在终端执行一次解除隔离命令（ad-hoc 签名，未公证）：
    ```bash
    xattr -dr com.apple.quarantine /Applications/AudioStage.app
@@ -119,6 +119,7 @@ open /Applications/AudioStage.app
 - **Tail**：`Min`、`Short`、`Medium`、`Long`、`Full`。
 - **Layout**（立体声）：`Off` 关掉房间但保留插件；`Nearfield` 用前方两只音箱播放；`Surround 7.1.4` 把音乐铺到房间的所有音箱。布局为 `Off` 时选房间，会打开 `Nearfield`。
 - **Sound**（选了 `Surround 7.1.4` 才出现）：`Focused` 人声和前方更实；`Spacious` 声场更大，前方较松。
+- **Moving Speakers**（三间 `Ideal` 房间，来源为 Atmos 或布局为 `Surround 7.1.4` 时出现）：默认关闭。两只音箱之间的声音平时由它们一起发出，听起来容易发虚。打开后，会在声音的方向上放一只虚拟音箱，跟着声音移动。它会增加不到 30 毫秒延迟；左右分得很开的立体声可能会显得更宽。
 - **Center Focus**（用于 `Nearfield`）：让人声更稳地居中，需要房间带中置声道。
 
 `Surround 7.1.4` 需要有环绕音箱的房间，所以 **Built-in** 不能用。你的选择会保留：换到支持的房间之前，先按 `Nearfield` 播放。7.1 房间没有头顶音箱，头顶的声音会并入其他音箱。
@@ -170,7 +171,7 @@ open /Applications/AudioStage.app
 
 ## 7. Signal Monitor
 
-可缩放的声场窗口。标题显示模式和房间，或没有声音的原因。指针移上去可看扬声器名称、处理链路、采样率、延迟、负载和峰值。标题栏按钮可置顶、切换房间视图与俯视图、隐藏声场。
+可缩放的声场窗口。标题显示模式和房间，或没有声音的原因。指针移上去可看扬声器名称、处理链路、采样率、延迟、负载和峰值。标题栏按钮可置顶、切换房间视图与俯视图、隐藏声场。打开 `Moving Speakers` 后，蓝色小方块表示增加的虚拟音箱所在的位置。
 
 角标：**Clip**（点击清除）、**High Load**（音频块处理超时）、**Limiting**（限制器正在压峰值）。
 
@@ -186,7 +187,7 @@ AirPlay 只能用于立体声来源，Atmos 7.1.4 不行。
 
 ## 9. 房间
 
-从 [GitHub Releases](https://github.com/formlesselephant/AudioStage/releases) 下载 `AudioStage-BRIR-Presets-v3.12.0.zip`，打开 `Settings` → `Open Rooms Folder`（`~/Library/Application Support/AudioStage/BRIRs/`），把文件拷进去，`Virtual` 子目录原样保留。用过 v3.11 房间包的，请替换 `Virtual` 里的房间：`Studio - Ideal` 和 `Cinema - Ideal` 是新版，`Reference - Ideal` 是新增的。
+从 [v3.12.0 发布页](https://github.com/formlesselephant/AudioStage/releases/tag/v3.12.0) 下载 `AudioStage-BRIR-Presets-v3.12.0.zip`（之后房间没有变化），打开 `Settings` → `Open Rooms Folder`（`~/Library/Application Support/AudioStage/BRIRs/`），把文件拷进去，`Virtual` 子目录原样保留。用过 v3.11 房间包的，请替换 `Virtual` 里的房间：`Studio - Ideal` 和 `Cinema - Ideal` 是新版，`Reference - Ideal` 是新增的。
 
 | 房间 | 特点 |
 | :--- | :--- |
