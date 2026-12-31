@@ -376,6 +376,13 @@ final class AppController: AURequestHost {
                 onToggleCenterFocus: { [weak self] in
                     self?.toggleCenterFocus()
                 },
+                onToggleMoving: { [weak self] in
+                    guard let self else { return }
+                    preferences.movingSpeakers.toggle()
+                    pipeline.movingSpeakers = preferences.movingSpeakers
+                    persistCurrentDeviceProfile()
+                    refreshUI()
+                },
                 onSelectMusicBRIR: { [weak self] filename in
                     self?.selectMusicBRIR(filename: filename)
                 },
@@ -512,6 +519,8 @@ final class AppController: AURequestHost {
             prepareVolumeSession(initialDevice)
         }
 
+        pipeline.movingAtmosAllowed = preferences.atmosMode == .fullProcessing
+        pipeline.movingSpeakers = preferences.movingSpeakers
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.surroundSound = preferences.surroundSound
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
@@ -984,6 +993,8 @@ final class AppController: AURequestHost {
     }
 
     func applyActiveSettings() {
+        pipeline.movingAtmosAllowed = preferences.atmosMode == .fullProcessing
+        pipeline.movingSpeakers = preferences.movingSpeakers
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.surroundSound = preferences.surroundSound
         pipeline.isCenterFocusEnabled = preferences.isCenterFocusEnabled
@@ -1649,6 +1660,7 @@ extension AppController {
     private func selectAtmosMode(_ mode: AtmosMode) {
         guard preferences.atmosMode != mode else { return }
         preferences.atmosMode = mode
+        pipeline.movingAtmosAllowed = mode == .fullProcessing
         updateStreamObserverState()
         applyAtmosPolicy(allowSmoothReconnect: true)
         refreshUI()
@@ -3125,6 +3137,9 @@ extension AppController {
             model.spatialMode = RoomSelection.mode(preferences.spatialMode, hasSurround: supported)
             model.surroundSound = preferences.surroundSound
             model.isCenterFocusEnabled = preferences.isCenterFocusEnabled
+            model.movingSpeakers = preferences.movingSpeakers
+            model.musicIdeal = pipeline.musicIdeal
+            model.atmosIdeal = pipeline.atmosIdeal && preferences.atmosMode == .fullProcessing
             model.isAtmos714Active = (preferences.sourceMode == .atmos714)
             model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
             model.isAtmos714Available = virtualReceiver.isVirtualReceiverAvailable

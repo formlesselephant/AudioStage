@@ -189,6 +189,7 @@ struct PreparedBRIR: Sendable {
     let maxIRLength: Int
     /// Signed gain of the low-passed Atmos LFE into each ear, matched to these speaker IRs.
     var lfeGain: Float = LFEChannel.fallbackGain
+    var movingGain: Float? = nil
 }
 
 enum BRIRLibraryError: LocalizedError, Equatable {
@@ -607,6 +608,7 @@ final class BRIRLibrary: @unchecked Sendable {
             preparedChannels[5] = calibrated.cToR
         }
 
+        var movingGain = format == .atmos714_22ch ? MovingRoom.gain(preset.url) : nil
         var appliedGainDB: Float = 0.0
         if autoLevel {
             let scalar = Self.computeFrontBroadbandAutoLevelGain(
@@ -627,6 +629,7 @@ final class BRIRLibrary: @unchecked Sendable {
                     }
                 }
                 appliedGainDB = 20.0 * log10f(scalar)
+                movingGain = movingGain.map { $0 * scalar }
             }
         }
 
@@ -650,7 +653,8 @@ final class BRIRLibrary: @unchecked Sendable {
             speakerIRs: preparedChannels,
             activeSpeakers: activeSpeakers,
             maxIRLength: maxLen,
-            lfeGain: lfeGain
+            lfeGain: lfeGain,
+            movingGain: movingGain
         )
     }
 

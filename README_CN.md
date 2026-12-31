@@ -10,7 +10,7 @@
 
 - **Source**：捕获全系统或指定应用（无需虚拟驱动），或经 BlackHole 16ch 使用 `Atmos 7.1.4`。
 - **Headphones**：把插件、插件参数和房间设置存成预设，可切换、导入、导出。
-- **Stage**：选房间（内置、三间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。
+- **Stage**：选房间（内置、三间虚拟房间、BRIR 房间包或自己导入），可调尾长、布局和 `Center Focus`。Ideal 房间可开启 `Moving Speakers`，让 Atmos 多声道和 Surround 7.1.4 上混的声音定位在音箱之间。
 - **立体声 Surround 7.1.4**：把任何立体声音乐铺到 11 只虚拟音箱，包括头顶，有 `Focused` 和 `Spacious` 两种声音。
 - **Plugin**：一个 Audio Unit 插槽，用于耳机 EQ 或其他效果。
 - **增益**：`Output Gain`（带 `Match` 响度匹配）、独立的 `Atmos Gain`、峰值限制器。

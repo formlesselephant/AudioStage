@@ -155,6 +155,8 @@ final class PanelContent: NSObject, NSMenuDelegate {
     let editButton = NSButton(title: "Open", target: nil, action: nil)
     let stageOptionsButton = NSButton(title: "", target: nil, action: nil)
     let modeControl = NSSegmentedControl(labels: ["Stereo", "Atmos"], trackingMode: .selectOne, target: nil, action: nil)
+    let moving = NSButton(checkboxWithTitle: "Moving Speakers", target: nil, action: nil)
+    private var movingRow: NSGridRow!
     let centerFocus = NSButton(checkboxWithTitle: "Center Focus", target: nil, action: nil)
     let soundControl = NSSegmentedControl(labels: ["Focused", "Spacious"], trackingMode: .selectOne, target: nil, action: nil)
     let matchButton = NSButton(title: "Match", target: nil, action: nil)
@@ -318,6 +320,10 @@ final class PanelContent: NSObject, NSMenuDelegate {
         layoutRow.isHidden = !(expanded && side == .stereo)
         centerRow.isHidden = layoutRow.isHidden || layout.isSurround
         soundRow.isHidden = layoutRow.isHidden || !layout.isSurround
+        moving.state = model.movingSpeakers ? .on : .off
+        movingRow.isHidden = !expanded || !(side == .atmos
+            ? model.atmosIdeal && model.atmosMode == .fullProcessing
+            : model.musicIdeal && layout.isSurround)
     }
 
     // MARK: - NSMenuDelegate
@@ -391,6 +397,8 @@ final class PanelContent: NSObject, NSMenuDelegate {
         modeControl.segmentDistribution = .fillEqually
         modeControl.setAccessibilityLabel("Mode")
         wire(centerFocus, #selector(handleToggleCenterFocus))
+        wire(moving, #selector(handleToggleMoving))
+        moving.toolTip = "Places sounds between speakers exactly where they belong"
         wire(soundControl, #selector(handleSound))
         soundControl.segmentDistribution = .fillEqually
         soundControl.setAccessibilityLabel("Sound")
@@ -457,6 +465,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
         }
         centerRow = checkRow(centerFocus)
         soundRow = row("Sound", soundControl, indented: true)
+        movingRow = checkRow(moving)
         centerRow.height = soundControl.intrinsicContentSize.height
         soundRow.height = soundControl.intrinsicContentSize.height
         rows.yPlacement = .center
@@ -678,6 +687,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
     @objc private func handleSound() {
         actions.onSelectSound(soundControl.selectedSegment == 0 ? .focused : .spacious)
     }
+    @objc private func handleToggleMoving() { actions.onToggleMoving() }
     @objc private func handleToggleCenterFocus() { actions.onToggleCenterFocus() }
 
     @objc private func handleSelectRoom(_ sender: NSMenuItem) {

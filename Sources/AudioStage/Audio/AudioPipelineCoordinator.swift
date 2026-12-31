@@ -68,6 +68,16 @@ final class AudioPipelineCoordinator {
         get { renderEngine.surroundSound }
         set { renderEngine.surroundSound = newValue; invalidateGainIntent() }
     }
+    var movingSpeakers: Bool {
+        get { renderEngine.movingSpeakers }
+        set { renderEngine.movingSpeakers = newValue; invalidateGainIntent() }
+    }
+    var movingAtmosAllowed: Bool {
+        get { renderEngine.movingAtmosAllowed }
+        set { renderEngine.movingAtmosAllowed = newValue }
+    }
+    var musicIdeal: Bool { musicBRIREngine?.movingGain != nil && renderEngine.movingMusic != nil }
+    var atmosIdeal: Bool { atmosBRIREngine?.movingGain != nil && renderEngine.movingAtmos != nil }
     var isCenterFocusEnabled: Bool {
         get { renderEngine.isCenterFocusEnabled }
         set { renderEngine.isCenterFocusEnabled = newValue; invalidateGainIntent() }

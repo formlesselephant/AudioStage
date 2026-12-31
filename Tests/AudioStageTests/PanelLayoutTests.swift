@@ -275,6 +275,69 @@ struct PanelLayoutTests {
         #expect((titles.firstIndex(of: "Virtual") ?? .max) < (titles.firstIndex(of: "Rooms") ?? 0))
     }
 
+    @Test("Moving Speakers row visibility, toggle, and five offscreen panel states")
+    func movingSpeakers() throws {
+        _ = NSApplication.shared
+        var toggleCount = 0
+        let content = PanelContent(actions: .init(onToggleMoving: { toggleCount += 1 }))
+        let window = Self.host(content)
+
+        var atmosIdeal = Self.atmos()
+        atmosIdeal.atmosBRIRFilename = "Reference - Ideal.wav"
+        atmosIdeal.atmosBRIRDisplayName = "Reference - Ideal"
+        atmosIdeal.availableBRIRPresets = [Self.room("Reference - Ideal", .virtual), Self.room("Cinema - ASH Hall")]
+        atmosIdeal.statusSummary = "Atmos 7.1.4 · Full Processing · Reference - Ideal"
+        atmosIdeal.atmosIdeal = true
+        atmosIdeal.atmosMode = .fullProcessing
+        atmosIdeal.movingSpeakers = true
+        content.apply(atmosIdeal)
+        Self.layout(window)
+        #expect(Self.visible(content.moving))
+        #expect(content.moving.title == "Moving Speakers" && content.moving.state == .on)
+        #expect(content.moving.toolTip == "Places sounds between speakers exactly where they belong")
+        try Self.shoot(window, "moving-atmos-ideal-on")
+        content.moving.performClick(nil)
+        #expect(toggleCount == 1)
+        content.apply({ var value = atmosIdeal; value.movingSpeakers = false; return value }())
+        #expect(content.moving.state == .off && Self.visible(content.moving))
+        try Self.shoot(window, "moving-atmos-ideal-off")
+
+        var atmosOther = Self.atmos()
+        atmosOther.availableBRIRPresets = [Self.room("Reference - Ideal", .virtual), Self.room("Cinema - ASH Hall")]
+        atmosOther.statusSummary = "Atmos 7.1.4 · Full Processing · Cinema - ASH Hall"
+        atmosOther.atmosIdeal = false
+        atmosOther.atmosMode = .fullProcessing
+        atmosOther.movingSpeakers = true
+        content.apply(atmosOther)
+        Self.layout(window)
+        #expect(!Self.visible(content.moving))
+        #expect(content.moving.state == .on, "Hiding the row must preserve the preference")
+        try Self.shoot(window, "moving-atmos-other-room")
+
+        var stereoIdeal = Self.stereo(expanded: true)
+        stereoIdeal.spatialMode = .surround714
+        stereoIdeal.musicBRIRFilename = "Studio - Ideal.wav"
+        stereoIdeal.musicBRIRDisplayName = "Studio - Ideal"
+        stereoIdeal.availableBRIRPresets = [Self.room("Studio - Ideal", .virtual), Self.room("Studio - BBC")]
+        stereoIdeal.statusSummary = "Stereo · Surround 7.1.4 · Studio - Ideal"
+        stereoIdeal.musicIdeal = true
+        stereoIdeal.movingSpeakers = true
+        content.apply(stereoIdeal)
+        Self.layout(window)
+        #expect(Self.visible(content.moving))
+        #expect(content.moving.state == .on)
+        try Self.shoot(window, "moving-stereo-ideal-surround")
+
+        var stereoOff = stereoIdeal
+        stereoOff.spatialMode = .off
+        stereoOff.statusSummary = "Stereo · Off"
+        content.apply(stereoOff)
+        Self.layout(window)
+        #expect(!Self.visible(content.moving))
+        #expect(content.moving.state == .on, "Off must hide without clearing the preference")
+        try Self.shoot(window, "moving-stereo-ideal-off")
+    }
+
     @Test("Only a new overrun counts, and for a few seconds")
     func overruns() {
         var watch = OverrunWatch()

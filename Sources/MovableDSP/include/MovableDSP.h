@@ -12,6 +12,8 @@ typedef struct { float azimuth, elevation, rms; } ASRegion;
 ASMovable *ASMovableCreate(int rate, const float *data, size_t bytes, double finalGain);
 void ASMovableDestroy(ASMovable *);
 int ASMovableLatency(const ASMovable *);
+// Configure while stopped. Adds one hop of latency, with no worker thread.
+void ASMovableStage(ASMovable *, bool staged);
 void ASMovableStart(ASMovable *);
 void ASMovableReset(ASMovable *);
 void ASMovableStop(ASMovable *);

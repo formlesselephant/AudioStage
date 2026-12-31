@@ -141,7 +141,8 @@ struct RoomCanvas {
 
 @MainActor
 final class SoundFieldRenderer {
-    private static let capacity = 40_000
+    // Independent cabinets, each with up to three visible faces and a front disc.
+    private static let capacity = 40_000 + 29 * 512
     private static let samples = 4
     private static let shader = """
     #include <metal_stdlib>

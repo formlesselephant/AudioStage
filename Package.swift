@@ -17,7 +17,7 @@ let package = Package(
         .target(name: "UpmixDSP", cxxSettings: [.headerSearchPath(".")]),
         .executableTarget(
             name: "AudioStage",
-            dependencies: ["UpmixDSP"],
+            dependencies: ["UpmixDSP", "MovableDSP"],
             path: "Sources/AudioStage",
             linkerSettings: [
                 .linkedFramework("Accelerate"),

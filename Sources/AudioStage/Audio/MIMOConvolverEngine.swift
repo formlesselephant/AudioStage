@@ -95,6 +95,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     private static let gainSmoothTauSeconds: Double = 0.012
 
     let preset: BRIRPreset
+    let movingGain: Float?
+    let movingDelay: MovingDelay?
     let sampleRate: Double
     let roomTail: BRIRRoomTail
     let autoLevelApplied: Bool
@@ -191,6 +193,8 @@ final class MIMOConvolverEngine: @unchecked Sendable {
         }
 
         self.preset = prepared.preset
+        movingGain = prepared.movingGain
+        movingDelay = prepared.movingGain == nil ? nil : MovingDelay()
         self.sampleRate = prepared.sampleRate
         self.roomTail = prepared.roomTail
         self.autoLevelApplied = prepared.autoLevelApplied
@@ -330,6 +334,7 @@ final class MIMOConvolverEngine: @unchecked Sendable {
     }
 
     func resetState() {
+        movingDelay?.clear()
         for p in prevInputs { p.update(repeating: 0, count: blockSize) }
         readablePartitions.update(repeating: 1, count: Self.speakerCount)
         fdlHead = 0

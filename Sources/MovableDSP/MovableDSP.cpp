@@ -47,6 +47,11 @@ struct ASMovable {
     std::vector<std::array<Z,C>> remaining;
     int64_t tick=0; int pos=0,valid=0,drained=0; bool running=false,enabled=true,monitor=false;
     double mix=0; Meter meter;
+    bool staged=false, pending=false, capture=false;
+    int incoming=0, padding=0;
+    int64_t completed=0;
+    Frame next[1024]; Pair saved[1024], dry[1024];
+    double envelope[1024], previous[1024], energy[R]; Vec xyz[R];
     explicit ASMovable(int sr,const float *data,double gain):rate(sr),N(sr<=48000?1024:sr<=96000?2048:4096),
         H(N/4),F(N/2+1),delay(int(std::round(104.*sr/48000))),logN(int(std::log2(N))),
         clock(48000.*H/(256*sr)),alpha(1-std::exp(-H/(sr*.03))),phase(1-std::exp(-H/(sr*.2))),
@@ -112,14 +117,15 @@ struct ASMovable {
         transform(true);
     }
     void reset() {
-        tick=pos=valid=drained=0; mix=0;
+        completed=tick=pos=valid=drained=incoming=padding=0; mix=0; pending=false;
+        std::fill_n(previous,H,0.);
         for(auto& b:bands) b=Band{};
         std::fill(history.begin(),history.end(),Frame{});std::fill(direct.begin(),direct.end(),Pair{});std::fill(ola.begin(),ola.end(),Pair{});
         Vec xyz[R]{}; double energy[R]{}; meter.publish(xyz,energy,{},0);
     }
-    void analyse() {
-        std::fill(z.begin(),z.end(),Ears{});
-        for(int c=0;c<C;++c) {
+    void analyse(int first,int end) {
+        if(!first) std::fill(z.begin(),z.end(),Ears{});
+        for(int c=first;c<end;++c) {
             for(int i=0;i<N;++i) tmp[i]=history[delay+i][c];
             transform(false);
             for(int f=0;f<F;++f) for(int e=0;e<2;++e) z[f][e]+=tmp[f]*raw[c*F+f][e];
@@ -128,6 +134,7 @@ struct ASMovable {
             for(int i=0;i<N;++i) tmp[i]=i<N-drained?history[i][c]*win[i]:0;
             transform(false); std::copy_n(tmp.begin(),F,xd.begin()+c*F);
         }
+        if(end<C) return;
         for(int e=0;e<2;++e) {
             inverse(z,e); for(int i=N-H;i<N;++i) direct[i][e]=i<N-H+valid?tmp[i].real()/N:0;
         }
@@ -170,13 +177,13 @@ struct ASMovable {
             double sum=0;
             for(int f=r.lo;f<r.hi;++f) {
                 Z s=0; for(int c=0;c<C;++c) s+=xd[c*F+f]*v.w[c]; s*=weights[f*B+b];
-                if(monitor) sum+=std::norm(s)*(f==F-1?1:2);
+                if(capture) sum+=std::norm(s)*(f==F-1?1:2);
                 for(int c=0;c<C;++c) remaining[f][c]-=v.p[c]*s;
                 for(int e=0;e<2;++e) {
                     Z h=s*heads[v.id*F+f][e]; full[f][e]+=h*v.gain;half[f][e]+=h*v.half;plain[f][e]+=h*v.plain;
                 }
             }
-            if(monitor) {
+            if(capture) {
                 energy[v.zone]+=sum; for(int j=0;j<3;++j) xyz[v.zone][j]+=sum*geo.grid[v.id][j];
             }
         }
@@ -239,12 +246,17 @@ struct ASMovable {
             double gain=std::exp(interpolate(f,g));for(int e=0;e<2;++e) y[f][e]=gain*y[f][e]-z[f][e];
         }
     }
-    void hop() {
-        ++tick; analyse(); Vec xyz[R]{};double energy[R]{};
+    void beginHop(int first=0) {
+        ++tick; analyse(first,C);
+        std::fill_n(xyz,R,Vec{});std::fill_n(energy,R,0.);
         std::fill(remaining.begin(),remaining.end(),std::array<Z,C>{});
         std::fill(full.begin(),full.end(),Ears{});std::fill(half.begin(),half.end(),Ears{});std::fill(plain.begin(),plain.end(),Ears{});
-        for(int b=0;b<B;++b) {track(b);move(b,xyz,energy);}
-        if(monitor) {
+    }
+    void bandsFor(int first,int end) {
+        for(int b=first;b<end;++b) {track(b);move(b,xyz,energy);}
+    }
+    void finishHop() {
+        if(capture && monitor) {
             Pan left{};for(int f=0;f<F;++f) for(int c=0;c<C;++c) left[c]+=std::norm(remaining[f][c]+xd[c*F+f])*(f==0||f==F-1?1:2);
             meter.publish(xyz,energy,left,std::sqrt(2.)/N);
         }
@@ -254,22 +266,48 @@ struct ASMovable {
         }
         std::memmove(history.data(),history.data()+H,(N+delay-H)*sizeof(Frame));
     }
+    // While computing hop k, collect k+1 separately. The completed OLA prefix
+    // is read only during k+2, with the envelope from its original output time.
+    void advance() {
+        if(pending) {
+            if(pos==H/4) analyse(0,5);
+            else if(pos==H/2) analyse(5,10);
+            else if(pos==3*H/4) {beginHop(10);bandsFor(0,10);}
+        }
+        if(pos!=H) return;
+        if(pending) {
+            bandsFor(10,B);finishHop();completed=tick;
+            std::copy_n(ola.begin(),H,saved);std::copy_n(direct.begin(),H,dry);
+        }
+        std::copy_n(envelope,H,previous);
+        std::copy_n(next,H,history.end()-H);
+        valid=incoming;drained=padding;incoming=0;
+        shift();capture=monitor;pending=true;pos=0;
+    }
+    void shift() {
+        std::memmove(direct.data(),direct.data()+H,(N-H)*sizeof(Pair));
+        std::memmove(ola.data(),ola.data()+H,(N-H)*sizeof(Pair));std::fill(ola.end()-H,ola.end(),Pair{});
+    }
     void process(const float *in,float *out,float *before,size_t frames) {
         for(size_t i=0;i<frames;++i) {
             mix+=std::clamp(double(enabled)-mix,-50./rate,50./rate);
             for(int e=0;e<2;++e) {
                 // istft discards the first N samples of left padding. Do not emit
                 // those negative-time overlap contributions during startup/reset.
-                double v=tick<4 ? 0 : ola[pos][e]*mix*ratio;
+                double v=staged ? (completed<4 ? 0 : saved[pos][e]*previous[pos]*ratio) : (tick<4 ? 0 : ola[pos][e]*mix*ratio);
                 out[2*i+e]=std::abs(v)>1e-30?float(v):0;
-                if(before) before[2*i+e]=float(direct[pos][e]*ratio);
+                if(before) before[2*i+e]=float((staged ? (completed ? dry[pos][e] : 0.) : direct[pos][e])*ratio);
             }
-            for(int c=0;c<C;++c) {float v=in?in[i*C+c]:0;history[N+delay-H+pos][c]=std::abs(v)<1e6?v:0;}
+            auto& row=staged?next[pos]:history[N+delay-H+pos];
+            for(int c=0;c<C;++c) {float v=in?in[i*C+c]:0;row[c]=std::abs(v)<1e6?v:0;}
+            if(staged) {
+                envelope[pos]=mix;
+                if(in) ++incoming;else padding=std::min(N,padding+1);
+                ++pos;advance();continue;
+            }
             if(in) ++valid; else drained=std::min(N,drained+1);
             if(++pos==H) {
-                std::memmove(direct.data(),direct.data()+H,(N-H)*sizeof(Pair));
-                std::memmove(ola.data(),ola.data()+H,(N-H)*sizeof(Pair));std::fill(ola.end()-H,ola.end(),Pair{});
-                hop();pos=valid=0;
+                shift();capture=monitor;beginHop();bandsFor(0,B);finishHop();pos=valid=0;
             }
         }
     }
@@ -281,7 +319,8 @@ ASMovable *ASMovableCreate(int rate,const float *data,size_t bytes,double gain) 
     return new ASMovable(rate,data,gain);
 }
 void ASMovableDestroy(ASMovable *p){delete p;}
-int ASMovableLatency(const ASMovable *p){return p->N;}
+int ASMovableLatency(const ASMovable *p){return p->N+(p->staged?p->H:0);}
+void ASMovableStage(ASMovable *p,bool staged){if(!p->running) p->staged=staged;}
 void ASMovableStart(ASMovable *p){p->reset();p->running=true;}
 void ASMovableStop(ASMovable *p){p->running=false;p->reset();}
 void ASMovableReset(ASMovable *p){p->reset();}
