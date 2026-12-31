@@ -1,5 +1,5 @@
 <!DOCTYPE html><html lang="zh"><meta charset="utf-8"><title>Monitor · 移动音箱样图</title><style>:root{color-scheme:light dark;--text-secondary:#666;--border-strong:#9995;--bg-accent:#2a78d622;--text-accent:#2a78d6;--border-accent:#2a78d6}body{font-family:-apple-system,system-ui,sans-serif;max-width:680px;margin:24px auto;padding:0 16px}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}</style><body>
-<h2 class="sr-only">AudioStage Monitor 移动音箱样图，可切换半球参考线、功能开关、立体与俯视、深色与浅色。</h2>
+<h2 class="sr-only">AudioStage Monitor 移动音箱样图，可切换小音箱颜色、半球参考线、功能开关、立体与俯视、深色与浅色。</h2>
 <style>
 .row{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin:0 0 12px;font-size:13px;color:var(--text-secondary)}
 .row span.g{display:inline-flex;gap:4px;align-items:center}
@@ -10,6 +10,7 @@
 #bar i.d{width:12px;height:12px;border-radius:50%;position:absolute;top:11px}
 #cv{display:block;width:100%}
 </style>
+<div class="row"><span class="g">小音箱颜色 <button data-k="tone" data-v="blue" aria-pressed="true">雾蓝</button><button data-k="tone" data-v="lilac" aria-pressed="false">淡紫</button><button data-k="tone" data-v="rose" aria-pressed="false">灰粉</button><button data-k="tone" data-v="white" aria-pressed="false">米白</button><button data-k="tone" data-v="sand" aria-pressed="false">原沙色</button></span></div>
 <div class="row">
 <span class="g">半球参考线 <button data-k="guide" data-v="off" aria-pressed="true">隐藏</button><button data-k="guide" data-v="show" aria-pressed="false">显示</button></span>
 <span class="g">功能 <button data-k="on" data-v="1" aria-pressed="true">开</button><button data-k="on" data-v="0" aria-pressed="false">关</button></span>
@@ -20,10 +21,10 @@
 <button id="play">暂停</button>
 </div>
 <div id="win"><div id="bar"><i class="d" style="left:12px;background:#FF5F57"></i><i class="d" style="left:32px;background:#FEBC2E"></i><i class="d" style="left:52px;background:#28C840"></i><span id="ttl">Atmos · Studio - Ideal</span></div>
-<canvas id="cv" role="img" aria-label="Monitor 房间，四只浅沙色移动音箱：前方人声、左前上、右前上、右后"></canvas></div>
+<canvas id="cv" role="img" aria-label="Monitor 房间，四只浅色移动音箱：前方人声、左前上、右前上、右后"></canvas></div>
 <script>
 (function(){
-const S={guide:'off',on:'1',view:'room',look:'dark'},cv=document.getElementById('cv'),c=cv.getContext('2d'),win=document.getElementById('win'),bar=document.getElementById('bar'),play=document.getElementById('play');
+const TN={blue:[[178,200,230],[122,152,194]],lilac:[[204,192,226],[154,140,190]],rose:[[226,190,196],[190,142,150]],white:[[232,230,222],[164,160,148]],sand:[[228,210,184],[186,158,126]]},S={tone:'blue',guide:'off',on:'1',view:'room',look:'dark'},cv=document.getElementById('cv'),c=cv.getContext('2d'),win=document.getElementById('win'),bar=document.getElementById('bar'),play=document.getElementById('play');
 const P={dark:{bg:[27,36,38],line:[58,76,81],rest:[56,73,78],bed:[138,196,186],pt:[232,242,240],tx:[185,204,201],mv:[228,210,184],cab:1.15},light:{bg:[245,248,247],line:[205,217,214],rest:[208,220,218],bed:[52,140,127],pt:[38,72,67],tx:[74,96,93],mv:[186,158,126],cab:1.5}};
 const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*Math.max(0,Math.min(1,t))),css=(a,o)=>'rgba('+a.map(v=>Math.round(Math.max(0,Math.min(255,v)))).join(',')+','+(o===undefined?1:o)+')';
 const E=.5,HT=1.36,EY=.68,DP=2.7;
@@ -59,12 +60,12 @@ SP.forEach((s,i)=>{const p=pt(s[1],s[5]?.5:1);c.fillStyle=css(C.rest);c.beginPat
 if(fade>.02)M.forEach(m=>{const p=pt(m.az,.8*Math.cos(m.el*Math.PI/180)),a=m.az*Math.PI/180;c.globalAlpha=fade;c.save();c.translate(p[0],p[1]);c.rotate(Math.atan2(CX-p[0],p[1]-cy));c.fillStyle=css(mix(C.bg,C.mv,.75));c.beginPath();c.roundRect(-6.5,-5,13,10,2);c.fill();c.fillStyle=css(mix(C.mv,[255,255,255],S.look==='dark'?.5:.75));c.beginPath();c.arc(0,0,4*Math.sqrt(m.lv),0,7);c.fill();c.restore();c.globalAlpha=1});
 if(S.guide==='show'&&fade>.02){c.globalAlpha=.55*fade;c.strokeStyle=css(mix(C.line,C.mv,.35));[.8,.69,.4].forEach(q=>{c.beginPath();c.ellipse(CX,cy,rx*q,up*q,0,0,7);c.stroke()});c.globalAlpha=1}
 c.fillStyle=css(C.pt);c.beginPath();c.arc(CX,cy,3.5,0,7);c.fill()}
-function draw(){const C=P[S.look],M=movers(),L=levels(M);c.fillStyle=css(C.bg);c.fillRect(0,0,W,H);S.view==='room'?room(C,M,L):top(C,M,L);
+function draw(){const C=P[S.look];C.mv=TN[S.tone][S.look==='dark'?0:1];const M=movers(),L=levels(M);c.fillStyle=css(C.bg);c.fillRect(0,0,W,H);S.view==='room'?room(C,M,L):top(C,M,L);
 const b=.5+.5*Math.sin(t*3.1);[[.7+.15*b],[.66+.17*b]].forEach((v,i)=>{const y=H-22+i*8;c.fillStyle=css(mix(C.bg,C.rest,.8));c.beginPath();c.roundRect(20,y,W-40,4,2);c.fill();c.fillStyle=css(C.bed);c.beginPath();c.roundRect(20,y,(W-40)*v[0],4,2);c.fill()});
 if(fade>.02){c.globalAlpha=fade;c.fillStyle=css(C.mv);c.beginPath();c.arc(26,H-38,4,0,7);c.fill();c.globalAlpha=1;c.textAlign='left';c.globalAlpha=fade;c.fillStyle=css(C.tx);c.font='11px -apple-system,system-ui,sans-serif';c.fillText('4 moving speakers',36,H-34);c.globalAlpha=1}
 bar.style.background=css(C.bg);bar.style.color=css(C.tx)}
 function tick(n){const d=Math.min(.05,(n-last)/1000||0);last=n;if(run)t+=d;const g=S.on==='1'?1:0;fade=run?fade+(g-fade)*Math.min(1,d*7):g;if(Math.abs(g-fade)<.01)fade=g;draw();if(run)requestAnimationFrame(tick)}
-document.querySelectorAll('[data-k]').forEach(b=>b.addEventListener('click',()=>{S[b.dataset.k]=b.dataset.v;document.querySelectorAll('[data-k="'+b.dataset.k+'"]').forEach(o=>o.setAttribute('aria-pressed',o===b));cv.setAttribute('aria-label',S.on==='1'?'Monitor 房间，四只浅沙色移动音箱：前方人声、左前上、右前上、右后':'Monitor 房间，功能关闭，没有移动音箱');if(!run)tick(last)}));
+document.querySelectorAll('[data-k]').forEach(b=>b.addEventListener('click',()=>{S[b.dataset.k]=b.dataset.v;document.querySelectorAll('[data-k="'+b.dataset.k+'"]').forEach(o=>o.setAttribute('aria-pressed',o===b));cv.setAttribute('aria-label',S.on==='1'?'Monitor 房间，四只浅色移动音箱：前方人声、左前上、右前上、右后':'Monitor 房间，功能关闭，没有移动音箱');if(!run)tick(last)}));
 play.addEventListener('click',()=>{run=!run;play.textContent=run?'暂停':'播放';if(run){last=performance.now();requestAnimationFrame(tick)}});
 play.textContent=run?'暂停':'播放';t=1.2;size();addEventListener('resize',()=>{size();draw()});last=performance.now();run?requestAnimationFrame(tick):tick(last);
 })();
