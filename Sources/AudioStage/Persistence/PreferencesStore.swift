@@ -123,6 +123,7 @@ struct DeviceAudioProfile: Codable, Sendable, Equatable {
     var spatialModeRaw: String
     var surroundSound: SurroundSound = .focused
     var isCenterFocusEnabled: Bool
+    var movingSpeakers: Bool? = nil
     var musicBRIRFilename: String?
     var atmosBRIRFilename: String?
     var musicBRIRRoomTailRaw: String
@@ -508,6 +509,11 @@ final class PreferencesStore {
     }
 
     /// Opt in to gentle Mid steering. Missing preferences are Off; saved choices remain authoritative.
+    var movingSpeakers: Bool {
+        get { defaults.bool(forKey: "AudioStage.movingSpeakers") }
+        set { defaults.set(newValue, forKey: "AudioStage.movingSpeakers") }
+    }
+
     var isCenterFocusEnabled: Bool {
         get { defaults.bool(forKey: centerFocusKey) }
         set {
@@ -744,6 +750,7 @@ final class PreferencesStore {
             spatialModeRaw: spatialMode.rawValue,
             surroundSound: surroundSound,
             isCenterFocusEnabled: isCenterFocusEnabled,
+            movingSpeakers: movingSpeakers ? true : nil,
             musicBRIRFilename: musicBRIRFilename,
             atmosBRIRFilename: atmosBRIRFilename,
             musicBRIRRoomTailRaw: musicBRIRRoomTail.rawValue,
@@ -759,6 +766,7 @@ final class PreferencesStore {
         spatialMode = profile.spatialMode
         surroundSound = profile.surroundSound
         isCenterFocusEnabled = profile.isCenterFocusEnabled
+        movingSpeakers = profile.movingSpeakers ?? false
         musicBRIRFilename = profile.musicBRIRFilename
         atmosBRIRFilename = profile.atmosBRIRFilename
         musicBRIRRoomTail = profile.musicBRIRRoomTail

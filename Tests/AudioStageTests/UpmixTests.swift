@@ -191,10 +191,10 @@ struct UpmixTests {
     }
 
     // Opt-in only: use an untracked copy of the supplied room, never an installed room.
-    @Test func offlineCPU() throws {
+    @Test(.enabled(if: movingFixtures(["Reference - Ideal.wav"]), "Requires local Reference Ideal"))
+    func offlineCPU() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/Reference - Ideal.wav")
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
         let preset = BRIRPreset(filename: url.lastPathComponent, displayName: "Reference - Ideal", url: url,
             channelCount: 22, format: .atmos714_22ch, sourceSampleRate: 48000, durationSeconds: 0.5)
         for rate in [48000,96000] {

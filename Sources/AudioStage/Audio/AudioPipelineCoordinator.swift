@@ -68,6 +68,83 @@ final class AudioPipelineCoordinator {
         get { renderEngine.surroundSound }
         set { renderEngine.surroundSound = newValue; invalidateGainIntent() }
     }
+    var movingSpeakers: Bool {
+        get { renderEngine.movingSpeakers }
+        set {
+            guard newValue != renderEngine.movingSpeakers else { return }
+            renderEngine.movingSpeakers = newValue
+            reconcileMoving()
+            invalidateGainIntent()
+        }
+    }
+    var movingAtmosAllowed: Bool {
+        get { renderEngine.movingAtmosAllowed }
+        set { renderEngine.movingAtmosAllowed = newValue }
+    }
+    // Do not read or validate the resource just to show the control. If the
+    // first requested load fails, suppress both rows for this installation.
+    private var movingUnavailable = false
+    private var movingStatusChanged: (@MainActor @Sendable () -> Void)?
+    var musicIdeal: Bool { !movingUnavailable && musicBRIREngine?.movingGain != nil }
+    var atmosIdeal: Bool { !movingUnavailable && atmosBRIREngine?.movingGain != nil }
+
+    // Only main-actor control events change demand. Cancelled builds cannot publish
+    // into a later session; serialize construction to bound the cost of fast toggles.
+    var loadMovingHead: @Sendable () -> [Float]? = { MovingRoom.bundled() }
+    private var movingJob: Task<Void, Never>?
+    private var movingWanted = false
+    private func reconcileMoving() {
+        let wanted = isIOProcRunning && movingSpeakers && (musicIdeal || atmosIdeal)
+        guard wanted != movingWanted else { return }
+        movingWanted = wanted
+        let previous = movingJob
+        previous?.cancel()
+        let slot = renderEngine.movingSlot
+        if wanted {
+            if let current = slot.current {
+                current.retiring.store(false, ordering: .releasing)
+                return
+            }
+            let rate = currentOutputDevice?.sampleRate ?? 48_000
+            let load = loadMovingHead
+            movingJob = Task.detached(priority: .userInitiated) { [weak self] in
+                await previous?.value
+                guard !Task.isCancelled else { return }
+                guard let head = load() else { await self?.movingLoadFailed(); return }
+                guard !Task.isCancelled, let prepared = MovingBank(rate: rate, head: head) else { return }
+                await self?.publishMoving(prepared)
+            }
+        } else {
+            // After the cutoff reader exits, no subsequent callback can start a
+            // path. Keep rendering until the last compensation line has faded.
+            slot.current?.retiring.store(true, ordering: .releasing)
+            let gate = renderEngine.gate, cutoff = gate.retirementTicket()
+            movingJob = Task { [weak self] in
+                await previous?.value
+                while !Task.isCancelled, let self {
+                    let slot = self.renderEngine.movingSlot
+                    if (cutoff.map { gate.completed($0) } ?? true),
+                       slot.current?.idle.load(ordering: .acquiring) != false,
+                       slot.publish(nil, gate: gate), slot.collect(gate: gate) { return }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+        }
+    }
+    private func movingLoadFailed() {
+        guard !Task.isCancelled, movingWanted else { return }
+        movingUnavailable = true
+        movingWanted = false
+        movingStatusChanged?()
+    }
+    private func publishMoving(_ prepared: MovingBank) {
+        guard !Task.isCancelled, movingWanted, isIOProcRunning else { return }
+        _ = renderEngine.movingSlot.publish(prepared, gate: renderEngine.gate)
+    }
+
+    static func roomFadePolls(movingFrames: Int, rate: Double) -> Int {
+        18 + Int(ceil(Double(movingFrames) * 200 / rate))
+    }
     var isCenterFocusEnabled: Bool {
         get { renderEngine.isCenterFocusEnabled }
         set { renderEngine.isCenterFocusEnabled = newValue; invalidateGainIntent() }
@@ -179,6 +256,7 @@ final class AudioPipelineCoordinator {
 
     func requireAU(_ required: Bool) { renderEngine.requireAU(required); invalidateGainIntent() }
     func onRenderStatus(_ handler: @escaping @MainActor @Sendable () -> Void) {
+        movingStatusChanged = handler
         renderEngine.onRenderStatus(handler)
     }
     func setOnLiveMultichannelChanged(_ handler: @escaping @Sendable () -> Void) {
@@ -237,6 +315,8 @@ final class AudioPipelineCoordinator {
     /// if HAL fails or the last callback has not exited, pin the entire graph and fail closed.
     func stopForConfiguration(preserveTap: Bool, keepBRIRs: Bool) -> Bool {
         revision &+= 1
+        movingWanted = false
+        movingJob?.cancel()
         invalidateGainIntent()
         renderEngine.gate.close()
         renderEngine.isActive = false
@@ -255,6 +335,7 @@ final class AudioPipelineCoordinator {
         }
         // Settle a posted reset against its original owners before advancing session.
         renderEngine.finishParkedReset()
+        renderEngine.configureMoving(nil)
         renderEngine.gate.advanceSession()
         renderEngine.cancelPendingCrossfadesWhileStopped()
         if !preserveTap {
@@ -319,6 +400,7 @@ final class AudioPipelineCoordinator {
             renderEngine.gate.open()
             try hardware.start()
             state = .running(device)
+            reconcileMoving()
         } catch {
             if stop() { state = .error(currentOutputDevice, error.localizedDescription) }
         }
@@ -525,6 +607,7 @@ final class AudioPipelineCoordinator {
                     if self.isIOProcRunning && self.isAtmos714Active { self.configureDiscrete(rate) }
                 }
                 if self.isIOProcRunning { self.renderEngine.alignDrainedEngines() }
+                self.reconcileMoving()
             }
         }
     }
@@ -549,7 +632,9 @@ final class AudioPipelineCoordinator {
 
     private func finishRoomFade(_ music: MIMOConvolverEngine?, _ atmos: MIMOConvolverEngine?,
                                 _ fadeMusic: Bool, _ fadeAtmos: Bool, _ version: UInt64) async {
-        for _ in 0..<18 {
+        let delay = renderEngine.movingSlot.current?.music.latency ?? 0
+        let polls = Self.roomFadePolls(movingFrames: delay, rate: currentOutputDevice?.sampleRate ?? 48_000)
+        for _ in 0..<polls {
             // After publication the candidate must be committed or cleared by a drained stop.
             if revision != version { return }
             if (!fadeMusic || renderEngine.isMusicBRIRCrossfadeDone) && (!fadeAtmos || renderEngine.isAtmosBRIRCrossfadeDone) { break }
@@ -567,6 +652,7 @@ final class AudioPipelineCoordinator {
             renderEngine.commitAtmosBRIRCrossfade(to: atmos)
             atmosBRIREngine = atmos
         }
+        reconcileMoving()
         _ = await awaitRetirement()
     }
 

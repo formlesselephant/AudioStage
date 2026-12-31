@@ -133,6 +133,38 @@ final class SoundFieldView: NSView {
     private static let margin: CGFloat = 16
 
     private var picture = Picture()
+    private var tracks = [MovingDisplay](repeating:MovingDisplay(),count:29)
+    private(set) var movers = [MovingDisplay]()
+    private let countLabel = NSTextField(labelWithString: "")
+    private var movingTips = [(tag:NSView.ToolTipTag, center:CGPoint)]()
+    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag,
+                    point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        guard let i = movingTips.firstIndex(where: { $0.tag == tag }), movers.indices.contains(i) else { return "" }
+        return movers[i].hint
+    }
+    private func updateMovers() {
+        while movingTips.count > movers.count { removeToolTip(movingTips.removeLast().tag) }
+        countLabel.isHidden = movers.isEmpty
+        guard !movers.isEmpty else { return }
+        let title = "●  \(movers.count) moving speaker" + (movers.count == 1 ? "" : "s")
+        if countLabel.stringValue != title {
+            countLabel.stringValue = title
+            countLabel.sizeToFit()
+        }
+        countLabel.setFrameOrigin(.init(x:20,y:bounds.height-46))
+        let stage = Self.stage(in:bounds.size)
+        for (i,m) in movers.enumerated() {
+            let center = showsTopView ? m.top(TopGeometry(stage:stage)) : RoomGeometry(stage:stage).project(m.position).point
+            if i < movingTips.count {
+                let old = movingTips[i]
+                if hypot(old.center.x-center.x,old.center.y-center.y) < 3 { continue }
+                removeToolTip(old.tag)
+            }
+            let rect = CGRect(x:center.x-10,y:center.y-10,width:20,height:20)
+            let entry = (addToolTip(rect,owner:self,userData:nil),center)
+            if i < movingTips.count { movingTips[i] = entry } else { movingTips.append(entry) }
+        }
+    }
     private var bassBeat = BassBeat()
     private var holdSeconds = SIMD2<Double>()
     /// Past levels, so that pins and floor waves can lag behind their speakers.
@@ -141,6 +173,7 @@ final class SoundFieldView: NSView {
     private var clock = 0.0
     private var past = [SIMD16<Double>](repeating: SIMD16(), count: 12)
     /// Silent, and everything has come to rest.
+    private var tracksActive = false
     private(set) var isSettled = true
     private let room = RoomScene()
     private let names = NamesView()
@@ -157,7 +190,7 @@ final class SoundFieldView: NSView {
     var showsTopView = false {
         didSet {
             guard showsTopView != oldValue else { return }
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let fade = CATransition()
                 fade.type = .fade
                 fade.duration = 0.25
@@ -178,6 +211,8 @@ final class SoundFieldView: NSView {
         footer.setAccessibilityElement(true)
         footer.setAccessibilityRole(.staticText)
         addSubview(footer)
+        countLabel.font = .systemFont(ofSize:11);countLabel.textColor = .secondaryLabelColor
+        countLabel.isHidden = true;addSubview(countLabel)
     }
 
     @available(*, unavailable)
@@ -221,7 +256,8 @@ final class SoundFieldView: NSView {
     @discardableResult
     func update(isRunning: Bool, isMultichannel: Bool, roomMask: UInt16?, channelRMS: [Float],
                 peakL: Float, peakR: Float, dt: Double = 1.0 / 30.0,
-                reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) -> Bool {
+                reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                moving: [MovingPoint] = []) -> Bool {
         var next = picture
         next.isRunning = isRunning
         next.isMultichannel = isMultichannel
@@ -255,6 +291,16 @@ final class SoundFieldView: NSView {
         newest = (newest + 1) % history.count
         history[newest] = (clock, next.levels)
         var changed = next != picture
+        if !moving.isEmpty || !movers.isEmpty || tracksActive {
+            let previous=movers
+            tracksActive = isRunning && !moving.isEmpty && (!movers.isEmpty || moving.contains { $0.rms > MovingDisplay.onsetRMS })
+            for i in tracks.indices {
+                if tracksActive && i<moving.count { tracks[i].update(moving[i],dt:dt,reduce:reducesMotion) }
+                else { tracks[i]=MovingDisplay() }
+            }
+            movers=tracks.filter { $0.alpha>0 }
+            if movers != previous { changed=true;updateMovers() }
+        }
         for i in 0..<past.count {
             // The newest entry that is at least this old.
             var back = 0
@@ -273,7 +319,7 @@ final class SoundFieldView: NSView {
         if !reducesMotion && showsField && !showsTopView && past.contains(where: { $0[3] >= 0.02 }) {
             changed = true
         }
-        isSettled = next.levels == SIMD16() && next.bars == SIMD2(repeating: LevelBar.floor) && next.holds == SIMD2()
+        isSettled = !tracksActive && next.levels == SIMD16() && next.bars == SIMD2(repeating: LevelBar.floor) && next.holds == SIMD2()
             && past.allSatisfy { $0 == SIMD16() }
 
         if (next.isMultichannel, next.roomMask) != (picture.isMultichannel, picture.roomMask) {
@@ -286,6 +332,7 @@ final class SoundFieldView: NSView {
 
     func reset() {
         picture = Picture()
+        tracks = .init(repeating:MovingDisplay(),count:29);movers=[];tracksActive=false;updateMovers()
         bassBeat = BassBeat()
         holdSeconds = SIMD2()
         history = history.map { _ in (-.infinity, SIMD16()) }
@@ -330,6 +377,7 @@ final class SoundFieldView: NSView {
     /// that a resized or newly shown window never holds an old one.
     private func redraw(synchronized: Bool = false) {
         framePending = false
+        if synchronized && !movers.isEmpty { updateMovers() }
         guard !showsTopView, let window, let renderer else {
             metalView?.isHidden = showsTopView
             needsDisplay = true
@@ -368,7 +416,7 @@ final class SoundFieldView: NSView {
     private func buildRoom(_ canvas: inout RoomCanvas) -> Int {
         room.draw(&canvas, geometry: RoomGeometry(stage: Self.stage(in: bounds.size)), colors: colors,
                   speakers: visibleSpeakers, levels: picture.levels, past: past,
-                  phase: picture.reducesMotion ? 0 : clock, showsField: showsField && picture.isRunning)
+                  phase: picture.reducesMotion ? 0 : clock, showsField: showsField && picture.isRunning, moving:movers)
         let bars = canvas.count
         for bar in levelBars { canvas.capsule(bar.rect, color: bar.color) }
         return bars
@@ -394,7 +442,17 @@ final class SoundFieldView: NSView {
             context.clip(to: fieldClip)
             TopScene.draw(&brush, geometry: TopGeometry(stage: Self.stage(in: bounds.size)), colors: colors,
                           speakers: visibleSpeakers, levels: picture.levels, bass: picture.levels[3],
-                          showsField: showsField && picture.isRunning)
+                          showsField: showsField && picture.isRunning, moving:movers)
+            let g = TopGeometry(stage:Self.stage(in:bounds.size))
+            for m in movers {
+                let p=m.top(g)
+                context.saveGState();context.translateBy(x:p.x,y:p.y)
+                context.rotate(by:atan2(g.center.x-p.x,p.y-g.center.y))
+                brush.fill(mix(colors.background,colors.moving,0.75),m.alpha)
+                context.addPath(CGPath(roundedRect:CGRect(x:-6.5,y:-5,width:13,height:10),cornerWidth:2,cornerHeight:2,transform:nil))
+                context.fillPath();brush.fill(mix(colors.moving,Vector(repeating:1),0.55),m.alpha)
+                brush.circle(.zero,4*sqrt(m.level));context.restoreGState()
+            }
             context.restoreGState()
             // The restored state forgot the colour space.
             brush = Brush(context)

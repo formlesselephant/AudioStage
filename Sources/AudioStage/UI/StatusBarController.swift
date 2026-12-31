@@ -82,6 +82,9 @@ struct MenuBarViewModel {
     var spatialMode: SpatialMode = .off
     var surroundSound: SurroundSound = .focused
     var isCenterFocusEnabled: Bool = false
+    var movingSpeakers = false
+    var musicIdeal = false
+    var atmosIdeal = false
     var isAtmos714Active: Bool = false
     var isLiveMultichannelActive: Bool = false
     var isAtmos714Available: Bool = false
@@ -133,6 +136,7 @@ final class StatusBarController: NSObject {
         var onSelectSpatialMode: (SpatialMode) -> Void = { _ in }
         var onSelectSound: (SurroundSound) -> Void = { _ in }
         var onToggleCenterFocus: () -> Void = {}
+        var onToggleMoving: () -> Void = {}
         var onSelectMusicBRIR: (String?) -> Void = { _ in }
         var onSelectAtmosBRIR: (String?) -> Void = { _ in }
         var onSelectMusicBRIRRoomTail: (BRIRRoomTail) -> Void = { _ in }

@@ -7,6 +7,7 @@ struct PresetSettings: Codable, Equatable, Sendable {
     var spatialModeRaw: String
     var surroundSound: SurroundSound
     var isCenterFocusEnabled: Bool
+    var movingSpeakers: Bool?
     var musicBRIRFilename: String?
     var atmosBRIRFilename: String?
     var musicBRIRRoomTailRaw: String
@@ -17,6 +18,7 @@ struct PresetSettings: Codable, Equatable, Sendable {
         spatialModeRaw = profile.spatialModeRaw
         surroundSound = profile.surroundSound
         isCenterFocusEnabled = profile.isCenterFocusEnabled
+        movingSpeakers = profile.movingSpeakers
         musicBRIRFilename = profile.musicBRIRFilename
         atmosBRIRFilename = profile.atmosBRIRFilename
         musicBRIRRoomTailRaw = profile.musicBRIRRoomTailRaw
@@ -30,6 +32,7 @@ struct PresetSettings: Codable, Equatable, Sendable {
         result.spatialModeRaw = spatialModeRaw
         result.surroundSound = surroundSound
         result.isCenterFocusEnabled = isCenterFocusEnabled
+        result.movingSpeakers = movingSpeakers
         result.musicBRIRFilename = musicBRIRFilename
         result.atmosBRIRFilename = atmosBRIRFilename
         result.musicBRIRRoomTailRaw = musicBRIRRoomTailRaw

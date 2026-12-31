@@ -89,6 +89,7 @@ struct SoundFieldColors {
         point: rgb(0x264843), hot: mix(rgb(0x348C7F), rgb(0x0A3C34), 0.45), text: rgb(0x4A605D),
         bar: rgb(0xD6E1DF), cabinet: 1.5)
 
+    var moving: Vector { Self.rgb(cabinet == 1.15 ? 0xB2C8E6 : 0x7A98C2) }
     private static func rgb(_ value: Int) -> Vector {
         Vector(Double(value >> 16), Double(value >> 8 & 0xFF), Double(value & 0xFF)) / 255
     }
@@ -149,6 +150,15 @@ struct Cabinet {
     /// The planes of the faces the eye can see: normal and offset. Unused ones are never exceeded.
     private var seen = (SIMD4<Double>(0, 0, 0, .infinity), SIMD4<Double>(0, 0, 0, .infinity),
                         SIMD4<Double>(0, 0, 0, .infinity))
+
+    init(moving: MovingDisplay, geometry g: RoomGeometry) {
+        mid = moving.position * Vector(g.xScale,1,1)
+        facing = unit(Vector(-mid.x,RoomGeometry.seat-mid.y,-mid.z))
+        right = unit(cross3(abs(facing.y)>0.999 ? Vector(0,0,1) : Vector(0,1,0),facing))
+        up = cross3(facing,right)
+        let size = 0.72*min(1,g.xScale)
+        a=0.068*size;b=0.092*size;d=0.058*size
+    }
 
     init(_ speaker: SoundFieldView.Speaker, geometry g: RoomGeometry) {
         let place = speaker.position * Vector(g.xScale, 1, 1)
@@ -232,6 +242,7 @@ final class RoomScene {
         case stem(Vector, Vector, color: Vector)
         case head(Vector, radius: Double, color: Vector)
         case speaker(Int)
+        case moving(Int)
         case seat
     }
 
@@ -263,7 +274,7 @@ final class RoomScene {
     /// `phase` moves the floor waves.
     func draw(_ canvas: inout RoomCanvas, geometry g: RoomGeometry, colors: SoundFieldColors,
               speakers: [SoundFieldView.Speaker], levels: SIMD16<Double>, past: [SIMD16<Double>],
-              phase: Double, showsField: Bool) {
+              phase: Double, showsField: Bool, moving: [MovingDisplay] = []) {
         drawEdges(&canvas, g, colors)
         if showsField { drawFloor(&canvas, g, colors, past: past, phase: phase) }
 
@@ -272,7 +283,12 @@ final class RoomScene {
             place(g, speakers: speakers)
         }
         items.removeAll(keepingCapacity: true)
-        if showsField { addPins(g, colors, speakers: speakers, past: past) }
+        if showsField { addPins(g, colors, speakers: speakers, past: past, moving: moving) }
+        for (i,m) in moving.enumerated() {
+            let z=m.position.z
+            let layer=speakers.filter { $0.position.z > z }.count + (z<0 ? 1 : 0)
+            items.append((layer,z,.moving(i)))
+        }
         for index in speakers.indices { items.append((layers[index], -.infinity, .speaker(index))) }
         items.append((seatLayer, -.infinity, .seat))
         items.sort { $0.layer != $1.layer ? $0.layer < $1.layer : $0.depth > $1.depth }
@@ -285,6 +301,10 @@ final class RoomScene {
             case let .head(tip, radius, color):
                 let p = g.project(tip)
                 heads.append((p.point, radius * p.scale, color))
+            case let .moving(index):
+                drawHeads(&canvas)
+                let m = moving[index]
+                drawSpeaker(&canvas,g,colors,nil,Cabinet(moving:m,geometry:g),level:m.level,alpha:m.alpha)
             case let .speaker(index):
                 drawHeads(&canvas)
                 drawSpeaker(&canvas, g, colors, speakers[index], cabinets[index], level: levels[speakers[index].channel])
@@ -342,7 +362,8 @@ final class RoomScene {
     }
 
     private func addPins(_ g: RoomGeometry, _ colors: SoundFieldColors, speakers: [SoundFieldView.Speaker],
-                         past: [SIMD16<Double>]) {
+                         past: [SIMD16<Double>], moving: [MovingDisplay]) {
+        let directions = moving.map { (unit($0.position-Vector(0,RoomGeometry.seat,0)), $0.level*$0.alpha) }
         for lag in 0..<12 {
             for speaker in speakers {
                 let level = past[lag][speaker.channel]
@@ -363,6 +384,15 @@ final class RoomScene {
                 let part = powered[link.key] * link.weight
                 sum += part * part
             }
+            var blue = 0.0
+            if !directions.isEmpty {
+                let ray=unit(pin.seed.base-Vector(0,RoomGeometry.seat,0))
+                for (direction,level) in directions {
+                    let part=share((dot3(ray,direction)-0.84)/0.16)*level
+                    blue=max(blue,part);sum+=part*part
+                }
+            }
+            let tint = blue>0 ? mix(colors.bed,colors.moving,share(blue*3)) : colors.bed
             let value = pow(share((sum.squareRoot() - 0.16) / 0.8), 1.35)
             if value < 0.02 { continue }
             let seed = pin.seed
@@ -371,9 +401,9 @@ final class RoomScene {
             let tip = Self.tip(seed, length: length, g)
             let air = share(0.92 - 0.16 * tip.z) * (1 - 0.45 * back)
             let stem = share((0.12 + 0.2 * value) * air / 0.32) * 0.32
-            add(pin, tip: tip, g, stem: mix(colors.background, colors.bed, stem),
+            add(pin, tip: tip, g, stem: mix(colors.background, tint, stem),
                 radius: Self.headRadius * value.squareRoot(),
-                head: mix(colors.background, colors.bed, share((0.25 + 0.75 * value) * air)))
+                head: mix(colors.background, tint, share((0.25 + 0.75 * value) * air)))
         }
     }
 
@@ -482,9 +512,9 @@ final class RoomScene {
     /// A small cabinet on its stub. Its sizes are measured in the room, so it keeps its shape when the
     /// room is stretched.
     private func drawSpeaker(_ canvas: inout RoomCanvas, _ g: RoomGeometry, _ colors: SoundFieldColors,
-                             _ speaker: SoundFieldView.Speaker, _ box: Cabinet, level: Double) {
-        let place = speaker.position * Vector(g.xScale, 1, 1)
-        let size = min(1, g.xScale)
+                             _ speaker: SoundFieldView.Speaker?, _ box: Cabinet, level: Double, alpha:Double = 1) {
+        let place = (speaker?.position ?? .zero) * Vector(g.xScale, 1, 1)
+        let size = min(1, g.xScale) * (speaker == nil ? 0.72 : 1)
         let (facing, right, up, a, b, d) = (box.facing, box.right, box.up, box.a, box.b, box.d)
         func at(_ u: Double, _ v: Double, _ k: Double) -> Vector { box.at(u, v, k) }
         func project(_ p: Vector) -> (point: CGPoint, scale: Double) {
@@ -492,7 +522,7 @@ final class RoomScene {
         }
 
         let root = project(place), back = project(at(0, 0, -d))
-        canvas.line(root.point, back.point, width: 0.018 * back.scale, color: colors.rest)
+        if speaker != nil { canvas.line(root.point, back.point, width: 0.018 * back.scale, color: colors.rest) }
 
         typealias Corner = (Double, Double, Double)
         func face(_ normal: Vector, _ c0: Corner, _ c1: Corner, _ c2: Corner, _ c3: Corner, front: Bool = false) {
@@ -505,7 +535,7 @@ final class RoomScene {
             corners[1] = project(at(c1.0, c1.1, c1.2)).point
             corners[2] = project(p2).point
             corners[3] = project(at(c3.0, c3.1, c3.2)).point
-            canvas.polygon(corners, color: color)
+            canvas.polygon(corners, color: speaker == nil ? mix(colors.background,colors.moving,alpha*lit) : color)
             // The loudness circle lies on the front face.
             guard front, level > 0.01 else { return }
             let radius = 0.056 * size * level.squareRoot()
@@ -513,7 +543,7 @@ final class RoomScene {
                 let angle = Double(k) * 2 * .pi / Double(disc.count)
                 disc[k] = project(at(cos(angle) * radius, sin(angle) * radius, d)).point
             }
-            canvas.polygon(disc, color: colors.hot)
+            canvas.polygon(disc, color: speaker == nil ? mix(colors.background,mix(colors.moving,Vector(repeating:1),0.55),alpha) : colors.hot)
         }
         face(facing, (-a, -b, d), (a, -b, d), (a, b, d), (-a, b, d), front: true)
         face(-facing, (-a, -b, -d), (a, -b, -d), (a, b, -d), (-a, b, -d))
@@ -556,10 +586,11 @@ enum TopScene {
 
     @MainActor
     static func draw(_ brush: inout Brush, geometry g: TopGeometry, colors: SoundFieldColors,
-                     speakers: [SoundFieldView.Speaker], levels: SIMD16<Double>, bass: Double, showsField: Bool) {
+                     speakers: [SoundFieldView.Speaker], levels: SIMD16<Double>, bass: Double, showsField: Bool, moving:[MovingDisplay] = []) {
         if showsField {
             func sources(overhead: Bool) -> [(azimuth: Double, level: Double)] {
                 speakers.filter { $0.isOverhead == overhead }.map { ($0.azimuth, levels[$0.channel]) }
+                    + moving.filter { ($0.elevation>=25) == overhead }.map { ($0.azimuth,$0.level*$0.alpha) }
             }
             let shape = layers(bed: sources(overhead: false), overhead: sources(overhead: true), bass: bass)
             for (radii, tone) in [(shape.bed, 0.36), (shape.overhead, 0.56), (shape.bass, 0.82)] {

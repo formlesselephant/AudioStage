@@ -39,7 +39,13 @@ mkdir -p "$(dirname "${APP_BUNDLE}")"
 mkdir "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources/licenses"
-cp "${PROJECT_DIR}/Resources/licenses/UpmixRT.txt" "${APP_BUNDLE}/Contents/Resources/licenses/"
+RES="${APP_BUNDLE}/Contents/Resources"
+mkdir -p "$RES/MovableDSP"
+for item in licenses/{UpmixRT,Apache-2.0,ROOM_LICENSES}.txt MovableDSP/{Ideal.f32,NOTICE.txt}; do
+    cp "$PROJECT_DIR/Resources/$item" "$RES/$item"
+    cmp "$PROJECT_DIR/Resources/$item" "$RES/$item"
+done
+[[ $(shasum -a 256 "$RES/MovableDSP/Ideal.f32" | cut -d' ' -f1) == e6bbaa6fbac5de5b7b0fa0e3132846ecfb51f87af3ca7608ae67e1dda8f8464a ]]
 
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "${PROJECT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"

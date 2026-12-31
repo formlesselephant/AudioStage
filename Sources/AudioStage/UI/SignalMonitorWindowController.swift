@@ -234,7 +234,7 @@ final class SignalMonitorWindowController: NSObject, NSWindowDelegate {
             channelRMS: t.channelRMS,
             peakL: t.outPeakL,
             peakR: t.outPeakR,
-            dt: dt
+            dt: dt, moving: t.movableSpeakersActive && !stale ? t.moving : []
         )
         if refreshTimer != nil {
             let interval = fieldView.isSettled ? Self.idleInterval : Self.frameInterval
