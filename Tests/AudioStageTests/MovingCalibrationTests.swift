@@ -261,8 +261,8 @@ struct MovingCalibrationTests {
             let t=rt.readTelemetrySnapshot();#expect(t.movableSpeakersActive && t.moving.count==29)
             #expect(t.schedulingDelayFrames==base+1280)
             if mc {
-                rt.movingAtmosAllowed=false;advance(8);#expect(!path.running)
-                rt.movingAtmosAllowed=true;advance(12)
+                rt.movingSpeakers=false;advance(8);#expect(!path.running)
+                rt.movingSpeakers=true;advance(12)
             } else {
                 rt.surroundSound = .spacious;advance(12)
                 for mode in [SpatialMode.nearfield,.off,.surround714] {

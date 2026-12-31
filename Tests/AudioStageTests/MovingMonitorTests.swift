@@ -113,6 +113,17 @@ struct MovingMonitorTests {
         }
     }
 
+    @Test("The count makes way for the readings, which stand in the same place")
+    func countAndReadings() throws {
+        let view = try makeView()
+        advance(view, Self.examples)
+        let label = try #require(countLabel(view))
+        NSAnimationContext.runAnimationGroup { $0.duration = 0; view.showsFooter = true }
+        #expect(label.alphaValue == 0)
+        NSAnimationContext.runAnimationGroup { $0.duration = 0; view.showsFooter = false }
+        #expect(label.alphaValue == 1)
+    }
+
     @Test("Silent moving-speaker telemetry lets Monitor return to its idle refresh rate")
     func silentTelemetrySettles() throws {
         let view = try makeView()
@@ -160,50 +171,55 @@ struct MovingMonitorTests {
         }
         tick(-43, 0.05, count: 10)
         #expect(mover.alpha == 0)
-        tick(-41, 0.025, count: 3) // 75 ms is not enough.
+        tick(-41, 0.025, count: 4) // 100 ms is not enough.
         #expect(mover.alpha == 0)
         tick(-43, 0.01) // Dropping under the entry threshold resets the dwell.
-        tick(-41, 0.025, count: 3)
+        tick(-41, 0.025, count: 4)
         #expect(mover.alpha == 0)
-        tick(-41, 0.01)
+        tick(-41, 0.025)
         #expect(mover.alpha > 0 && mover.alpha < 0.15)
-        tick(-41, 0.05, count: 2)
+        tick(-41, 0.05, count: 4)
         #expect(mover.alpha > 0.85 && mover.alpha < 1)
-        tick(-41, 0.015)
+        tick(-41, 0.03)
         #expect(mover.alpha == 1)
         tick(-45, 0.05, count: 10)
         #expect(mover.alpha == 1, "the band between the thresholds keeps a visible speaker visible")
-        tick(-49, 0.05, count: 5)
-        tick(-49, 0.04) // 290 ms is not enough.
+        tick(-49, 0.05, count: 13)
+        tick(-49, 0.04) // 690 ms is not enough.
         #expect(mover.alpha == 1)
         tick(-49, 0.02)
         #expect(mover.alpha > 0.85 && mover.alpha < 1)
-        tick(-49, 0.05, count: 4)
+        tick(-49, 0.05, count: 10)
         #expect(mover.alpha > 0 && mover.alpha < 0.2)
-        tick(-49, 0.05)
+        tick(-49, 0.05, count: 2)
         #expect(mover.alpha == 0)
     }
 
     @Test("Movement takes the short arc and large jumps fade at the old position first")
     func movement() {
         var mover = MovingDisplay()
-        for _ in 0..<6 { mover.update(Self.point(179), dt: 0.05, reduce: false) }
+        for _ in 0..<9 { mover.update(Self.point(179), dt: 0.05, reduce: false) }
         #expect(mover.alpha == 1)
         mover.update(Self.point(-179), dt: 0.05, reduce: false)
         #expect(mover.azimuth > 179 && mover.azimuth < 180)
-        mover.update(Self.point(-179), dt: 0.05, reduce: false)
-        #expect(mover.azimuth < -179)
+        for _ in 0..<10 { mover.update(Self.point(-179), dt: 0.05, reduce: false) }
+        #expect(abs(mover.azimuth + 179) < 0.1)
+        // It covers 90% of a turn in about a third of a second.
+        for _ in 0..<12 { mover.update(Self.point(-159), dt: 1.0 / 30, reduce: false) }
+        #expect(mover.azimuth > -161 && mover.azimuth < -159)
+        for _ in 0..<2 { mover.update(Self.point(-60), dt: 0.05, reduce: false) }
         let old = mover.azimuth
-        mover.update(Self.point(-80), dt: 0.05, reduce: false)
+        #expect(mover.alpha > 0 && mover.alpha < 1)
+        mover.update(Self.point(-60), dt: 0.05, reduce: false)
         #expect(mover.azimuth == old && mover.alpha > 0 && mover.alpha < 1)
-        for _ in 0..<7 { mover.update(Self.point(-80), dt: 0.05, reduce: false) }
-        #expect(mover.azimuth == -80 && mover.alpha > 0)
+        for _ in 0..<8 { mover.update(Self.point(-60), dt: 0.05, reduce: false) }
+        #expect(abs(mover.azimuth + 60) < 1e-6 && mover.alpha > 0)
     }
 
     @Test("Reduced motion keeps the dwell but skips fades and directional interpolation")
     func reducedMotion() throws {
         let view = try makeView()
-        advance(view, [Self.point(-24, 29)], frames: 2)
+        advance(view, [Self.point(-24, 29)], frames: 3)
         #expect(view.movers.isEmpty)
         advance(view, [Self.point(-24, 29)], frames: 1)
         let first = try #require(view.movers.first)
@@ -212,7 +228,7 @@ struct MovingMonitorTests {
         advance(view, [Self.point(65, 53)], frames: 1)
         let jumped = try #require(view.movers.first)
         #expect(jumped.alpha == 1 && jumped.azimuth == 65 && jumped.elevation == 53)
-        advance(view, [Self.point(65, 53, db: -51)], frames: 8)
+        advance(view, [Self.point(65, 53, db: -51)], frames: 20)
         #expect(view.movers.first?.alpha == 1)
         advance(view, [Self.point(65, 53, db: -51)], frames: 2)
         #expect(view.movers.isEmpty && countLabel(view) == nil)

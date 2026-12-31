@@ -519,7 +519,6 @@ final class AppController: AURequestHost {
             prepareVolumeSession(initialDevice)
         }
 
-        pipeline.movingAtmosAllowed = preferences.atmosMode == .fullProcessing
         pipeline.movingSpeakers = preferences.movingSpeakers
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.surroundSound = preferences.surroundSound
@@ -993,7 +992,6 @@ final class AppController: AURequestHost {
     }
 
     func applyActiveSettings() {
-        pipeline.movingAtmosAllowed = preferences.atmosMode == .fullProcessing
         pipeline.movingSpeakers = preferences.movingSpeakers
         pipeline.setSpatialMode(preferences.spatialMode)
         pipeline.surroundSound = preferences.surroundSound
@@ -1660,7 +1658,6 @@ extension AppController {
     private func selectAtmosMode(_ mode: AtmosMode) {
         guard preferences.atmosMode != mode else { return }
         preferences.atmosMode = mode
-        pipeline.movingAtmosAllowed = mode == .fullProcessing
         updateStreamObserverState()
         applyAtmosPolicy(allowSmoothReconnect: true)
         refreshUI()
@@ -3139,7 +3136,7 @@ extension AppController {
             model.isCenterFocusEnabled = preferences.isCenterFocusEnabled
             model.movingSpeakers = preferences.movingSpeakers
             model.musicIdeal = pipeline.musicIdeal
-            model.atmosIdeal = pipeline.atmosIdeal && preferences.atmosMode == .fullProcessing
+            model.atmosIdeal = pipeline.atmosIdeal
             model.isAtmos714Active = (preferences.sourceMode == .atmos714)
             model.isLiveMultichannelActive = pipeline.isLiveMultichannelActive
             model.isAtmos714Available = virtualReceiver.isVirtualReceiverAvailable

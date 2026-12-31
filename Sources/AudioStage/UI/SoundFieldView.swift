@@ -231,6 +231,8 @@ final class SoundFieldView: NSView {
         didSet {
             guard showsFooter != oldValue else { return }
             footer.animator().alphaValue = showsFooter ? 1 : 0
+            // The count stands where the readings appear.
+            countLabel.animator().alphaValue = showsFooter ? 0 : 1
         }
     }
 
@@ -449,7 +451,7 @@ final class SoundFieldView: NSView {
                 context.saveGState();context.translateBy(x:p.x,y:p.y)
                 context.rotate(by:atan2(g.center.x-p.x,p.y-g.center.y))
                 brush.fill(mix(colors.background,colors.moving,0.75),m.alpha)
-                context.addPath(CGPath(roundedRect:CGRect(x:-6.5,y:-5,width:13,height:10),cornerWidth:2,cornerHeight:2,transform:nil))
+                context.addPath(CGPath(roundedRect:CGRect(x:-5.5,y:-5.5,width:11,height:11),cornerWidth:2,cornerHeight:2,transform:nil))
                 context.fillPath();brush.fill(mix(colors.moving,Vector(repeating:1),0.55),m.alpha)
                 brush.circle(.zero,4*sqrt(m.level));context.restoreGState()
             }

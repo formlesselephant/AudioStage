@@ -288,7 +288,8 @@ struct PanelLayoutTests {
         atmosIdeal.availableBRIRPresets = [Self.room("Reference - Ideal", .virtual), Self.room("Cinema - ASH Hall")]
         atmosIdeal.statusSummary = "Atmos 7.1.4 · Full Processing · Reference - Ideal"
         atmosIdeal.atmosIdeal = true
-        atmosIdeal.atmosMode = .fullProcessing
+        // Atmos in stereo has no say while the source is Atmos, whatever it is set to.
+        #expect(atmosIdeal.atmosMode == .eqOnly)
         atmosIdeal.movingSpeakers = true
         content.apply(atmosIdeal)
         Self.layout(window)

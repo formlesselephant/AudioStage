@@ -322,7 +322,7 @@ final class PanelContent: NSObject, NSMenuDelegate {
         soundRow.isHidden = layoutRow.isHidden || !layout.isSurround
         moving.state = model.movingSpeakers ? .on : .off
         movingRow.isHidden = !expanded || !(side == .atmos
-            ? model.atmosIdeal && model.atmosMode == .fullProcessing
+            ? model.atmosIdeal
             : model.musicIdeal && layout.isSurround)
     }
 

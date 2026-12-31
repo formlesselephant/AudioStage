@@ -77,10 +77,6 @@ final class AudioPipelineCoordinator {
             invalidateGainIntent()
         }
     }
-    var movingAtmosAllowed: Bool {
-        get { renderEngine.movingAtmosAllowed }
-        set { renderEngine.movingAtmosAllowed = newValue }
-    }
     // Do not read or validate the resource just to show the control. If the
     // first requested load fails, suppress both rows for this installation.
     private var movingUnavailable = false

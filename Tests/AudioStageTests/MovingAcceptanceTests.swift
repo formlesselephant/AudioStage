@@ -138,7 +138,6 @@ struct MovingAcceptanceTests {
             rt.surroundSound = sound
             rt.setMusicBRIREngine(room)
         } else {
-            rt.movingAtmosAllowed = true
             rt.setAtmosBRIREngine(room)
         }
         rt.configureSchedule(fixedFrames: nil)

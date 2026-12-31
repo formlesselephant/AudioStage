@@ -10,7 +10,7 @@ private func dot3(_ a: Vector, _ b: Vector) -> Double { (a * b).sum() }
 private func cross3(_ a: Vector, _ b: Vector) -> Vector {
     Vector(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
-private func unit(_ a: Vector) -> Vector {
+func unit(_ a: Vector) -> Vector {
     let length = dot3(a, a).squareRoot()
     return length > 0 ? a / length : a
 }
@@ -157,7 +157,8 @@ struct Cabinet {
         right = unit(cross3(abs(facing.y)>0.999 ? Vector(0,0,1) : Vector(0,1,0),facing))
         up = cross3(facing,right)
         let size = 0.72*min(1,g.xScale)
-        a=0.068*size;b=0.092*size;d=0.058*size
+        // A cube, so that it is not taken for a fixed speaker.
+        a=0.072*size;b=a;d=a
     }
 
     init(_ speaker: SoundFieldView.Speaker, geometry g: RoomGeometry) {

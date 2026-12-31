@@ -100,11 +100,6 @@ final class RealtimeRenderEngine: @unchecked Sendable {
     let gate = RenderGate()
     private(set) var upmix = SurroundBus(rate: 48_000)
     private let movingFlag = Atomic<Bool>(false)
-    private let fullAtmos = Atomic<Bool>(true)
-    var movingAtmosAllowed: Bool {
-        get { fullAtmos.load(ordering:.relaxed) }
-        set { fullAtmos.store(newValue,ordering:.relaxed) }
-    }
     private let movingLive = Atomic<Int>(0)
     let movingSlot = RenderSlot<MovingBank>()
     // A single acquired address for both chains, valid until gate.leave(). Only
@@ -1941,7 +1936,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             atmosBRIRCrossfadeProgress = 0
             lastAtmosCandidate = incomingBits
             atmosPriming = graphDelay
-            if movingSpeakers, movingAtmosAllowed, let ptr = UnsafeRawPointer(bitPattern:incomingBits),
+            if movingSpeakers, let ptr = UnsafeRawPointer(bitPattern:incomingBits),
                Unmanaged<MIMOConvolverEngine>.fromOpaque(ptr).takeUnretainedValue().movingGain != nil {
                 atmosPriming += movingAtmos?.latency ?? 0
             }
@@ -1954,7 +1949,7 @@ final class RealtimeRenderEngine: @unchecked Sendable {
             activeBRIR.enterPartitionEpoch(partitionEpoch)
             let candidate = UnsafeRawPointer(bitPattern:incomingBits).map { Unmanaged<MIMOConvolverEngine>.fromOpaque($0).takeUnretainedValue() }
             let eligible = (atmosBRIRCrossfadeProgress < 1 && activeBRIR.movingGain != nil) || candidate?.movingGain != nil || (candidate == nil && activeBRIR.movingGain != nil)
-            let enabled = !retireMoving && movingSpeakers && movingAtmosAllowed && eligible
+            let enabled = !retireMoving && movingSpeakers && eligible
             let path = (enabled || movingAtmos?.running == true) && eligible ? movingAtmos : nil
             if let path {
                 path.copy(discreteCh0,0,frames);path.copy(discreteCh1,1,frames);path.copy(discreteCh2,2,frames)
